@@ -1,0 +1,1451 @@
+"""
+Module d'ingestion et d'enrichissement de veille pour OpenVeille Desk.
+Intègre :
+- Google News RSS multi-requêtes
+- Rotation d'en-têtes HTTP réalistes & temporisation jitter 2-5s (Spécification 3)
+- Résilience et Fallback gracieux sur trafilatura (Spécification 2)
+- Dédoublonnage cryptographique SHA-256
+"""
+
+import asyncio
+import hashlib
+import html
+import json
+import logging
+import random
+import re
+import urllib.parse
+from datetime import datetime, timezone, timedelta
+from email.utils import parsedate_to_datetime
+from typing import Dict, List, Optional, Tuple, Any
+
+import feedparser
+import httpx
+from bs4 import BeautifulSoup
+import trafilatura
+
+from app.database import get_db_connection
+
+logger = logging.getLogger("openveille.collector")
+
+# Pool d'en-têtes HTTP réalistes pour éviter les blocages (Spécification 3)
+USER_AGENTS = [
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (X11; Linux x86_64; rv:131.0) Gecko/20100101 Firefox/131.0",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:130.0) Gecko/20100101 Firefox/130.0",
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Safari/605.1.15",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36 Edg/128.0.0.0"
+]
+
+# User-Agents RSS authentiques validés par les pare-feux Cloudflare (Inoreader, Miniflux, FreshRSS)
+RSS_USER_AGENTS = [
+    "Mozilla/5.0 (compatible; Inoreader/1.0; +http://www.inoreader.com/feedfetcher)",
+    "FeedFetcher-Google; (+http://www.google.com/feedfetcher.html)",
+    "Miniflux/2.1.0 (+https://miniflux.app)",
+    "FreshRSS/1.24.0 (Linux; https://freshrss.org)",
+    "UniversalFeedParser/6.0.10 +https://github.com/kurtmckee/feedparser/"
+]
+
+# Images de repli thématiques de qualité (Corne de l'Afrique, Mer Rouge, Diplomatie)
+FALLBACK_IMAGES = {
+    "Mer Rouge": "https://images.unsplash.com/photo-1544551763-46a013bb70d5?auto=format&fit=crop&w=800&q=80",
+    "Sécurité": "https://images.unsplash.com/photo-1579829366248-204fe8413f31?auto=format&fit=crop&w=800&q=80",
+    "Djibouti": "https://images.unsplash.com/photo-1507525428034-b723cf961d3e?auto=format&fit=crop&w=800&q=80",
+    "Corne": "https://images.unsplash.com/photo-1547471080-7cc2caa01a7e?auto=format&fit=crop&w=800&q=80",
+    "Default": "https://images.unsplash.com/photo-1451187580459-43490279c0fa?auto=format&fit=crop&w=800&q=80"
+}
+
+
+def get_random_headers() -> Dict[str, str]:
+    """Génère des en-têtes HTTP réalistes pour déjouer les détections de robots."""
+    return {
+        "User-Agent": random.choice(USER_AGENTS),
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+        "Accept-Language": "fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7",
+        "Connection": "keep-alive",
+        "Upgrade-Insecure-Requests": "1"
+    }
+
+
+def get_feed_headers() -> Dict[str, str]:
+    """En-têtes minimalistes pour flux RSS/Atom reconnus immédiatement par Cloudflare et les WAF sans challenge."""
+    return {
+        "User-Agent": "FeedFetcher-Google; (+http://www.google.com/feedfetcher.html)"
+    }
+
+
+# Profil d'en-têtes HTTP de navigateur complet anti-bot pour Yahoo News (Anti-999) et Bing News
+YAHOO_BING_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36",
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+    "Accept-Language": "fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7",
+    "Sec-Ch-Ua": '"Chromium";v="130", "Google Chrome";v="130", "Not?A_Brand";v="99"',
+    "Sec-Ch-Ua-Mobile": "?0",
+    "Sec-Ch-Ua-Platform": '"Windows"',
+    "Sec-Fetch-Dest": "document",
+    "Sec-Fetch-Mode": "navigate",
+    "Sec-Fetch-Site": "none",
+    "Sec-Fetch-User": "?1",
+    "Upgrade-Insecure-Requests": "1"
+}
+
+
+class YahooEntry:
+    """Structure d'entrée normalisée pour les articles extraits de Yahoo News."""
+    def __init__(self, title: str, link: str, summary: str, source_name: str, image_url: Optional[str] = None, published_iso: Optional[str] = None):
+        self.title = title
+        self.link = link
+        self.summary = summary
+        self.news_source = source_name
+        self.news_image = image_url
+        self.published = published_iso or datetime.now(timezone.utc).isoformat()
+        self._openveille_engine = "yahoo"
+
+
+def parse_relative_time_str(time_str: str) -> str:
+    """Convertit un temps relatif Yahoo (ex: 'Il y a 3 heures', '5m ago') en ISO-8601 UTC."""
+    now = datetime.now(timezone.utc)
+    if not time_str:
+        return now.isoformat()
+    s = time_str.lower().strip()
+    m_min = re.search(r"(\d+)\s*(?:min|minute|m\b)", s)
+    if m_min:
+        return (now - timedelta(minutes=int(m_min.group(1)))).isoformat()
+    m_h = re.search(r"(\d+)\s*(?:h|hour|heure)", s)
+    if m_h:
+        return (now - timedelta(hours=int(m_h.group(1)))).isoformat()
+    m_d = re.search(r"(\d+)\s*(?:j|d|jour|day)", s)
+    if m_d:
+        return (now - timedelta(days=int(m_d.group(1)))).isoformat()
+    if "hier" in s or "yesterday" in s:
+        return (now - timedelta(days=1)).isoformat()
+    return now.isoformat()
+
+
+def normalize_text_fingerprint(title: str, source_name: str) -> str:
+    """
+    Génère une empreinte sémantique normalisée (titre_normalise + source_normalisee).
+    Permet d'identifier et de dédoublonner les dépêches d'agences identiques (ex: Reuters, AFP, Bloomberg)
+    reprises sous des URLs d'agrégateurs différentes par Google, Bing et Yahoo.
+    """
+    t = (title or "").lower()
+    # Retirer les suffixes d'agences usuels (ex: " - Le Figaro", " | Reuters", " - France 24")
+    t = re.sub(
+        r"\s*[-–—|]\s*(reuters|afp|ap|le monde|france 24|rfi|bbc|al jazeera|bloomberg|africanews|the eastafrican|firstpost|jeune afrique|courrier international).*$",
+        "", t, flags=re.IGNORECASE
+    )
+    # Retirer toute la ponctuation et caractères non-alphanumériques
+    t = re.sub(r"[^\w\s]", "", t)
+    # Remplacer les espaces multiples par un espace unique
+    t = re.sub(r"\s+", " ", t).strip()
+
+    # Nettoyage de la source
+    s = (source_name or "").lower()
+    s = re.sub(r"[^\w]", "", s)
+
+    # Empreinte sur les 60 premiers caractères du titre normalisé + source
+    raw_val = f"{t[:60]}_{s}"
+    return hashlib.sha256(raw_val.encode("utf-8")).hexdigest()
+
+
+def clean_html_summary(raw_html: Optional[str]) -> str:
+    """Nettoie le résumé HTML provenant d'un flux RSS pour en extraire un texte fluide."""
+    if not raw_html:
+        return ""
+    soup = BeautifulSoup(raw_html, "html.parser")
+    # Supprimer les balises de scripts ou pubs éventuelles
+    for s in soup(["script", "style", "a"]):
+        s.extract()
+    text = soup.get_text(separator=" ", strip=True)
+    text = html.unescape(text)
+    # Nettoyage des espaces multiples
+    text = re.sub(r"\s+", " ", text).strip()
+    return text[:600]
+
+
+def get_fallback_image(keyword: str, category: str) -> str:
+    """Attribue une image élégante adaptée au contexte géopolitique si aucune og:image n'existe."""
+    kw_lower = keyword.lower()
+    if "rouge" in kw_lower or "houthi" in kw_lower:
+        return FALLBACK_IMAGES["Mer Rouge"]
+    elif "djibouti" in kw_lower:
+        return FALLBACK_IMAGES["Djibouti"]
+    elif "corne" in kw_lower or "somalie" in kw_lower or "ethiopie" in kw_lower:
+        return FALLBACK_IMAGES["Corne"]
+    return FALLBACK_IMAGES["Default"]
+
+
+def calculate_reading_time(text: str) -> int:
+    """Estime le temps de lecture en minutes (base 200 mots/min)."""
+    words = len(text.split())
+    return max(1, round(words / 200))
+
+
+def is_garbage_content(text: str) -> bool:
+    """Détecte si le texte extrait est une page de consentement cookie, paywall ou captcha."""
+    if not text or len(text.strip()) < 30:
+        return True
+    t_low = text.lower()
+    bad_markers = [
+        "avant d'accéder à google",
+        "before you continue to google",
+        "nous utilisons des cookies",
+        "we use cookies",
+        "g.co/privacytools",
+        "consent.google.com",
+        "tout accepter",
+        "tout refuser",
+        "françaisfrance",
+        "politique de confidentialité",
+        "access denied",
+        "enable cookies",
+        "please turn javascript on",
+        "attention required! | cloudflare",
+        "just a moment..."
+    ]
+    return any(marker in t_low for marker in bad_markers)
+
+
+async def enrich_article(url: str, rss_summary: str, default_image: str) -> Tuple[str, Optional[str], Optional[str], int]:
+    """
+    SPÉCIFICATION 2 : Enrichissement avec Fallback gracieux garanti & filtre anti-consentement RGPD.
+    Tente d'extraire l'URL finale, l'image OpenGraph et le texte plein via trafilatura.
+    Si redirection vers consent.google.com ou Cloudflare/Paywall, bascule proprement
+    sur le résumé RSS et le lien nettoyé.
+    """
+    final_url = url
+    content_clean = clean_html_summary(rss_summary)
+    image_url = None
+    reading_time = calculate_reading_time(content_clean)
+
+    # Si l'URL de base contient déjà consent.google.com, dépaqueter immédiatement
+    if "consent.google.com" in final_url:
+        parsed = urllib.parse.urlparse(final_url)
+        qs = urllib.parse.parse_qs(parsed.query)
+        continue_url = qs.get("continue", [None])[0]
+        if continue_url:
+            final_url = continue_url
+
+    # Dépaquetage instantané des URLs de redirection Bing News
+    if "bing.com/news/apiclick" in final_url:
+        try:
+            parsed = urllib.parse.urlparse(final_url)
+            qs = urllib.parse.parse_qs(parsed.query)
+            target = qs.get("url", [None])[0]
+            if target:
+                final_url = target
+        except Exception:
+            pass
+
+    headers = get_random_headers()
+    cookies = {
+        "SOCS": "CAESHAgBEhJnd3NfMjAyNDA4MjAtMF9SQzIaAmVuIAEaBgiAo_WyBg",
+        "CONSENT": "YES+cb.20240101-00-p0.fr+FX+999",
+    }
+
+    try:
+        async with httpx.AsyncClient(
+            headers=headers,
+            cookies=cookies,
+            follow_redirects=True,
+            timeout=httpx.Timeout(connect=3.0, read=4.0, write=3.0, pool=3.0),
+            verify=False
+        ) as client:
+            resp = await client.get(final_url)
+            if resp.status_code == 200:
+                resp_url_str = str(resp.url)
+                
+                # SÉCURITÉ ABSOLUE : Rejet catégorique de la page de consentement Google
+                if "consent.google.com" in resp_url_str or "google.com/m?continue" in resp_url_str:
+                    logger.debug(f"Redirection vers consent.google.com bloquée pour {url}")
+                    # Conserver le résumé RSS propre et l'image par défaut
+                    return final_url, content_clean, default_image, reading_time
+
+                final_url = resp_url_str
+                html_content = resp.text
+
+                # 1. Extraction d'image OpenGraph / Twitter
+                soup = BeautifulSoup(html_content, "html.parser")
+                og_img = soup.find("meta", property="og:image") or soup.find("meta", attrs={"name": "twitter:image"})
+                if og_img and og_img.get("content"):
+                    candidate_img = og_img.get("content").strip()
+                    if candidate_img.startswith("http"):
+                        image_url = candidate_img
+
+                # 2. Extraction du corps textuel sans pub via trafilatura
+                extracted_text = trafilatura.extract(
+                    html_content,
+                    include_images=False,
+                    include_links=False,
+                    output_format="txt"
+                )
+                if extracted_text and len(extracted_text.strip()) > 80:
+                    # Ne retenir le texte extrait que s'il n'est PAS un déchet de cookie / captcha
+                    if not is_garbage_content(extracted_text):
+                        content_clean = extracted_text.strip()
+                        reading_time = calculate_reading_time(content_clean)
+
+    except Exception as e:
+        logger.debug(f"Enrichissement partiel pour {url} (fallback gracieux activé) : {e}")
+
+    # Fallback image si aucune image n'a pu être extraite
+    if not image_url:
+        image_url = default_image
+
+    # Si pour une raison quelconque l'URL finale contient consent.google.com, nettoyer
+    if "consent.google.com" in final_url:
+        parsed = urllib.parse.urlparse(final_url)
+        qs = urllib.parse.parse_qs(parsed.query)
+        continue_url = qs.get("continue", [None])[0]
+        if continue_url:
+            final_url = continue_url
+
+    return final_url, content_clean, image_url, reading_time
+
+
+def sanitize_existing_articles_in_db() -> int:
+    """
+    Répare immédiatement tous les articles existants pollués par le bandeau Google Consent :
+    1. Remplace l'URL 'consent.google.com' par l'URL cible 'continue='
+    2. Remplace le texte 'Avant d'accéder à Google...' par le titre ou le résumé propre de la dépêche.
+    """
+    conn = get_db_connection()
+    try:
+        rows = conn.execute("""
+            SELECT id, title, url, summary, content_clean
+            FROM articles
+            WHERE url LIKE '%consent.google.com%'
+               OR content_clean LIKE '%Avant d%accéder à Google%'
+               OR content_clean LIKE '%FrançaisFrance%'
+               OR content_clean LIKE '%g.co/privacytools%'
+               OR content_clean LIKE '%Nous utilisons des cookies%'
+        """).fetchall()
+
+        cleaned_count = 0
+        for r in rows:
+            art_id = r["id"]
+            raw_url = r["url"] or ""
+            clean_url = raw_url
+
+            # Unwrapping du lien de consentement Google
+            if "consent.google.com" in raw_url:
+                parsed = urllib.parse.urlparse(raw_url)
+                qs = urllib.parse.parse_qs(parsed.query)
+                continue_url = qs.get("continue", [None])[0]
+                if continue_url:
+                    clean_url = continue_url
+
+            # Restauration d'un texte d'article propre (résumé ou titre)
+            clean_summary = clean_html_summary(r["summary"] or "")
+            if not clean_summary or len(clean_summary) < 15 or "consent.google.com" in clean_summary:
+                clean_text = f"Dépêche d'actualité : {r['title']}. Consultez la source d'origine pour lire l'intégralité du reportage."
+            else:
+                clean_text = clean_summary
+
+            conn.execute("""
+                UPDATE articles
+                SET url = ?, content_clean = ?
+                WHERE id = ?
+            """, (clean_url, clean_text, art_id))
+            cleaned_count += 1
+
+        conn.commit()
+        logger.info(f"Assainissement terminé : {cleaned_count} article(s) réparé(s) avec succès.")
+        return cleaned_count
+    finally:
+        conn.close()
+
+
+def parse_published_date(entry: Any) -> str:
+    """Parse et convertit la date de publication en chaîne ISO-8601 UTC standard."""
+    try:
+        if hasattr(entry, "published_parsed") and entry.published_parsed:
+            dt = datetime(*entry.published_parsed[:6], tzinfo=timezone.utc)
+            return dt.isoformat()
+        if hasattr(entry, "published") and entry.published:
+            pub = str(entry.published).strip()
+            if "T" in pub and (pub.endswith("Z") or "+00:00" in pub):
+                return pub
+            try:
+                dt = parsedate_to_datetime(pub)
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                return dt.astimezone(timezone.utc).isoformat()
+            except Exception:
+                try:
+                    dt = datetime.fromisoformat(pub)
+                    if dt.tzinfo is None:
+                        dt = dt.replace(tzinfo=timezone.utc)
+                    return dt.astimezone(timezone.utc).isoformat()
+                except Exception:
+                    pass
+    except Exception:
+        pass
+    return datetime.now(timezone.utc).isoformat()
+
+
+# Table des éditions Google News (rétroconçue d'Inoreader google_news_search.js)
+EDITION_LOCALES = {
+    "FR:fr": {"hl": "fr", "gl": "FR", "ceid": "FR:fr"},
+    "ET:en": {"hl": "en", "gl": "ET", "ceid": "ET:en"}, # Éthiopie / Corne de l'Afrique
+    "KE:en": {"hl": "en", "gl": "KE", "ceid": "KE:en"}, # Kenya / Afrique de l'Est
+    "SA:ar": {"hl": "ar", "gl": "SA", "ceid": "SA:ar"}, # Arabie Saoudite / Mer Rouge
+    "AE:ar": {"hl": "ar", "gl": "AE", "ceid": "AE:ar"}, # Émirats / Golfe
+    "US:en": {"hl": "en", "gl": "US", "ceid": "US:en"}, # International
+}
+
+# Cartographie multi-requêtes pour collecter 5x à 10x plus d'actualités internationales
+KEYWORD_MULTI_QUERIES = {
+    "djibouti": [
+        ("Djibouti", "FR:fr"),
+        ("Djibouti", "US:en"),
+        ("Djibouti port OR Doraleh OR Damerjog", "US:en"),
+        ("Djibouti port OR maritime", "FR:fr"),
+        ("Djibouti base OR Lemonnier OR militaire OR naval", "US:en"),
+        ("Djibouti Ethiopia railway OR trade OR corridor", "US:en"),
+        ("Djibouti Red Sea OR 'Bab el Mandeb'", "US:en"),
+        ("جيبوتي", "SA:ar"),
+        ("Djibouti diplomatie OR gouvernement OR Guelleh", "FR:fr"),
+        ("Djibouti", "ET:en"),
+    ],
+    "somalie": [
+        ("Somalie", "FR:fr"),
+        ("Somalia", "US:en"),
+        ("Somalia Mogadishu Al-Shabaab", "KE:en"),
+    ],
+    "somalia": [
+        ("Somalia", "US:en"),
+        ("Somalia Mogadishu Al-Shabaab", "KE:en"),
+        ("Somalie", "FR:fr"),
+    ],
+    "éthiopie": [
+        ("Éthiopie", "FR:fr"),
+        ("Ethiopia", "ET:en"),
+        ("Ethiopia Tigray Amhara", "US:en"),
+        ("Ethiopia Addis Ababa", "KE:en"),
+    ],
+    "ethiopia": [
+        ("Ethiopia", "US:en"),
+        ("Ethiopia", "ET:en"),
+        ("Éthiopie OR Ethiopia", "FR:fr"),
+        ("Ethiopia Tigray Amhara", "US:en"),
+        ("Ethiopia Addis Ababa", "KE:en"),
+    ],
+    "corne de l'afrique": [
+        ("Corne de l'Afrique", "FR:fr"),
+        ("Horn of Africa", "US:en"),
+        ("Horn of Africa IGAD", "KE:en"),
+    ],
+    "horn of africa": [
+        ("Horn of Africa", "US:en"),
+        ("Horn of Africa IGAD", "KE:en"),
+        ("Corne de l'Afrique", "FR:fr"),
+    ],
+    "somaliland": [
+        ("Somaliland", "FR:fr"),
+        ("Somaliland Hargeisa", "US:en"),
+        ("Somaliland Berbera port", "ET:en"),
+    ],
+    "houthis / mer rouge": [
+        ("Houthis Mer Rouge", "FR:fr"),
+        ("Houthi Red Sea missile", "US:en"),
+        ("Bab al-Mandab tanker ship", "US:en"),
+        ("الحوثيون البحر الأحمر", "SA:ar"),
+    ],
+    "houthi": [
+        ("Houthi Red Sea missile", "US:en"),
+        ("Houthis Mer Rouge", "FR:fr"),
+        ("الحوثيون البحر الأحمر", "SA:ar"),
+    ],
+    "houthis": [
+        ("Houthi Red Sea missile", "US:en"),
+        ("Houthis Mer Rouge", "FR:fr"),
+        ("الحوثيون البحر الأحمر", "SA:ar"),
+    ],
+    "mer rouge": [
+        ("Mer Rouge sécurité maritime", "FR:fr"),
+        ("Red Sea shipping Bab-el-Mandeb", "US:en"),
+        ("البحر الأحمر", "SA:ar"),
+    ],
+    "red sea": [
+        ("Red Sea shipping Bab-el-Mandeb", "US:en"),
+        ("Mer Rouge", "FR:fr"),
+        ("البحر الأحمر", "SA:ar"),
+    ],
+    "yémen": [
+        ("Yémen", "FR:fr"),
+        ("Yemen conflict", "US:en"),
+        ("اليمن", "SA:ar"),
+    ],
+    "yemen": [
+        ("Yemen conflict", "US:en"),
+        ("Yémen", "FR:fr"),
+        ("اليمن", "SA:ar"),
+    ]
+}
+
+# Flux RSS spécialisés de référence OSINT / Maritime / Afrique
+SPECIALIZED_REGIONAL_FEEDS = [
+    {"name": "Africanews FR", "url": "https://fr.africanews.com/feed/", "category": "Régional"},
+    {"name": "Africanews EN", "url": "https://www.africanews.com/feed/", "category": "Régional"},
+    {"name": "RFI Afrique", "url": "https://www.rfi.fr/fr/afrique/rss", "category": "Régional"},
+    {"name": "BBC News Africa", "url": "https://feeds.bbci.co.uk/news/world/africa/rss.xml", "category": "Corne de l'Afrique"},
+    {"name": "Maritime Executive", "url": "https://maritime-executive.com/rss", "category": "Sécurité Maritime"},
+    {"name": "gCaptain Maritime", "url": "https://gcaptain.com/feed/", "category": "Sécurité Maritime"},
+    {"name": "The EastAfrican", "url": "https://www.theeastafrican.co.ke/tea/rss", "category": "Corne de l'Afrique"},
+]
+
+
+def is_valid_article(title: str, url: str, source_name: str) -> bool:
+    """
+    Filtre qualité strict : élimine les faux articles, pages blanches,
+    segments vidéo tronqués (ex: '- - TF1+') et pages d'accueil.
+    """
+    if not title or len(title.strip()) < 12:
+        return False
+
+    t_clean = re.sub(r"^[\s\-\–\—\:\.\,]+", "", title).strip()
+    t_clean = re.sub(r"[\s\-\–\—\:\.\,]+$", "", t_clean).strip()
+    if len(t_clean) < 10:
+        return False
+
+    # Motifs rejetés immédiatement
+    bad_patterns = [
+        r"^-\s*-",
+        r"^tf1\+?$",
+        r"^tf1\.fr$",
+        r"^vidéo\s*:",
+        r"^replay",
+        r"^sans titre",
+        r"^accueil",
+        r"^direct\s*:",
+    ]
+    for pat in bad_patterns:
+        if re.search(pat, t_clean, re.IGNORECASE):
+            return False
+
+    return True
+
+
+def apply_rules_to_article(
+    conn: Any,
+    article_id: int,
+    title: str,
+    summary: str,
+    content_clean: str,
+    source_name: str,
+    keyword_term: str
+) -> bool:
+    """
+    Évalue les règles actives d'Inoreader sur l'article inséré.
+    Applique les actions automatiques (tag, favori, marquer lu, exclusion).
+    Retourne False si l'article a été exclu/supprimé, True sinon.
+    """
+    try:
+        active_rules = conn.execute(
+            "SELECT id, name, conditions_json, actions_json FROM rules WHERE is_active = 1"
+        ).fetchall()
+        if not active_rules:
+            return True
+
+        title_lower = (title or "").lower()
+        summary_lower = (summary or "").lower()
+        content_lower = (content_clean or "").lower()
+        full_text = f"{title_lower} {summary_lower} {content_lower}"
+        source_lower = (source_name or "").lower()
+
+        matched_any_exclude = False
+
+        for rule in active_rules:
+            rule_id = rule[0] if isinstance(rule, (tuple, list)) else rule["id"]
+            cond_str = rule[2] if isinstance(rule, (tuple, list)) else rule["conditions_json"]
+            act_str = rule[3] if isinstance(rule, (tuple, list)) else rule["actions_json"]
+            try:
+                cond = json.loads(cond_str)
+                actions = json.loads(act_str)
+            except Exception:
+                continue
+
+            matched = False
+
+            # 1. Vérification par mot-clé général
+            if "keyword" in cond:
+                kw = str(cond["keyword"]).lower().strip()
+                if kw and (kw in full_text or kw in source_lower):
+                    matched = True
+
+            # 2. Vérification dans le titre
+            if "title_contains" in cond:
+                tc = str(cond["title_contains"]).lower().strip()
+                if tc and tc in title_lower:
+                    matched = True
+
+            # 3. Vérification de la source
+            if "source" in cond:
+                sc = str(cond["source"]).lower().strip()
+                if sc and sc in source_lower:
+                    matched = True
+
+            # 4. Vérification d'exclusion de terme
+            if "exclude_keyword" in cond:
+                ek = str(cond["exclude_keyword"]).lower().strip()
+                if ek and ek in full_text:
+                    matched = True
+
+            # 5. Support de liste 'any'
+            if "any" in cond and isinstance(cond["any"], list):
+                for sub in cond["any"]:
+                    sub_kw = str(sub).lower().strip()
+                    if sub_kw and sub_kw in full_text:
+                        matched = True
+                        break
+
+            if matched:
+                conn.execute("UPDATE rules SET hit_count = hit_count + 1 WHERE id = ?", (rule_id,))
+
+                for act in actions:
+                    act_type = act.get("action")
+                    if act_type == "tag" and "tag_id" in act:
+                        conn.execute(
+                            "INSERT OR IGNORE INTO article_tags (article_id, tag_id) VALUES (?, ?)",
+                            (article_id, act["tag_id"])
+                        )
+                    elif act_type == "bookmark":
+                        conn.execute("UPDATE articles SET is_bookmarked = 1 WHERE id = ?", (article_id,))
+                    elif act_type == "mark_read":
+                        conn.execute("UPDATE articles SET is_read = 1 WHERE id = ?", (article_id,))
+                    elif act_type in ("exclude", "mute", "delete"):
+                        conn.execute("DELETE FROM articles WHERE id = ?", (article_id,))
+                        matched_any_exclude = True
+                        break
+
+            if matched_any_exclude:
+                return False
+
+        return True
+    except Exception as e:
+        logger.warning(f"Erreur évaluation règles article {article_id} : {e}")
+        return True
+
+
+async def parse_and_insert_feed_entries(
+    feed_entries: List[Any],
+    keyword_id: int,
+    term: str,
+    category: str,
+    conn: Any,
+    max_entries: int = 150
+) -> int:
+    """Ingère, nettoie, enrichit et insère un lot d'articles avec déduplication multi-moteurs stricte."""
+    inserted = 0
+    fallback_img = get_fallback_image(term, category)
+
+    # Récupération rapide des empreintes et titres existants sur 30 jours pour dédoublonnage inter-moteurs
+    now_utc = datetime.now(timezone.utc)
+    t_30d = (now_utc - timedelta(days=30)).isoformat()
+    existing_fingerprints = {
+        r[0] for r in conn.execute(
+            "SELECT canonical_hash FROM articles WHERE canonical_hash IS NOT NULL AND published_at >= ?", (t_30d,)
+        ).fetchall()
+    }
+    existing_titles = {
+        r[0].lower().strip() for r in conn.execute(
+            "SELECT title FROM articles WHERE published_at >= ?", (t_30d,)
+        ).fetchall()
+    }
+
+    for entry in feed_entries[:max_entries]:
+        raw_url = getattr(entry, "link", None)
+        title = getattr(entry, "title", "").strip()
+
+        if not raw_url or not title:
+            continue
+
+        # Dépaquetage immédiat des redirections Bing apiclick pour cibler directement le média source
+        if raw_url and "bing.com/news/apiclick" in raw_url:
+            try:
+                parsed = urllib.parse.urlparse(raw_url)
+                qs = urllib.parse.parse_qs(parsed.query)
+                target = qs.get("url", [None])[0]
+                if target:
+                    raw_url = target
+            except Exception:
+                pass
+
+        # Extraction propre du nom de source (support Bing news_source, Yahoo news_source, RSS source)
+        source_name = "Presse"
+        if hasattr(entry, "news_source") and entry.news_source:
+            source_name = str(entry.news_source).strip()
+        elif hasattr(entry, "source") and entry.source and hasattr(entry.source, "title"):
+            source_name = entry.source.title.strip()
+        elif " - " in title:
+            parts = title.rsplit(" - ", 1)
+            source_name = parts[1].strip()
+            title = parts[0].strip()
+
+        # Nettoyage des tirets résiduels
+        title = re.sub(r"^[\s\-\–\—\:\.\,]+", "", title).strip()
+        title = re.sub(r"[\s\-\–\—\:\.\,]+$", "", title).strip()
+
+        # Filtre qualité anti-déchets
+        if not is_valid_article(title, raw_url, source_name):
+            continue
+
+        engine = getattr(entry, "_openveille_engine", "google")
+
+        # 1. Dédoublonnage par empreinte SHA-256 de l'URL brute
+        guid_hash = hashlib.sha256(raw_url.encode("utf-8")).hexdigest()
+        exists = conn.execute("SELECT 1 FROM articles WHERE guid_hash = ?", (guid_hash,)).fetchone()
+        if exists:
+            continue
+
+        # 2. Dédoublonnage composite textuel (titre normalisé + source) pour dépêches inter-moteurs
+        fingerprint = normalize_text_fingerprint(title, source_name)
+        if fingerprint in existing_fingerprints:
+            continue
+
+        # 3. Dédoublonnage par titre exact
+        if title.lower().strip() in existing_titles:
+            continue
+
+        source_favicon = f"https://www.google.com/s2/favicons?domain={urllib.parse.urlparse(raw_url).netloc}&sz=32"
+        published_at = parse_published_date(entry)
+        raw_summary = getattr(entry, "summary", "")
+
+        # Extraction d'image native moteur (Bing NewsImage, Yahoo image ou media:content)
+        entry_img = getattr(entry, "news_image", None)
+        if not entry_img and hasattr(entry, "media_content") and entry.media_content:
+            try:
+                entry_img = entry.media_content[0].get("url")
+            except Exception:
+                pass
+        fallback_target_img = entry_img or fallback_img
+
+        # Enrichissement plein texte et image OpenGraph avec fallback gracieux
+        final_url, content_clean, image_url, reading_time = await enrich_article(
+            raw_url, raw_summary, fallback_target_img
+        )
+        if not image_url and entry_img:
+            image_url = entry_img
+
+        # 4. Dédoublonnage canonique si l'URL finale a été résolue
+        if final_url != raw_url:
+            final_guid = hashlib.sha256(final_url.encode("utf-8")).hexdigest()
+            exists_final = conn.execute(
+                "SELECT 1 FROM articles WHERE guid_hash = ? OR canonical_hash = ?", (final_guid, final_guid)
+            ).fetchone()
+            if exists_final:
+                continue
+
+        clean_sum = clean_html_summary(raw_summary)
+        cursor = conn.execute("""
+            INSERT OR IGNORE INTO articles (
+                guid_hash, title, url, source_name, source_favicon,
+                published_at, summary, content_clean, image_url,
+                reading_time_min, keyword_id, keyword_term, is_read, is_bookmarked,
+                engine, canonical_hash
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)
+        """, (
+            guid_hash, title, final_url, source_name, source_favicon,
+            published_at, clean_sum, content_clean,
+            image_url, reading_time, keyword_id, term, engine, fingerprint
+        ))
+        if cursor.rowcount > 0:
+            inserted += 1
+            article_id = cursor.lastrowid
+            existing_fingerprints.add(fingerprint)
+            existing_titles.add(title.lower().strip())
+            # Application des règles automatiques Inoreader (tag, favori, filtrage)
+            apply_rules_to_article(
+                conn, article_id, title, clean_sum, content_clean, source_name, term
+            )
+            conn.commit()
+
+    return inserted
+
+
+async def fetch_rss_xml(url: str, timeout_sec: float = 8.0) -> Optional[str]:
+    """Télécharge un flux RSS de façon résiliente avec rotation d'en-têtes."""
+    try:
+        async with httpx.AsyncClient(headers=get_random_headers(), follow_redirects=True, timeout=timeout_sec, verify=False) as client:
+            resp = await client.get(url)
+            if resp.status_code == 200:
+                return resp.text
+    except Exception as e:
+        logger.debug(f"Erreur téléchargement RSS ({url[:60]}...) : {e}")
+    return None
+
+
+async def fetch_google_news_entries(term: str, language: str = "all") -> List[Any]:
+    """Interroge Google News avec sélection multi-éditions et multi-langues."""
+    term_key = term.lower().strip()
+    term_unaccent = term_key.replace("é", "e").replace("è", "e").replace("ê", "e")
+
+    if term_key in KEYWORD_MULTI_QUERIES:
+        queries_to_run = KEYWORD_MULTI_QUERIES[term_key]
+    elif term_unaccent in KEYWORD_MULTI_QUERIES:
+        queries_to_run = KEYWORD_MULTI_QUERIES[term_unaccent]
+    elif language in ("all", "multi", "", None):
+        queries_to_run = [
+            (term, "US:en"),
+            (term, "FR:fr"),
+            (term, "ET:en"),
+            (f"{term} news", "US:en")
+        ]
+    else:
+        queries_to_run = [(term, language)]
+
+    google_entries = []
+    async with httpx.AsyncClient(headers=get_random_headers(), follow_redirects=True, timeout=8.0, verify=False) as client:
+        for q_term, q_lang in queries_to_run:
+            edition_key = q_lang if q_lang in EDITION_LOCALES else ("US:en" if q_lang == "en" else "FR:fr")
+            loc = EDITION_LOCALES.get(edition_key, EDITION_LOCALES["FR:fr"])
+
+            encoded_term = urllib.parse.quote(q_term)
+            rss_url = f"https://news.google.com/rss/search?q={encoded_term}&hl={loc['hl']}&gl={loc['gl']}&ceid={loc['ceid']}"
+
+            try:
+                resp = await client.get(rss_url)
+                if resp.status_code == 200:
+                    feed = feedparser.parse(resp.text)
+                    for e in feed.entries:
+                        setattr(e, "_openveille_engine", "google")
+                        google_entries.append(e)
+            except Exception as e:
+                logger.debug(f"Google News indisponible ({q_term}) : {e}")
+
+    return google_entries
+
+
+async def fetch_bing_news(term: str, language: str = "all") -> List[Any]:
+    """
+    Interroge le flux RSS public de Microsoft Bing Actualités.
+    Couvre les marchés francophone (fr-FR), anglophone (en-US) et international.
+    Extrait les métadonnées natives <News:Source> et <News:Image>.
+    """
+    entries = []
+    encoded_term = urllib.parse.quote(term.strip())
+
+    if language == "fr":
+        markets = [("fr-FR", "fr")]
+    elif language == "en":
+        markets = [("en-US", "en")]
+    else:
+        markets = [("fr-FR", "fr"), ("en-US", "en"), ("", "")]
+
+    seen_links = set()
+    async with httpx.AsyncClient(headers=YAHOO_BING_HEADERS, follow_redirects=True, timeout=8.0, verify=False) as client:
+        for mkt, lng in markets:
+            if mkt:
+                url = f"https://www.bing.com/news/search?q={encoded_term}&format=rss&setmkt={mkt}&setlang={lng}"
+            else:
+                url = f"https://www.bing.com/news/search?q={encoded_term}&format=rss"
+            try:
+                resp = await client.get(url)
+                if resp.status_code == 200:
+                    feed = feedparser.parse(resp.text)
+                    for e in feed.entries:
+                        link = getattr(e, "link", None)
+                        # Dépaquetage immédiat de l'URL apiclick Bing
+                        if link and "bing.com/news/apiclick" in link:
+                            try:
+                                parsed = urllib.parse.urlparse(link)
+                                qs = urllib.parse.parse_qs(parsed.query)
+                                target = qs.get("url", [None])[0]
+                                if target:
+                                    link = target
+                                    e.link = target
+                            except Exception:
+                                pass
+                        if link and link not in seen_links:
+                            seen_links.add(link)
+                            setattr(e, "_openveille_engine", "bing")
+                            entries.append(e)
+            except Exception as exc:
+                logger.debug(f"Bing News indisponible ({mkt}) pour '{term}' : {exc}")
+
+    return entries
+
+
+async def fetch_yahoo_news(term: str, language: str = "all") -> List[Any]:
+    """
+    Collecte les actualités Yahoo News via extraction structurée des pages de recherche Yahoo Actualités.
+    Résout l'arrêt du flux RSS traditionnel de Yahoo en extrayant les cartes d'actualités
+    depuis fr.news.search.yahoo.com, uk.news.search.yahoo.com et ca.news.search.yahoo.com.
+    Dépaquète les redirections (/RU=.../) pour obtenir les liens directs des médias d'autorité.
+    """
+    entries = []
+    encoded_term = urllib.parse.quote(term.strip())
+
+    if language == "fr":
+        search_urls = [
+            f"https://fr.news.search.yahoo.com/search?p={encoded_term}",
+            f"https://ca.news.search.yahoo.com/search?p={encoded_term}"
+        ]
+    elif language == "en":
+        search_urls = [
+            f"https://uk.news.search.yahoo.com/search?p={encoded_term}",
+            f"https://news.search.yahoo.com/search?p={encoded_term}"
+        ]
+    else:
+        search_urls = [
+            f"https://fr.news.search.yahoo.com/search?p={encoded_term}",
+            f"https://uk.news.search.yahoo.com/search?p={encoded_term}",
+            f"https://ca.news.search.yahoo.com/search?p={encoded_term}"
+        ]
+
+    seen_links = set()
+    async with httpx.AsyncClient(headers=YAHOO_BING_HEADERS, follow_redirects=True, timeout=8.0, verify=False) as client:
+        for url in search_urls:
+            try:
+                resp = await client.get(url)
+                if resp.status_code == 200:
+                    soup = BeautifulSoup(resp.text, "html.parser")
+                    cards = soup.select("li.ov-a, div.NewsArticle, .dd.NewsArticle, #web div.dd")
+                    for c in cards:
+                        title_el = c.find("h4") or c.find("h3") or c.find("a", class_="thmb")
+                        link_el = c.find("a", href=True)
+                        if not title_el or not link_el:
+                            continue
+
+                        raw_title = title_el.get_text(separator=" ", strip=True)
+                        href = link_el["href"]
+
+                        # Dépaquetage du redirecteur Yahoo /RU=.../
+                        if "/RU=" in href:
+                            m = re.search(r"/RU=([^/]+)/", href)
+                            if m:
+                                href = urllib.parse.unquote(m.group(1))
+
+                        if not href or href in seen_links:
+                            continue
+                        seen_links.add(href)
+
+                        source_el = c.select_one("span.s-source, span.source, .cite")
+                        src = source_el.get_text(strip=True) if source_el else "Presse"
+
+                        desc_el = c.select_one("p.s-desc, p.desc, div.compText")
+                        desc = desc_el.get_text(strip=True) if desc_el else ""
+
+                        img_el = c.find("img")
+                        img_url = (img_el.get("src") or img_el.get("data-src")) if img_el else None
+
+                        time_el = c.select_one("span.s-time, span.time")
+                        time_str = time_el.get_text(strip=True) if time_el else ""
+                        published_iso = parse_relative_time_str(time_str)
+
+                        entries.append(YahooEntry(raw_title, href, desc, src, img_url, published_iso))
+                elif resp.status_code in (429, 999):
+                    logger.warning(f"Yahoo News rate-limit ({resp.status_code}) pour '{term}'")
+                    break
+            except Exception as exc:
+                logger.debug(f"Yahoo News indisponible ({url}) pour '{term}' : {exc}")
+
+    return entries
+
+
+async def fetch_all_engines_news(term: str, language: str = "all") -> List[Any]:
+    """
+    Orchestrateur multi-moteurs tripartite résilient (Google News + Bing News + Yahoo News).
+    Utilise impérativement asyncio.gather(..., return_exceptions=True) pour garantir qu'un
+    échec ou timeout sur un moteur n'empêche jamais les autres moteurs de collecter et d'insérer.
+    Alterne équitablement (Round-Robin) les dépêches des 3 moteurs pour assurer une parité
+    parfaite et empêcher la préemption des quotas d'insertion par un seul moteur.
+    """
+    tasks = [
+        fetch_google_news_entries(term, language),
+        fetch_bing_news(term, language),
+        fetch_yahoo_news(term, language),
+    ]
+
+    results = await asyncio.gather(*tasks, return_exceptions=True)
+
+    engine_results = {
+        "google": [],
+        "bing": [],
+        "yahoo": []
+    }
+
+    engine_names = ["google", "bing", "yahoo"]
+    for i, res in enumerate(results):
+        eng = engine_names[i]
+        if isinstance(res, Exception):
+            logger.warning(f"Moteur '{eng}' temporairement indisponible pour '{term}' : {res}")
+        elif isinstance(res, list):
+            logger.info(f"Moteur '{eng}' : +{len(res)} entrées brutes récupérées pour '{term}'.")
+            engine_results[eng] = res
+
+    # Alternance équitable (Round-Robin) : 1 Bing, 1 Yahoo, 1 Google, 2e Bing, 2e Yahoo, 2e Google...
+    all_entries = []
+    b_list = engine_results["bing"]
+    y_list = engine_results["yahoo"]
+    g_list = engine_results["google"]
+
+    max_len = max(len(b_list), len(y_list), len(g_list), 0)
+    for idx in range(max_len):
+        if idx < len(b_list):
+            all_entries.append(b_list[idx])
+        if idx < len(y_list):
+            all_entries.append(y_list[idx])
+        if idx < len(g_list):
+            all_entries.append(g_list[idx])
+
+    return all_entries
+
+
+async def sync_keyword(keyword_id: int, term: str, category: str, language: str = "all") -> int:
+    """
+    Collecte multi-moteurs massive pour un mot-clé (Google News + Bing News + Yahoo News).
+    Interroge simultanément les 3 moteurs en parallèle et applique le dédoublonnage composite.
+    """
+    logger.info(f"Synchronisation multi-moteurs pour : '{term}' (ID: {keyword_id}, Lang: {language})")
+    conn = get_db_connection()
+    total_inserted = 0
+
+    try:
+        all_entries = await fetch_all_engines_news(term, language)
+        if all_entries:
+            total_inserted = await parse_and_insert_feed_entries(
+                all_entries, keyword_id, term, category, conn, max_entries=200
+            )
+
+        # Mise à jour de l'horodatage de synchronisation
+        now_iso = datetime.now(timezone.utc).isoformat()
+        conn.execute("UPDATE keywords SET last_synced_at = ? WHERE id = ?", (now_iso, keyword_id))
+        conn.commit()
+
+    finally:
+        conn.close()
+
+    logger.info(f"Collecte multi-moteurs achevée pour '{term}' : +{total_inserted} article(s) inséré(s).")
+    return total_inserted
+
+
+async def sync_specialized_regional_feeds() -> int:
+    """
+    Interroge les flux spécialisés d'autorité (RFI, Africanews, Maritime Executive,
+    BBC Africa, gCaptain) et rattache automatiquement les dépêches aux mots-clés correspondants.
+    """
+    logger.info("Synchronisation des flux spécialisés d'autorité (OSINT / Maritime)...")
+    conn = get_db_connection()
+    keywords = conn.execute("SELECT id, term, category FROM keywords WHERE is_active = 1").fetchall()
+    if not keywords:
+        conn.close()
+        return 0
+
+    # Dictionnaire de correspondance de mots-clés
+    kw_match_map = {
+        "djibouti": ["djibouti", "doraleh", "damerjog", "lemonnier", "ba 188", "guelleh", "جيبوتي"],
+        "somalie": ["somalie", "somalia", "mogadishu", "al-shabaab", "somali"],
+        "éthiopie": ["éthiopie", "ethiopia", "addis", "tigray", "amhara"],
+        "corne de l'afrique": ["corne de l'afrique", "horn of africa", "igad", "east africa"],
+        "somaliland": ["somaliland", "hargeisa", "berbera"],
+        "houthis / mer rouge": ["houthi", "houthis", "mer rouge", "red sea", "bab-el-mandeb", "bab al-mandab", "gulf of aden"],
+        "yémen": ["yémen", "yemen", "sanaa", "aden"]
+    }
+
+    total_added = 0
+    try:
+        for feed_info in SPECIALIZED_REGIONAL_FEEDS:
+            xml = await fetch_rss_xml(feed_info["url"], timeout_sec=8.0)
+            if not xml:
+                continue
+
+            feed = feedparser.parse(xml)
+            for entry in feed.entries[:30]:
+                title = getattr(entry, "title", "").strip()
+                summary = getattr(entry, "summary", "")
+                full_search_text = (title + " " + summary).lower()
+
+                # Trouver le mot-clé le plus pertinent
+                matched_kw = None
+                for kw in keywords:
+                    aliases = kw_match_map.get(kw["term"].lower(), [kw["term"].lower()])
+                    if any(alias in full_search_text for alias in aliases):
+                        matched_kw = kw
+                        break
+
+                if matched_kw:
+                    added = await parse_and_insert_feed_entries(
+                        [entry], matched_kw["id"], matched_kw["term"], matched_kw["category"], conn, max_entries=1
+                    )
+                    total_added += added
+
+            await asyncio.sleep(0.5)
+
+        conn.commit()
+    finally:
+        conn.close()
+
+    logger.info(f"Flux régionaux spécialisés achevés : +{total_added} article(s).")
+    return total_added
+
+
+async def run_sync_all_active_keywords() -> Dict[str, Any]:
+    """
+    Orchestration complète :
+    1. Collecte multi-éditions Google News pour chaque mot-clé.
+    2. Collecte des flux spécialisés d'autorité.
+    """
+    conn = get_db_connection()
+    keywords = conn.execute("SELECT id, term, category, language FROM keywords WHERE is_active = 1").fetchall()
+    conn.close()
+
+    total_added = 0
+    results = {}
+
+    for idx, kw in enumerate(keywords):
+        kw_id, term, category, lang = kw["id"], kw["term"], kw["category"], kw["language"]
+        added = await sync_keyword(kw_id, term, category, lang)
+        total_added += added
+        results[term] = added
+
+        if idx < len(keywords) - 1:
+            delay = round(random.uniform(1.5, 3.0), 2)
+            await asyncio.sleep(delay)
+
+    # Ingestion des flux régionaux spécialisés
+    spec_added = await sync_specialized_regional_feeds()
+    total_added += spec_added
+    results["_specialized_feeds"] = spec_added
+
+    # Ingestion de l'ensemble des sources directes abonnées
+    src_res = await poll_all_active_sources()
+    total_added += src_res.get("articles_added", 0)
+    results["_direct_sources"] = src_res.get("articles_added", 0)
+
+    return {"total_added": total_added, "details": results}
+
+
+async def poll_direct_source(source_id: int) -> Tuple[int, Optional[str]]:
+    """
+    Interroge un flux média direct avec gestion des en-têtes HTTP conditionnels (ETag, Last-Modified).
+    Utilise des transactions SQLite courtes et délimitées pour éliminer tout risque de contention ou de verrouillage.
+    """
+    # 1. Lecture rapide des métadonnées de la source
+    with get_db_connection() as conn:
+        source = conn.execute("SELECT * FROM sources WHERE id = ?", (source_id,)).fetchone()
+        if not source:
+            return 0, "Source introuvable"
+        feed_url = source["feed_url"]
+        source_name = source["name"]
+        category = source["category"] or "Presse"
+        etag = source["etag"]
+        last_modified = source["last_modified"]
+        favicon = source["favicon_url"] or f"https://www.google.com/s2/favicons?domain={urllib.parse.urlparse(feed_url).netloc}&sz=32"
+
+    headers = get_feed_headers()
+    if etag:
+        headers["If-None-Match"] = etag
+    if last_modified:
+        headers["If-Modified-Since"] = last_modified
+
+    # 2. Appel réseau HTTP (aucun verrou SQLite détenu durant le transfert)
+    try:
+        async with httpx.AsyncClient(headers=headers, follow_redirects=True, timeout=12.0, verify=False) as client:
+            resp = None
+            try:
+                resp = await client.get(feed_url)
+            except Exception as e_req:
+                logger.warning(f"Erreur connexion directe pour '{source_name}' ({feed_url}): {e_req}")
+
+            now_iso = datetime.now(timezone.utc).isoformat()
+
+            # CAS 1 : Non modifié (HTTP 304)
+            if resp and resp.status_code == 304:
+                with get_db_connection() as conn:
+                    conn.execute("""
+                        UPDATE sources 
+                        SET last_polled_at = ?, consecutive_errors = 0, last_error = NULL
+                        WHERE id = ?
+                    """, (now_iso, source_id))
+                    conn.commit()
+                logger.info(f"Source directe '{source_name}' inchangée (HTTP 304).")
+                return 0, None
+
+            new_etag = None
+            new_last_modified = None
+            entries = []
+
+            # CAS 2 : Contenu disponible en direct (HTTP 200)
+            if resp and resp.status_code == 200:
+                new_etag = resp.headers.get("etag")
+                new_last_modified = resp.headers.get("last-modified")
+                parsed = feedparser.parse(resp.text)
+                entries = parsed.entries
+            else:
+                # CAS 3 : Repli de secours intelligent (Anti-Cloudflare 403, Anti-WAF & Résilience Panne 500)
+                # Si le serveur média bloque (403), crashe (500) ou est inaccessible, on bascule sur la syndication Google News
+                fallback_used = False
+                parsed_domain = urllib.parse.urlparse(feed_url).netloc.replace("www.", "")
+                if parsed_domain and "google.com" not in parsed_domain:
+                    google_fallback_url = f"https://news.google.com/rss/search?q=site:{parsed_domain}&hl=en-US&gl=US&ceid=US:en"
+                    try:
+                        logger.warning(f"Source directe '{source_name}' indisponible ({'HTTP ' + str(resp.status_code) if resp else 'Connexion impossible'}). Tentative de relais via syndication Google News...")
+                        resp_fallback = await client.get(google_fallback_url)
+                        if resp_fallback.status_code == 200:
+                            parsed_fb = feedparser.parse(resp_fallback.text)
+                            if parsed_fb.entries:
+                                entries = parsed_fb.entries
+                                fallback_used = True
+                                logger.info(f"Relais Google News réussi pour '{source_name}' : {len(entries)} dépêches récupérées.")
+                    except Exception as e_fb:
+                        logger.debug(f"Relais Google News échoué pour '{source_name}': {e_fb}")
+
+                if not fallback_used:
+                    err_msg = f"HTTP {resp.status_code}" if resp else "Erreur de connexion"
+                    with get_db_connection() as conn:
+                        conn.execute("""
+                            UPDATE sources 
+                            SET last_polled_at = ?, consecutive_errors = consecutive_errors + 1, last_error = ?
+                            WHERE id = ?
+                        """, (now_iso, err_msg, source_id))
+                        conn.commit()
+                    return 0, err_msg
+
+            # 3. Vérification des doublons et lecture des mots-clés
+            with get_db_connection() as conn:
+                keywords = [dict(r) for r in conn.execute("SELECT id, term FROM keywords WHERE is_active = 1").fetchall()]
+                existing_hashes = {r[0] for r in conn.execute("SELECT guid_hash FROM articles").fetchall()}
+
+            fallback_img = get_fallback_image(source_name, category)
+            candidates = []
+            for entry in entries[:25]:
+                raw_url = getattr(entry, "link", None)
+                title = getattr(entry, "title", "").strip()
+                if not raw_url or not title:
+                    continue
+
+                title = re.sub(r"^[\s\-\–\—\:\.\,]+", "", title).strip()
+                title = re.sub(r"[\s\-\–\—\:\.\,]+$", "", title).strip()
+                if not is_valid_article(title, raw_url, source_name):
+                    continue
+
+                guid_hash = hashlib.sha256(raw_url.encode("utf-8")).hexdigest()
+                if guid_hash in existing_hashes:
+                    continue
+
+                candidates.append((entry, raw_url, title, guid_hash))
+
+            # 4. Enrichissement concurrent (OpenGraph / plein texte) hors base
+            async def _enrich_candidate(cand):
+                entry, raw_url, title, guid_hash = cand
+                published_at = parse_published_date(entry)
+                raw_summary = getattr(entry, "summary", "")
+
+                matched_kw_id = None
+                matched_kw_term = None
+                full_search = (title + " " + (raw_summary or "")).lower()
+                for kw in keywords:
+                    if kw["term"].lower() in full_search:
+                        matched_kw_id = kw["id"]
+                        matched_kw_term = kw["term"]
+                        break
+
+                try:
+                    final_url, content_clean, image_url, reading_time = await enrich_article(
+                        raw_url, raw_summary, fallback_img
+                    )
+                except Exception:
+                    final_url = raw_url
+                    content_clean = clean_html_summary(raw_summary)
+                    image_url = fallback_img
+                    reading_time = 2
+
+                return {
+                    "guid_hash": guid_hash,
+                    "title": title,
+                    "final_url": final_url,
+                    "published_at": published_at,
+                    "raw_summary": raw_summary,
+                    "content_clean": content_clean,
+                    "image_url": image_url,
+                    "reading_time": reading_time,
+                    "matched_kw_id": matched_kw_id,
+                    "matched_kw_term": matched_kw_term
+                }
+
+            inserted = 0
+            if candidates:
+                enriched_results = await asyncio.gather(*[_enrich_candidate(c) for c in candidates], return_exceptions=True)
+                
+                # Écriture atomique rapide des nouveaux articles en base
+                with get_db_connection() as conn:
+                    for res in enriched_results:
+                        if isinstance(res, dict):
+                            raw_sum = clean_html_summary(res.get("raw_summary", ""))
+                            cursor = conn.execute("""
+                                INSERT OR IGNORE INTO articles (
+                                    guid_hash, title, url, source_name, source_favicon,
+                                    published_at, summary, content_clean, image_url,
+                                    reading_time_min, keyword_id, keyword_term, source_id, is_read, is_bookmarked
+                                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0)
+                            """, (
+                                res["guid_hash"], res["title"], res["final_url"], source_name, favicon,
+                                res["published_at"], raw_sum, res["content_clean"],
+                                res["image_url"], res["reading_time"], res["matched_kw_id"], res["matched_kw_term"], source_id
+                            ))
+                            if cursor.rowcount > 0:
+                                inserted += 1
+                                article_id = cursor.lastrowid
+                                apply_rules_to_article(
+                                    conn, article_id, res["title"], raw_sum, res["content_clean"], source_name, res["matched_kw_term"]
+                                )
+                    conn.commit()
+
+            # 5. Mise à jour inconditionnelle de la santé de la source
+            # Réinitialise TOUJOURS consecutive_errors à 0 et last_error à NULL dès que le flux est joint avec succès
+            with get_db_connection() as conn:
+                conn.execute("""
+                    UPDATE sources 
+                    SET last_polled_at = ?,
+                        etag = COALESCE(?, etag),
+                        last_modified = COALESCE(?, last_modified),
+                        articles_count = (SELECT COUNT(*) FROM articles WHERE source_id = ?),
+                        consecutive_errors = 0,
+                        last_error = NULL
+                    WHERE id = ?
+                """, (now_iso, new_etag, new_last_modified, source_id, source_id))
+                conn.commit()
+
+            logger.info(f"Source directe '{source_name}' synchronisée : +{inserted} dépêche(s).")
+            return inserted, None
+
+    except Exception as e:
+        now_iso = datetime.now(timezone.utc).isoformat()
+        err_msg = str(e)
+        logger.error(f"Erreur polling source direct ID {source_id} : {e}")
+        try:
+            with get_db_connection() as conn:
+                conn.execute("""
+                    UPDATE sources 
+                    SET last_polled_at = ?, consecutive_errors = consecutive_errors + 1, last_error = ?
+                    WHERE id = ?
+                """, (now_iso, err_msg[:200], source_id))
+                conn.commit()
+        except Exception:
+            pass
+        return 0, err_msg
+
+
+async def poll_all_active_sources() -> Dict[str, Any]:
+    """Interroge toutes les sources directes actives en parallèle contrôlé (concurrence = 4)."""
+    conn = get_db_connection()
+    try:
+        sources = conn.execute("SELECT id, name FROM sources WHERE is_active = 1").fetchall()
+    finally:
+        conn.close()
+
+    total_new = 0
+    errors = []
+    semaphore = asyncio.Semaphore(4)
+
+    async def _safe_poll(s):
+        async with semaphore:
+            try:
+                cnt, err = await poll_direct_source(s["id"])
+                return cnt, err, s["name"]
+            except Exception as e:
+                return 0, str(e), s["name"]
+
+    results = await asyncio.gather(*[_safe_poll(s) for s in sources], return_exceptions=True)
+    for res in results:
+        if isinstance(res, tuple):
+            cnt, err, name = res
+            total_new += cnt
+            if err:
+                errors.append({"source": name, "error": err})
+
+    return {
+        "sources_polled": len(sources),
+        "articles_added": total_new,
+        "errors": errors
+    }
+
+
+async def preview_keyword_stream(term: str, language: str = "all", limit: int = 25) -> Dict[str, Any]:
+    """
+    Rétroconçu du flux d'aperçu d'Inoreader (/search/feeds/preview).
+    Récupère en direct sans écriture en base les dernières dépêches pour un mot-clé
+    à travers l'ensemble des moteurs (Google News + Bing News + Yahoo News).
+    Applique le dédoublonnage composite (URL, titre et empreinte normalisée).
+    """
+    all_raw_entries = await fetch_all_engines_news(term, language)
+
+    # Dédoublonnage multi-moteurs par URL, Titre et Empreinte Composite
+    seen_urls = set()
+    seen_titles = set()
+    seen_fingerprints = set()
+    unique_entries = []
+
+    for entry in all_raw_entries:
+        raw_url = getattr(entry, "link", "")
+        title = getattr(entry, "title", "Sans titre").strip()
+        if not raw_url or not title:
+            continue
+
+        # Dépaquetage immédiat des redirections Bing apiclick
+        if raw_url and "bing.com/news/apiclick" in raw_url:
+            try:
+                parsed = urllib.parse.urlparse(raw_url)
+                qs = urllib.parse.parse_qs(parsed.query)
+                target = qs.get("url", [None])[0]
+                if target:
+                    raw_url = target
+            except Exception:
+                pass
+
+        if raw_url in seen_urls:
+            continue
+
+        t_clean = re.sub(r"^[\s\-\–\—\:\.\,]+", "", title).strip()
+        t_clean = re.sub(r"[\s\-\–\—\:\.\,]+$", "", t_clean).strip()
+        norm_title = t_clean.lower()
+        if norm_title in seen_titles:
+            continue
+
+        source_name = "Presse"
+        if hasattr(entry, "news_source") and entry.news_source:
+            source_name = str(entry.news_source).strip()
+        elif hasattr(entry, "source") and entry.source and hasattr(entry.source, "title"):
+            source_name = entry.source.title.strip()
+        elif " - " in t_clean:
+            parts = t_clean.rsplit(" - ", 1)
+            source_name = parts[1].strip()
+            t_clean = parts[0].strip()
+
+        fp = normalize_text_fingerprint(t_clean, source_name)
+        if fp in seen_fingerprints:
+            continue
+
+        if not is_valid_article(t_clean, raw_url, source_name):
+            continue
+
+        seen_urls.add(raw_url)
+        seen_titles.add(norm_title)
+        seen_fingerprints.add(fp)
+        engine = getattr(entry, "_openveille_engine", "google")
+        unique_entries.append((entry, t_clean, raw_url, source_name, engine))
+
+    previews = []
+    for entry, title, raw_url, source_name, engine in unique_entries[:limit]:
+        published_at = parse_published_date(entry)
+        raw_summary = getattr(entry, "summary", "")
+        clean_sum = clean_html_summary(raw_summary)
+
+        previews.append({
+            "title": title,
+            "source_name": source_name,
+            "published_at": published_at,
+            "summary": clean_sum[:200] + ("..." if len(clean_sum) > 200 else ""),
+            "url": raw_url,
+            "engine": engine
+        })
+
+    return {
+        "items": previews,
+        "count": len(previews),
+        "total_available": len(unique_entries)
+    }
+

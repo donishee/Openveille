@@ -1,0 +1,3923 @@
+/**
+ * OpenVeille Desk — Contrôleur Frontend Réactif & Moteur Inoreader Pro
+ * Conforme aux règles strictes de sécurité XSS (DOM textContent & createElement)
+ * Intègre les raccourcis clavier Inoreader (j/k/s/v/o/m/1/2/3/?) et la synthèse vocale TTS
+ */
+
+document.addEventListener("DOMContentLoaded", () => {
+  // ÉTAT GLOBAL DE L'APPLICATION
+  const state = {
+    period: "24h",
+    startDate: null,
+    endDate: null,
+    keywordId: "",
+    sourceId: "", // Filtre par source directe ID (Chantier 1)
+    folderId: null, // Filtre par dossier de flux (Inoreader Pro)
+    tagId: null, // Filtre par tag d'investigation (Inoreader Pro)
+    search: "",
+    source: "", // Filtre par agence/journal source textuel style Inoreader
+    engine: "", // Filtre par moteur d'acquisition (google, bing, yahoo, direct)
+    bookmarkedOnly: false,
+    unreadOnly: false,
+    layout: "magazine", // 'magazine', 'cards', 'list'
+    page: 1,
+    limit: 48, // '48', '100', '250', ou 'all'
+    isLoadingMore: false,
+    keywords: [],
+    sources: [], // Liste des sources directes
+    folders: [], // Liste des dossiers
+    tags: [], // Liste des tags
+    rules: [], // Liste des règles d'automatisation
+    stats: null,
+    articles: [],
+    totalCount: 0,
+    activeArticle: null,
+    selectedIndex: -1, // Pour la navigation clavier j/k
+    isSpeaking: false
+  };
+
+  // ÉLÉMENTS DU DOM
+  const searchInput = document.getElementById("searchInput");
+  const clearSearchBtn = document.getElementById("clearSearchBtn");
+  const refreshBtn = document.getElementById("refreshBtn");
+  const openKeywordsModalBtn = document.getElementById("openKeywordsModalBtn");
+  const closeKeywordsModalBtn = document.getElementById("closeKeywordsModalBtn");
+  const keywordsModal = document.getElementById("keywordsModal");
+
+  // Inoreader Pro : Sidebar, Dossiers, Tags, Règles
+  const inoreaderSidebar = document.getElementById("inoreaderSidebar");
+  const sidebarToggleBtn = document.getElementById("sidebarToggleBtn");
+  const sidebarFoldersTree = document.getElementById("sidebarFoldersTree");
+  const sidebarTagsList = document.getElementById("sidebarTagsList");
+  const sidebarBadgeAll = document.getElementById("sidebarBadgeAll");
+  const sidebarBadgeUnread = document.getElementById("sidebarBadgeUnread");
+  const navAllFeeds = document.getElementById("navAllFeeds");
+  const navUnreadFeeds = document.getElementById("navUnreadFeeds");
+  const navBookmarks = document.getElementById("navBookmarks");
+
+  const btnOpenNewFolderModal = document.getElementById("btnOpenNewFolderModal");
+  const btnOpenNewTagModal = document.getElementById("btnOpenNewTagModal");
+  const btnOpenRulesModal = document.getElementById("openRulesModalBtn");
+
+  // Panneau de lecture immédiat et ergonomique (Volet latéral / 3e colonne)
+  const readerPane = document.getElementById("readerPane");
+  const readerPaneContent = document.getElementById("readerPaneContent");
+  const readerPaneBookmarkBtn = document.getElementById("readerPaneBookmarkBtn");
+  const readerPaneReadBtn = document.getElementById("readerPaneReadBtn");
+  const readerPaneTagBtn = document.getElementById("readerPaneTagBtn");
+  const readerPaneTtsBtn = document.getElementById("readerPaneTtsBtn");
+  const readerPaneTopSourceBtn = document.getElementById("readerPaneTopSourceBtn");
+  const readerPaneZenBtn = document.getElementById("readerPaneZenBtn");
+  const readerPaneCloseBtn = document.getElementById("readerPaneCloseBtn");
+  const readerPaneFavicon = document.getElementById("readerPaneFavicon");
+  const readerPaneSource = document.getElementById("readerPaneSource");
+  const readerPaneDate = document.getElementById("readerPaneDate");
+  const readerPaneReadingTime = document.getElementById("readerPaneReadingTime");
+  const readerPaneEngineBadge = document.getElementById("readerPaneEngineBadge");
+  const readerPaneTagsWrap = document.getElementById("readerPaneTagsWrap");
+  const readerPaneTitle = document.getElementById("readerPaneTitle");
+  const readerPaneTitleLink = document.getElementById("readerPaneTitleLink");
+  const readerPaneHeroImage = document.getElementById("readerPaneHeroImage");
+  const readerPaneImageWrap = document.getElementById("readerPaneImageWrap");
+  const readerPaneImageLink = document.getElementById("readerPaneImageLink");
+  const readerPaneBodyText = document.getElementById("readerPaneBodyText");
+  const readerPaneSourceCallout = document.getElementById("readerPaneSourceCallout");
+  const readerPaneCalloutSource = document.getElementById("readerPaneCalloutSource");
+  const readerPaneCalloutBtn = document.getElementById("readerPaneCalloutBtn");
+
+  // Bouton de bascule du volet dans la barre d'état du flux
+  const btnToggleReaderPane = document.getElementById("btnToggleReaderPane");
+  const btnToggleReaderPaneLabel = document.getElementById("btnToggleReaderPaneLabel");
+
+  // Modales Dossiers, Tags, Règles
+  const folderModal = document.getElementById("folderModal");
+  const closeFolderModalBtn = document.getElementById("closeFolderModalBtn");
+  const cancelFolderModalBtn = document.getElementById("cancelFolderModalBtn");
+  const createFolderForm = document.getElementById("createFolderForm");
+  const folderNameInput = document.getElementById("folderNameInput");
+  const folderIconSelect = document.getElementById("folderIconSelect");
+
+  const tagModal = document.getElementById("tagModal");
+  const closeTagModalBtn = document.getElementById("closeTagModalBtn");
+  const cancelTagModalBtn = document.getElementById("cancelTagModalBtn");
+  const createTagForm = document.getElementById("createTagForm");
+  const tagNameInput = document.getElementById("tagNameInput");
+  const tagColorInput = document.getElementById("tagColorInput");
+
+  const assignTagModal = document.getElementById("assignTagModal");
+  const closeAssignTagModalBtn = document.getElementById("closeAssignTagModalBtn");
+  const assignTagsGrid = document.getElementById("assignTagsGrid");
+
+  const rulesModal = document.getElementById("rulesModal");
+  const closeRulesModalBtn = document.getElementById("closeRulesModalBtn");
+  const createRuleForm = document.getElementById("createRuleForm");
+  const ruleNameInput = document.getElementById("ruleNameInput");
+  const ruleKeywordInput = document.getElementById("ruleKeywordInput");
+  const ruleActionSelect = document.getElementById("ruleActionSelect");
+  const ruleTagSelectWrap = document.getElementById("ruleTagSelectWrap");
+  const ruleTagSelect = document.getElementById("ruleTagSelect");
+  const rulesTableBody = document.getElementById("rulesTableBody");
+
+  // Chantier 1 : Éléments DOM Sources & OPML
+  const openSourcesModalBtn = document.getElementById("openSourcesModalBtn");
+  const closeSourcesModalBtn = document.getElementById("closeSourcesModalBtn");
+  const sourcesModal = document.getElementById("sourcesModal");
+  const sourcesHeaderBadge = document.getElementById("sourcesHeaderBadge");
+  const sourcesChipsContainer = document.getElementById("sourcesChipsContainer");
+  const allSourcesChip = document.getElementById("allSourcesChip");
+  const quickCatalogBtn = document.getElementById("quickCatalogBtn");
+  const sourcesTableBody = document.getElementById("sourcesTableBody");
+  const sourcesTableCount = document.getElementById("sourcesTableCount");
+  const btnSyncAllSources = document.getElementById("btnSyncAllSources");
+  const discoverFeedForm = document.getElementById("discoverFeedForm");
+  const discoverUrlInput = document.getElementById("discoverUrlInput");
+  const btnRunDiscovery = document.getElementById("btnRunDiscovery");
+  const feedDiscoveryResult = document.getElementById("feedDiscoveryResult");
+  const catalogGrid = document.getElementById("catalogGrid");
+  const btnInstallAllCatalog = document.getElementById("btnInstallAllCatalog");
+  const opmlFileInput = document.getElementById("opmlFileInput");
+  const opmlDropzone = document.getElementById("opmlDropzone");
+  const opmlFileName = document.getElementById("opmlFileName");
+  const btnSubmitOpml = document.getElementById("btnSubmitOpml");
+
+  // Chantier 2 : Éléments DOM Multi-Moteurs
+  const engineCountAll = document.getElementById("engineCountAll");
+  const engineCountGoogle = document.getElementById("engineCountGoogle");
+  const engineCountBing = document.getElementById("engineCountBing");
+  const engineCountYahoo = document.getElementById("engineCountYahoo");
+  const engineCountDirect = document.getElementById("engineCountDirect");
+  const readerEngineBadge = document.getElementById("readerEngineBadge");
+
+  const timeButtons = document.querySelectorAll(".time-btn[data-period]");
+  const customDateToggleBtn = document.getElementById("customDateToggleBtn");
+  const customPeriodBtnLabel = document.getElementById("customPeriodBtnLabel");
+  const customDatePopover = document.getElementById("customDatePopover");
+  const startDateInput = document.getElementById("startDate");
+  const endDateInput = document.getElementById("endDate");
+  const applyCustomDateBtn = document.getElementById("applyCustomDateBtn");
+  const cancelCustomDateBtn = document.getElementById("cancelCustomDateBtn");
+  const tabRelBtn = document.getElementById("tabRelBtn");
+  const tabCalBtn = document.getElementById("tabCalBtn");
+  const popoverTabRelative = document.getElementById("popoverTabRelative");
+  const popoverTabCalendar = document.getElementById("popoverTabCalendar");
+  const applyCustomRelativeBtn = document.getElementById("applyCustomRelativeBtn");
+  const customRelativeValue = document.getElementById("customRelativeValue");
+  const customRelativeUnit = document.getElementById("customRelativeUnit");
+
+  // Filtres statut de lecture & Source
+  const filterAllStatusBtn = document.getElementById("filterAllStatusBtn");
+  const filterUnreadStatusBtn = document.getElementById("filterUnreadStatusBtn");
+  const bookmarkFilterBtn = document.getElementById("bookmarkFilterBtn");
+  const bookmarkCountEl = document.getElementById("bookmarkCount");
+  const markAllReadBtn = document.getElementById("markAllReadBtn");
+
+  const activeSourcePill = document.getElementById("activeSourcePill");
+  const activeSourceName = document.getElementById("activeSourceName");
+  const clearSourceBtn = document.getElementById("clearSourceBtn");
+  const topicTagsBar = document.getElementById("topicTagsBar");
+
+  // Bascule des 3 Vues
+  const viewMagazineBtn = document.getElementById("viewMagazineBtn");
+  const viewCardsBtn = document.getElementById("viewCardsBtn");
+  const viewListBtn = document.getElementById("viewListBtn");
+
+  // Raccourcis
+  const shortcutsHelpBtn = document.getElementById("shortcutsHelpBtn");
+  const shortcutsModal = document.getElementById("shortcutsModal");
+  const closeShortcutsModalBtn = document.getElementById("closeShortcutsModalBtn");
+
+  const keywordsChipsContainer = document.getElementById("keywordsChipsContainer");
+  const totalArticlesBadge = document.getElementById("totalArticlesBadge");
+
+  const currentFeedTitle = document.getElementById("currentFeedTitle");
+  const feedCounter = document.getElementById("feedCounter");
+  const articlesContainer = document.getElementById("articlesContainer");
+  const feedArticlesScrollable = document.getElementById("feedArticlesScrollable");
+  const emptyState = document.getElementById("emptyState");
+  const loadingState = document.getElementById("loadingState");
+  const resetFiltersBtn = document.getElementById("resetFiltersBtn");
+
+  // Densité d'affichage & Pagination de flux
+  const limitButtons = document.querySelectorAll(".limit-btn[data-limit]");
+  const streamPaginationBar = document.getElementById("streamPaginationBar");
+  const paginationCountText = document.getElementById("paginationCountText");
+  const paginationProgressFill = document.getElementById("paginationProgressFill");
+  const btnLoadMoreArticles = document.getElementById("btnLoadMoreArticles");
+  const btnLoadAllArticles = document.getElementById("btnLoadAllArticles");
+  const btnLoadAllCount = document.getElementById("btnLoadAllCount");
+
+  // Lecteur Immersif Zen
+  const articleModal = document.getElementById("articleModal");
+  const closeReaderBtn = document.getElementById("closeReaderBtn");
+  const closeReaderBottomBtn = document.getElementById("closeReaderBottomBtn");
+  const readerBadge = document.getElementById("readerBadge");
+  const readerReadingTime = document.getElementById("readerReadingTime");
+  const readerDate = document.getElementById("readerDate");
+  const readerTitle = document.getElementById("readerTitle");
+  const readerFavicon = document.getElementById("readerFavicon");
+  const readerSourceName = document.getElementById("readerSourceName");
+  const readerOriginalLink = document.getElementById("readerOriginalLink");
+  const readerTtsBtn = document.getElementById("readerTtsBtn");
+  const readerBookmarkBtn = document.getElementById("readerBookmarkBtn");
+  const readerHeroImage = document.getElementById("readerHeroImage");
+  const readerBodyText = document.getElementById("readerBodyText");
+
+  // Formulaire Mots-clés & Prévisualisation en direct
+  const addKeywordForm = document.getElementById("addKeywordForm");
+  const kwTermInput = document.getElementById("kwTermInput");
+  const kwEditionSelect = document.getElementById("kwEditionSelect");
+  const kwCategorySelect = document.getElementById("kwCategorySelect");
+  const kwColorInput = document.getElementById("kwColorInput");
+  const previewKeywordBtn = document.getElementById("previewKeywordBtn");
+  const keywordPreviewBox = document.getElementById("keywordPreviewBox");
+  const previewArticlesList = document.getElementById("previewArticlesList");
+  const previewBoxCount = document.getElementById("previewBoxCount");
+  const keywordsTableBody = document.getElementById("keywordsTableBody");
+  const toastContainer = document.getElementById("toastContainer");
+
+  // --------------------------------------------------------------------------
+  // 1. GESTION DES TOASTS
+  // --------------------------------------------------------------------------
+  function showToast(message, type = "info") {
+    const toast = document.createElement("div");
+    toast.className = `toast ${type}`;
+    
+    const icon = document.createElement("span");
+    icon.textContent = type === "success" ? "✓" : (type === "error" ? "✕" : "ℹ");
+    
+    const text = document.createElement("span");
+    text.textContent = message;
+
+    toast.appendChild(icon);
+    toast.appendChild(text);
+    toastContainer.appendChild(toast);
+
+    setTimeout(() => {
+      toast.style.opacity = "0";
+      toast.style.transform = "translateX(100%)";
+      setTimeout(() => toast.remove(), 300);
+    }, 4500);
+  }
+
+  // --------------------------------------------------------------------------
+  // 1.5. MODAL DE CONFIRMATION UNIVERSELLE (TACTILE & DESKTOP)
+  // --------------------------------------------------------------------------
+  const confirmModal = document.getElementById("confirmModal");
+  const confirmModalTitle = document.getElementById("confirmModalTitle");
+  const confirmModalMessage = document.getElementById("confirmModalMessage");
+  const confirmModalDetails = document.getElementById("confirmModalDetails");
+  const confirmModalIcon = document.getElementById("confirmModalIcon");
+  const confirmModalCancelBtn = document.getElementById("confirmModalCancelBtn");
+  const confirmModalSubmitBtn = document.getElementById("confirmModalSubmitBtn");
+  const closeConfirmModalBtn = document.getElementById("closeConfirmModalBtn");
+
+  let confirmModalResolver = null;
+
+  function showConfirmDialog({
+    title = "Confirmer la suppression",
+    message = "Êtes-vous sûr de vouloir effectuer cette action ?",
+    details = "",
+    confirmText = "Supprimer définitivement",
+    cancelText = "Annuler",
+    isDanger = true,
+    icon = "🗑️"
+  } = {}) {
+    return new Promise((resolve) => {
+      confirmModalResolver = resolve;
+      if (!confirmModal) {
+        resolve(window.confirm(message));
+        return;
+      }
+
+      if (confirmModalTitle) confirmModalTitle.textContent = title;
+      if (confirmModalMessage) confirmModalMessage.textContent = message;
+      if (confirmModalIcon) confirmModalIcon.textContent = icon;
+      if (confirmModalSubmitBtn) confirmModalSubmitBtn.textContent = confirmText;
+      if (confirmModalCancelBtn) confirmModalCancelBtn.textContent = cancelText;
+
+      if (confirmModalDetails) {
+        if (details) {
+          confirmModalDetails.textContent = details;
+          confirmModalDetails.style.display = "block";
+        } else {
+          confirmModalDetails.style.display = "none";
+        }
+      }
+
+      if (confirmModalSubmitBtn) {
+        confirmModalSubmitBtn.className = isDanger ? "btn btn-danger-action" : "btn btn-primary";
+      }
+
+      confirmModal.style.display = "flex";
+    });
+  }
+
+  function closeConfirmDialog(result = false) {
+    if (confirmModal) {
+      confirmModal.style.display = "none";
+    }
+    if (confirmModalResolver) {
+      const resolve = confirmModalResolver;
+      confirmModalResolver = null;
+      resolve(result);
+    }
+  }
+
+  if (confirmModalCancelBtn) {
+    confirmModalCancelBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      closeConfirmDialog(false);
+    });
+  }
+  if (closeConfirmModalBtn) {
+    closeConfirmModalBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      closeConfirmDialog(false);
+    });
+  }
+  if (confirmModalSubmitBtn) {
+    confirmModalSubmitBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      closeConfirmDialog(true);
+    });
+  }
+  if (confirmModal) {
+    confirmModal.addEventListener("click", (e) => {
+      if (e.target === confirmModal) {
+        e.preventDefault();
+        e.stopPropagation();
+        closeConfirmDialog(false);
+      }
+    });
+  }
+
+  // --------------------------------------------------------------------------
+  // 1.6. MODAL AVANCÉ SUPPRESSION & PURGE DE SOURCE
+  // --------------------------------------------------------------------------
+  const sourceDeleteModal = document.getElementById("sourceDeleteModal");
+  const closeSourceDeleteModalBtn = document.getElementById("closeSourceDeleteModalBtn");
+  const sourceDeleteCancelBtn = document.getElementById("sourceDeleteCancelBtn");
+  const sourceDeleteSubmitBtn = document.getElementById("sourceDeleteSubmitBtn");
+  const sourceDeleteName = document.getElementById("sourceDeleteName");
+  const sourceDeleteUrl = document.getElementById("sourceDeleteUrl");
+  const sourceDeleteIcon = document.getElementById("sourceDeleteIcon");
+  const sourceDeleteArticlesBadge = document.getElementById("sourceDeleteArticlesBadge");
+  const sourceDeleteBookmarksBadge = document.getElementById("sourceDeleteBookmarksBadge");
+  const sourceDeleteGuardBox = document.getElementById("sourceDeleteGuardBox");
+  const sourceDeleteKeepBookmarks = document.getElementById("sourceDeleteKeepBookmarks");
+  const optDeleteFeedOnly = document.getElementById("optDeleteFeedOnly");
+
+  let currentSourceToDelete = null;
+
+  function updateSourceDeleteModalUI() {
+    if (!currentSourceToDelete) return;
+    const artCount = Number(currentSourceToDelete.articles_count || 0);
+    const selectedAction = document.querySelector('input[name="sourceDeleteAction"]:checked')?.value || "feed_only";
+
+    document.querySelectorAll(".source-delete-opt-card").forEach(card => {
+      const radio = card.querySelector('input[type="radio"]');
+      if (radio && radio.checked) {
+        card.classList.add("active");
+      } else {
+        card.classList.remove("active");
+      }
+    });
+
+    if (selectedAction === "feed_only") {
+      if (sourceDeleteGuardBox) sourceDeleteGuardBox.style.display = "none";
+      if (sourceDeleteSubmitBtn) {
+        sourceDeleteSubmitBtn.className = "btn btn-danger-action";
+        sourceDeleteSubmitBtn.innerHTML = "<span>🗑️ Supprimer le flux seul</span>";
+      }
+    } else if (selectedAction === "feed_and_articles") {
+      if (sourceDeleteGuardBox) sourceDeleteGuardBox.style.display = "block";
+      if (sourceDeleteSubmitBtn) {
+        sourceDeleteSubmitBtn.className = "btn btn-danger-action";
+        sourceDeleteSubmitBtn.innerHTML = `<span>💥 Supprimer flux + ${artCount} dépêche${artCount > 1 ? "s" : ""}</span>`;
+      }
+    } else if (selectedAction === "articles_only") {
+      if (sourceDeleteGuardBox) sourceDeleteGuardBox.style.display = "block";
+      if (sourceDeleteSubmitBtn) {
+        sourceDeleteSubmitBtn.className = "btn btn-warning-action";
+        sourceDeleteSubmitBtn.innerHTML = `<span>🧹 Purger ${artCount} dépêche${artCount > 1 ? "s" : ""}</span>`;
+      }
+    }
+  }
+
+  function openSourceDeleteModal(src) {
+    if (!sourceDeleteModal || !src) return;
+    currentSourceToDelete = src;
+
+    if (sourceDeleteName) sourceDeleteName.textContent = src.name;
+    if (sourceDeleteUrl) sourceDeleteUrl.textContent = src.feed_url || src.site_url || "URL non spécifiée";
+
+    if (sourceDeleteIcon) {
+      if (src.favicon_url) {
+        sourceDeleteIcon.innerHTML = `<img src="${src.favicon_url}" style="width: 20px; height: 20px; border-radius: 4px; object-fit: contain;">`;
+      } else {
+        sourceDeleteIcon.textContent = "📡";
+      }
+    }
+
+    const artCount = Number(src.articles_count || 0);
+    const bkCount = Number(src.bookmarks_count || 0);
+
+    if (sourceDeleteArticlesBadge) {
+      sourceDeleteArticlesBadge.textContent = `${artCount} dépêche${artCount > 1 ? "s" : ""} archivée${artCount > 1 ? "s" : ""}`;
+    }
+
+    if (sourceDeleteBookmarksBadge) {
+      if (bkCount > 0) {
+        sourceDeleteBookmarksBadge.style.display = "inline-flex";
+        sourceDeleteBookmarksBadge.textContent = `⭐ ${bkCount} favori${bkCount > 1 ? "s" : ""}`;
+      } else {
+        sourceDeleteBookmarksBadge.style.display = "none";
+      }
+    }
+
+    document.querySelectorAll(".source-delete-modal-box .dyn-art-count").forEach(el => {
+      el.textContent = artCount;
+    });
+
+    if (optDeleteFeedOnly) optDeleteFeedOnly.checked = true;
+    if (sourceDeleteKeepBookmarks) sourceDeleteKeepBookmarks.checked = true;
+
+    updateSourceDeleteModalUI();
+
+    if (sourceDeleteSubmitBtn) sourceDeleteSubmitBtn.disabled = false;
+    sourceDeleteModal.style.display = "flex";
+  }
+
+  function closeSourceDeleteModal() {
+    if (sourceDeleteModal) sourceDeleteModal.style.display = "none";
+    currentSourceToDelete = null;
+  }
+
+  document.querySelectorAll('input[name="sourceDeleteAction"]').forEach(radio => {
+    radio.addEventListener("change", updateSourceDeleteModalUI);
+  });
+
+  if (closeSourceDeleteModalBtn) {
+    closeSourceDeleteModalBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      closeSourceDeleteModal();
+    });
+  }
+  if (sourceDeleteCancelBtn) {
+    sourceDeleteCancelBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      closeSourceDeleteModal();
+    });
+  }
+  if (sourceDeleteModal) {
+    sourceDeleteModal.addEventListener("click", (e) => {
+      if (e.target === sourceDeleteModal) {
+        closeSourceDeleteModal();
+      }
+    });
+  }
+
+  if (sourceDeleteSubmitBtn) {
+    sourceDeleteSubmitBtn.addEventListener("click", async (e) => {
+      e.preventDefault();
+      if (!currentSourceToDelete) return;
+      const src = currentSourceToDelete;
+      const selectedAction = document.querySelector('input[name="sourceDeleteAction"]:checked')?.value || "feed_only";
+      const keepBm = sourceDeleteKeepBookmarks ? sourceDeleteKeepBookmarks.checked : true;
+
+      sourceDeleteSubmitBtn.disabled = true;
+      const origText = sourceDeleteSubmitBtn.innerHTML;
+      sourceDeleteSubmitBtn.innerHTML = "<span>Traitement en cours...</span>";
+
+      try {
+        let res, data;
+        if (selectedAction === "feed_only") {
+          res = await fetch(`/api/sources/${src.id}?delete_articles=false`, { method: "DELETE" });
+          data = await res.json();
+          if (res.ok) {
+            showToast(`Source « ${src.name} » supprimée (dépêches conservées).`, "info");
+            if (String(state.sourceId) === String(src.id)) state.sourceId = "";
+          }
+        } else if (selectedAction === "feed_and_articles") {
+          res = await fetch(`/api/sources/${src.id}?delete_articles=true&keep_bookmarked=${keepBm}`, { method: "DELETE" });
+          data = await res.json();
+          if (res.ok) {
+            const count = data.deleted_articles || 0;
+            showToast(`Source « ${src.name} » et ${count} dépêche(s) supprimées avec succès.`, "info");
+            if (String(state.sourceId) === String(src.id)) state.sourceId = "";
+          }
+        } else if (selectedAction === "articles_only") {
+          res = await fetch(`/api/sources/${src.id}/articles?keep_bookmarked=${keepBm}`, { method: "DELETE" });
+          data = await res.json();
+          if (res.ok) {
+            const count = data.deleted_articles || 0;
+            showToast(`${count} dépêche(s) de « ${src.name} » purgée(s) avec succès.`, "info");
+          }
+        }
+
+        if (res && res.ok) {
+          closeSourceDeleteModal();
+          await Promise.all([loadSources(), loadArticles(true), loadFolders(), loadStats()]);
+        } else {
+          showToast(data?.detail || "Erreur lors de l'opération.", "error");
+          sourceDeleteSubmitBtn.disabled = false;
+          sourceDeleteSubmitBtn.innerHTML = origText;
+        }
+      } catch (err) {
+        showToast("Erreur réseau lors de la suppression.", "error");
+        sourceDeleteSubmitBtn.disabled = false;
+        sourceDeleteSubmitBtn.innerHTML = origText;
+      }
+    });
+  }
+
+  // Fonctions utilitaires d'assainissement d'URL et d'extraction de domaine
+  function getCleanArticleUrl(rawUrl) {
+    if (!rawUrl) return "#";
+    let url = String(rawUrl).trim();
+    if (url.includes("consent.google.com")) {
+      try {
+        const parsed = new URL(url);
+        const cont = parsed.searchParams.get("continue");
+        if (cont) url = cont;
+      } catch (e) {}
+    }
+    if (url.includes("google.com/url")) {
+      try {
+        const parsed = new URL(url);
+        const q = parsed.searchParams.get("url") || parsed.searchParams.get("q");
+        if (q) url = q;
+      } catch (e) {}
+    }
+    return url;
+  }
+
+  function getDomainFromUrl(url) {
+    try {
+      const u = new URL(url);
+      return u.hostname.replace(/^www\./, "");
+    } catch (e) {
+      return "";
+    }
+  }
+
+  // --------------------------------------------------------------------------
+  // --------------------------------------------------------------------------
+  // 2. CHARGEMENT DES STATISTIQUES GLOBALES & CALCUL DES VOLUMES PAR PÉRIODE
+  // --------------------------------------------------------------------------
+  function getCountForPeriod(item, period) {
+    if (!item) return 0;
+    if (period === "5m" || period === "5min") return item.articles_5m ?? 0;
+    if (period === "15m" || period === "15min") return item.articles_15m ?? 0;
+    if (period === "30m" || period === "30min") return item.articles_30m ?? 0;
+    if (period === "1h") return item.articles_1h ?? 0;
+    if (period === "3h") return item.articles_3h ?? 0;
+    if (period === "8h") return item.articles_8h ?? 0;
+    if (period === "24h") return item.articles_24h ?? 0;
+    if (period === "all" || period === "48h") return item.articles_total ?? item.articles_48h ?? 0;
+    if (item.articles_24h !== undefined && (String(period).endsWith("m") || String(period).endsWith("min"))) {
+      return item.articles_24h;
+    }
+    return item.articles_48h ?? (item.articles_total ?? 0);
+  }
+
+  function formatPeriodDisplay(period, startDate, endDate) {
+    if (period === "custom") {
+      return `Du ${startDate || "..."} au ${endDate || "..."}`;
+    }
+    if (period === "all") {
+      return "Tout le stock (48h max + Favoris ⭐)";
+    }
+    if (period === "48h") {
+      return "48h (Rétention max)";
+    }
+    const match = String(period).match(/^(\d+)(m|min|h|d|j)$/);
+    if (match) {
+      const val = match[1];
+      const unit = match[2];
+      if (unit === "m" || unit === "min") return `${val} min`;
+      if (unit === "h") return `${val}h`;
+      return `${val}h`;
+    }
+    return period;
+  }
+
+  function updateBadgesPeriod() {
+    const currentPeriod = state.period;
+
+    // Badge "Tous les sujets"
+    const totalBadge = document.getElementById("totalArticlesBadge");
+    if (totalBadge) {
+      const count = state.stats ? getCountForPeriod(state.stats, currentPeriod) : (state.totalCount || 0);
+      totalBadge.textContent = count;
+      const totalAll = state.stats ? state.stats.articles_total : count;
+      totalBadge.title = `${count} dépêche(s) sur ${currentPeriod === "all" ? "toute la base" : currentPeriod} (${totalAll} au total en base)`;
+    }
+
+    // Badges des mots-clés
+    const chips = keywordsChipsContainer.querySelectorAll(".keyword-chip[data-keyword-id]");
+    chips.forEach(chip => {
+      const kwId = chip.dataset.keywordId;
+      if (!kwId) return; // 'Tous les sujets' a kwId = ""
+      const kw = state.keywords.find(k => String(k.id) === String(kwId));
+      if (kw) {
+        const countEl = chip.querySelector(".chip-count");
+        if (countEl) {
+          const count = getCountForPeriod(kw, currentPeriod);
+          countEl.textContent = count;
+          countEl.title = `${count} dépêche(s) sur ${currentPeriod === "all" ? "toute la base" : currentPeriod} (${kw.articles_count || 0} archivées au total)`;
+        }
+      }
+    });
+  }
+
+  async function loadStats() {
+    try {
+      const resp = await fetch("/api/stats");
+      if (resp.ok) {
+        state.stats = await resp.json();
+        if (bookmarkCountEl) bookmarkCountEl.textContent = state.stats.bookmarked_count || 0;
+        if (sidebarBadgeAll) sidebarBadgeAll.textContent = state.stats.articles_total || 0;
+        if (sidebarBadgeUnread) sidebarBadgeUnread.textContent = state.stats.unread_total || 0;
+
+        // Mise à jour des compteurs par moteur d'acquisition
+        if (state.stats.by_engine) {
+          const be = state.stats.by_engine;
+          if (engineCountAll) engineCountAll.textContent = state.stats.articles_total || 0;
+          if (engineCountGoogle) engineCountGoogle.textContent = be.google || 0;
+          if (engineCountBing) engineCountBing.textContent = be.bing || 0;
+          if (engineCountYahoo) engineCountYahoo.textContent = be.yahoo || 0;
+          if (engineCountDirect) engineCountDirect.textContent = be.direct || 0;
+        }
+
+        updateBadgesPeriod();
+      }
+    } catch (e) {
+      console.error("Erreur stats:", e);
+    }
+  }
+
+  // --------------------------------------------------------------------------
+  // 3. CHARGEMENT ET RENDU DES MOTS-CLÉS
+  // --------------------------------------------------------------------------
+  async function loadKeywords() {
+    try {
+      const resp = await fetch("/api/keywords");
+      if (!resp.ok) throw new Error("Erreur serveur lors de la récupération des mots-clés");
+      state.keywords = await resp.json();
+      renderKeywordsChips();
+      renderKeywordsTable();
+    } catch (e) {
+      showToast("Impossible de charger les mots-clés", "error");
+    }
+  }
+
+  function renderKeywordsChips() {
+    keywordsChipsContainer.replaceChildren();
+
+    const currentPeriod = state.period;
+
+    // Chip "Tous les sujets"
+    const allChip = document.createElement("button");
+    allChip.type = "button";
+    allChip.className = `keyword-chip ${state.keywordId === "" ? "active" : ""}`;
+    allChip.dataset.keywordId = "";
+
+    const allLeft = document.createElement("div");
+    allLeft.className = "chip-left";
+
+    const allDot = document.createElement("span");
+    allDot.className = "chip-color-dot";
+    allDot.style.backgroundColor = "#3b82f6";
+
+    const allText = document.createElement("span");
+    allText.className = "chip-text";
+    allText.textContent = "Tous les sujets";
+
+    allLeft.appendChild(allDot);
+    allLeft.appendChild(allText);
+
+    const allCount = document.createElement("span");
+    allCount.className = "chip-count";
+    allCount.id = "totalArticlesBadge";
+    const totalCurrent = state.stats ? getCountForPeriod(state.stats, currentPeriod) : (state.totalCount || 0);
+    allCount.textContent = totalCurrent;
+    const totalAll = state.stats ? state.stats.articles_total : totalCurrent;
+    allCount.title = `${totalCurrent} dépêche(s) sur ${currentPeriod === "all" ? "toute la base" : currentPeriod} (${totalAll} au total en base)`;
+
+    allChip.appendChild(allLeft);
+    allChip.appendChild(allCount);
+
+    allChip.addEventListener("click", (e) => {
+      e.preventDefault();
+      resetNavActiveStates();
+      state.keywordId = "";
+      state.sourceId = "";
+      state.folderId = null;
+      state.tagId = null;
+      state.engine = "";
+      state.bookmarkedOnly = false;
+      state.unreadOnly = false;
+      if (bookmarkFilterBtn) bookmarkFilterBtn.classList.remove("active");
+      if (allSourcesChip) allSourcesChip.classList.add("active");
+      if (sourcesChipsContainer) {
+        sourcesChipsContainer.querySelectorAll(".source-chip").forEach(c => c.classList.remove("active"));
+      }
+      document.querySelectorAll(".engine-filter-chip").forEach(c => {
+        c.classList.toggle("active", (c.dataset.engine || "") === "");
+      });
+      updateActiveChip();
+      loadArticles();
+    });
+
+    keywordsChipsContainer.appendChild(allChip);
+
+    // Chips pour chaque mot-clé actif
+    state.keywords.forEach(kw => {
+      if (!kw.is_active) return;
+
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = `keyword-chip ${String(state.keywordId) === String(kw.id) ? "active" : ""}`;
+      chip.dataset.keywordId = String(kw.id);
+
+      const leftWrap = document.createElement("div");
+      leftWrap.className = "chip-left";
+
+      const dot = document.createElement("span");
+      dot.className = "chip-color-dot";
+      dot.style.backgroundColor = kw.color || "#3b82f6";
+
+      const text = document.createElement("span");
+      text.className = "chip-text";
+      text.textContent = kw.term;
+
+      leftWrap.appendChild(dot);
+      leftWrap.appendChild(text);
+
+      const count = document.createElement("span");
+      count.className = "chip-count";
+      const kwPeriodCount = getCountForPeriod(kw, currentPeriod);
+      count.textContent = kwPeriodCount;
+      count.title = `${kwPeriodCount} dépêche(s) sur ${currentPeriod === "all" ? "toute la base" : currentPeriod} (${kw.articles_count || 0} archivées au total)`;
+
+      chip.appendChild(leftWrap);
+      chip.appendChild(count);
+
+      chip.addEventListener("click", (e) => {
+        e.preventDefault();
+        resetNavActiveStates();
+        state.keywordId = kw.id;
+        state.sourceId = "";
+        state.folderId = null;
+        state.tagId = null;
+        state.bookmarkedOnly = false;
+        state.unreadOnly = false;
+        state.engine = "";
+        if (bookmarkFilterBtn) bookmarkFilterBtn.classList.remove("active");
+        if (allSourcesChip) allSourcesChip.classList.add("active");
+        if (sourcesChipsContainer) {
+          sourcesChipsContainer.querySelectorAll(".source-chip").forEach(c => c.classList.remove("active"));
+        }
+        updateActiveChip();
+        loadArticles();
+      });
+
+      keywordsChipsContainer.appendChild(chip);
+    });
+  }
+
+  function updateActiveChip() {
+    const chips = keywordsChipsContainer.querySelectorAll(".keyword-chip");
+    chips.forEach(c => {
+      if (String(c.dataset.keywordId || "") === String(state.keywordId || "")) {
+        c.classList.add("active");
+      } else {
+        c.classList.remove("active");
+      }
+    });
+  }
+
+  function renderKeywordsTable() {
+    keywordsTableBody.replaceChildren();
+
+    state.keywords.forEach(kw => {
+      const tr = document.createElement("tr");
+
+      // Colonne Statut (Toggle Switch)
+      const tdStatus = document.createElement("td");
+      const labelSwitch = document.createElement("label");
+      labelSwitch.className = "toggle-switch";
+
+      const chk = document.createElement("input");
+      chk.type = "checkbox";
+      chk.checked = Boolean(kw.is_active);
+      chk.addEventListener("change", async () => {
+        try {
+          const res = await fetch(`/api/keywords/${kw.id}/toggle`, { method: "PATCH" });
+          if (res.ok) {
+            showToast(`Mot-clé '${kw.term}' ${chk.checked ? "activé" : "désactivé"}.`, "info");
+            loadKeywords();
+            loadArticles();
+          }
+        } catch (e) {
+          chk.checked = !chk.checked;
+          showToast("Erreur lors de la modification du statut.", "error");
+        }
+      });
+
+      const spanSlider = document.createElement("span");
+      spanSlider.className = "toggle-slider";
+
+      labelSwitch.appendChild(chk);
+      labelSwitch.appendChild(spanSlider);
+      tdStatus.appendChild(labelSwitch);
+
+      // Colonne Mot-clé
+      const tdTerm = document.createElement("td");
+      const kwPill = document.createElement("span");
+      kwPill.className = "kw-pill";
+
+      const dot = document.createElement("span");
+      dot.className = "kw-badge-dot";
+      dot.style.backgroundColor = kw.color || "#3b82f6";
+
+      const termText = document.createElement("span");
+      termText.textContent = kw.term;
+
+      kwPill.appendChild(dot);
+      kwPill.appendChild(termText);
+      tdTerm.appendChild(kwPill);
+
+      // Colonne Catégorie
+      const tdCat = document.createElement("td");
+      tdCat.textContent = kw.category || "Général";
+
+      // Colonne Cadence (48h)
+      const tdCadence = document.createElement("td");
+      const cadencePill = document.createElement("span");
+      cadencePill.className = "cadence-pill";
+      const art48h = kw.articles_48h || 0;
+      if (art48h > 15) {
+        cadencePill.innerHTML = `🔥 <strong>${art48h}</strong> / 48h`;
+        cadencePill.classList.add("high");
+      } else if (art48h > 0) {
+        cadencePill.innerHTML = `⚡ <strong>${art48h}</strong> / 48h`;
+      } else {
+        cadencePill.innerHTML = `<span style="color:var(--text-muted);">0 / 48h</span>`;
+      }
+      tdCadence.appendChild(cadencePill);
+
+      // Colonne Compte Dépêches
+      const tdCount = document.createElement("td");
+      tdCount.innerHTML = `<strong>${kw.articles_24h || 0}</strong> <small style="color:var(--text-muted);">(24h)</small> · <strong>${kw.articles_count}</strong> <small style="color:var(--text-muted);">(tot.)</small>`;
+
+      // Colonne Dernière Synchro
+      const tdSync = document.createElement("td");
+      tdSync.textContent = kw.last_synced_at ? kw.last_synced_at.slice(0, 16).replace("T", " ") : "En attente";
+
+      // Colonne Actions (Synchro & Supprimer)
+      const tdActions = document.createElement("td");
+      const btnSync = document.createElement("button");
+      btnSync.className = "btn-sync-kw";
+      btnSync.style.cssText = "background:none; border:none; cursor:pointer; font-size:14px; margin-right:8px;";
+      btnSync.title = "Forcer la synchronisation multi-sources maintenant";
+      btnSync.textContent = "🔄";
+      btnSync.addEventListener("click", async () => {
+        try {
+          btnSync.textContent = "⏳";
+          const res = await fetch(`/api/keywords/${kw.id}/sync`, { method: "POST" });
+          if (res.ok) {
+            showToast(`Synchronisation multi-sources lancée pour '${kw.term}'...`, "info");
+            setTimeout(() => {
+              loadKeywords();
+              loadArticles();
+              btnSync.textContent = "🔄";
+            }, 3000);
+          }
+        } catch (e) {
+          btnSync.textContent = "🔄";
+        }
+      });
+      tdActions.appendChild(btnSync);
+
+      const btnDel = document.createElement("button");
+      btnDel.type = "button";
+      btnDel.className = "btn-delete-kw";
+      btnDel.title = "Supprimer ce sujet de veille";
+      btnDel.textContent = "🗑️";
+      btnDel.addEventListener("click", async (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const confirmed = await showConfirmDialog({
+          title: "Supprimer le sujet de veille",
+          message: `Supprimer la veille sur « ${kw.term} » ?`,
+          details: `Les dépêches archivées resteront disponibles dans l'historique global.`,
+          confirmText: "🗑️ Supprimer le sujet",
+          isDanger: true,
+          icon: "🏷️"
+        });
+
+        if (confirmed) {
+          try {
+            const res = await fetch(`/api/keywords/${kw.id}`, { method: "DELETE" });
+            if (res.ok) {
+              showToast(`Mot-clé '${kw.term}' supprimé.`, "info");
+              if (String(state.keywordId) === String(kw.id)) {
+                state.keywordId = "";
+              }
+              loadKeywords();
+              loadArticles();
+            }
+          } catch (e) {
+            showToast("Erreur lors de la suppression.", "error");
+          }
+        }
+      });
+      tdActions.appendChild(btnDel);
+
+      tr.appendChild(tdStatus);
+      tr.appendChild(tdTerm);
+      tr.appendChild(tdCat);
+      tr.appendChild(tdCadence);
+      tr.appendChild(tdCount);
+      tr.appendChild(tdSync);
+      tr.appendChild(tdActions);
+
+      keywordsTableBody.appendChild(tr);
+    });
+  }
+
+  // --------------------------------------------------------------------------
+  // 4. CHARGEMENT ET RENDU DES ARTICLES
+  // --------------------------------------------------------------------------
+  async function loadArticles(silent = false, append = false, loadAll = false) {
+    if (append && state.isLoadingMore) return;
+
+    if (append) {
+      state.isLoadingMore = true;
+      if (btnLoadMoreArticles) {
+        btnLoadMoreArticles.disabled = true;
+        btnLoadMoreArticles.innerHTML = "<span>⏳ Chargement...</span>";
+      }
+    } else if (!silent) {
+      loadingState.style.display = "block";
+      articlesContainer.style.display = "none";
+      emptyState.style.display = "none";
+      if (streamPaginationBar) streamPaginationBar.style.display = "none";
+    }
+
+    try {
+      const params = new URLSearchParams();
+      params.set("period", state.period);
+      if (state.period === "custom") {
+        if (state.startDate) params.set("start_date", state.startDate);
+        if (state.endDate) params.set("end_date", state.endDate);
+      }
+      if (state.keywordId) {
+        params.set("keyword_id", state.keywordId);
+      }
+      if (state.sourceId) {
+        params.set("source_id", state.sourceId);
+      }
+      if (state.folderId) {
+        params.set("folder_id", state.folderId);
+      }
+      if (state.tagId) {
+        params.set("tag_id", state.tagId);
+      }
+      if (state.search.trim()) {
+        params.set("search", state.search.trim());
+      }
+      if (state.source) {
+        params.set("source", state.source);
+      }
+      if (state.engine) {
+        params.set("engine", state.engine);
+      }
+      if (state.bookmarkedOnly) {
+        params.set("bookmarked_only", "true");
+      }
+      if (state.unreadOnly) {
+        params.set("unread_only", "true");
+      }
+
+      let fetchLimit = 48;
+      let targetPage = 1;
+
+      if (loadAll || state.limit === "all") {
+        fetchLimit = 2000;
+        targetPage = 1;
+        state.limit = "all";
+        state.page = 1;
+      } else {
+        fetchLimit = parseInt(state.limit, 10) || 48;
+        if (append) {
+          targetPage = (state.page || 1) + 1;
+        } else {
+          targetPage = 1;
+          state.page = 1;
+        }
+      }
+
+      params.set("page", String(targetPage));
+      params.set("limit", String(fetchLimit));
+
+      const resp = await fetch(`/api/articles?${params.toString()}`);
+      if (!resp.ok) throw new Error("Erreur de récupération des articles");
+      const data = await resp.json();
+
+      const newItems = data.items || [];
+      state.totalCount = data.total || 0;
+
+      if (append) {
+        state.page = targetPage;
+        const startIndex = state.articles.length;
+        state.articles = state.articles.concat(newItems);
+        appendArticleCards(newItems, startIndex);
+      } else {
+        state.page = 1;
+        state.articles = newItems;
+        state.selectedIndex = -1; // Reset keyboard selection
+        renderArticles();
+      }
+
+      updateFeedHeader();
+      updatePaginationUI();
+      loadStats();
+      updateBadgesPeriod();
+
+    } catch (e) {
+      if (!silent) {
+        showToast("Erreur lors du chargement des dépêches.", "error");
+      }
+    } finally {
+      state.isLoadingMore = false;
+      if (btnLoadMoreArticles) {
+        btnLoadMoreArticles.disabled = false;
+        btnLoadMoreArticles.innerHTML = "<span>📥 Charger les suivantes (+48)</span>";
+      }
+      if (!silent) {
+        loadingState.style.display = "none";
+      }
+    }
+  }
+
+  function updateFeedHeader() {
+    let title = "";
+    if (state.bookmarkedOnly) {
+      title = "⭐ Sélection pour la Revue de Presse";
+    } else if (state.folderId) {
+      const f = state.folders.find(x => String(x.id) === String(state.folderId));
+      title = f ? `📁 Dossier : ${f.name}` : "Dossier de flux";
+    } else if (state.tagId) {
+      const t = state.tags.find(x => String(x.id) === String(state.tagId));
+      title = t ? `🏷️ Tag : #${t.name}` : "Tag d'investigation";
+    } else if (state.unreadOnly) {
+      title = "📬 Dépêches non lues";
+    } else if (state.sourceId) {
+      const activeSrc = state.sources.find(s => String(s.id) === String(state.sourceId));
+      title = activeSrc ? `Flux direct : ${activeSrc.name}` : "Source sélectionnée";
+    } else if (state.keywordId) {
+      const activeKw = state.keywords.find(k => String(k.id) === String(state.keywordId));
+      title = activeKw ? `Veille sur : ${activeKw.term}` : "Sujet sélectionné";
+    } else if (state.engine) {
+      const engMap = { google: "Google News", bing: "Bing News", yahoo: "Yahoo News", direct: "Flux Directs" };
+      title = `🌐 Flux ${engMap[state.engine] || state.engine}`;
+    } else {
+      title = "Flux global de la Cellule de Veille";
+    }
+
+    let periodLabel = ` • ${formatPeriodDisplay(state.period, state.startDate, state.endDate)}`;
+
+    if (state.unreadOnly) {
+      periodLabel += " (Non lus uniquement)";
+    }
+
+    if (state.engine && (state.keywordId || state.sourceId || state.folderId || state.tagId)) {
+      const engMap = { google: "Google News", bing: "Bing News", yahoo: "Yahoo News", direct: "Flux Direct" };
+      periodLabel += ` • Moteur : ${engMap[state.engine] || state.engine}`;
+    }
+
+    currentFeedTitle.textContent = title + periodLabel;
+    feedCounter.textContent = `${state.totalCount} dépêche(s) disponible(s)`;
+
+    updateTimeButtonsUI();
+    updateActiveFilterTags();
+  }
+
+  function resetAllFilters() {
+    state.period = "24h";
+    state.startDate = "";
+    state.endDate = "";
+    state.keywordId = "";
+    state.sourceId = "";
+    state.folderId = null;
+    state.tagId = null;
+    state.engine = "";
+    state.search = "";
+    state.source = "";
+    state.bookmarkedOnly = false;
+    state.unreadOnly = false;
+    if (searchInput) searchInput.value = "";
+    if (clearSearchBtn) clearSearchBtn.style.display = "none";
+    updateTimeButtonsUI();
+    resetNavActiveStates();
+    if (navAllFeeds) navAllFeeds.classList.add("active");
+    if (filterAllStatusBtn) filterAllStatusBtn.classList.add("active");
+    if (filterUnreadStatusBtn) filterUnreadStatusBtn.classList.remove("active");
+    if (bookmarkFilterBtn) bookmarkFilterBtn.classList.remove("active");
+    if (allSourcesChip) allSourcesChip.classList.add("active");
+    if (sourcesChipsContainer) {
+      sourcesChipsContainer.querySelectorAll(".source-chip").forEach(c => c.classList.remove("active"));
+    }
+    document.querySelectorAll(".engine-filter-chip").forEach(chip => {
+      chip.classList.toggle("active", (chip.dataset.engine || "") === "");
+    });
+    updateActiveChip();
+    loadArticles();
+  }
+
+  function updateActiveFilterTags() {
+    const container = document.getElementById("activeFilterTags");
+    if (!container) return;
+    container.replaceChildren();
+
+    const activeFilters = [];
+
+    // 1. Filtre Mot-clé
+    if (state.keywordId) {
+      const kw = state.keywords.find(k => String(k.id) === String(state.keywordId));
+      if (kw) {
+        activeFilters.push({
+          type: "keyword",
+          label: "Sujet",
+          value: kw.term,
+          clear: () => {
+            state.keywordId = "";
+            updateActiveChip();
+            loadArticles();
+          }
+        });
+      }
+    }
+
+    // 2. Filtre Source Directe
+    if (state.sourceId) {
+      const src = state.sources.find(s => String(s.id) === String(state.sourceId));
+      if (src) {
+        activeFilters.push({
+          type: "source",
+          label: "Média",
+          value: src.name,
+          clear: () => {
+            state.sourceId = "";
+            if (allSourcesChip) allSourcesChip.classList.add("active");
+            if (sourcesChipsContainer) {
+              sourcesChipsContainer.querySelectorAll(".source-chip").forEach(c => c.classList.remove("active"));
+            }
+            loadArticles();
+          }
+        });
+      }
+    }
+
+    // 3. Filtre Moteur
+    if (state.engine) {
+      const engMap = { google: "Google News", bing: "Bing News", yahoo: "Yahoo News", direct: "Flux Direct" };
+      activeFilters.push({
+        type: "engine",
+        label: "Moteur",
+        value: engMap[state.engine] || state.engine,
+        clear: () => {
+          state.engine = "";
+          document.querySelectorAll(".sidebar-nav-item[data-engine]").forEach(el => {
+            el.classList.toggle("active", (el.dataset.engine || "") === "");
+          });
+          document.querySelectorAll(".engine-filter-chip").forEach(chip => {
+            chip.classList.toggle("active", (chip.dataset.engine || "") === "");
+          });
+          loadArticles();
+        }
+      });
+    }
+
+    // 4. Filtre Recherche
+    if (state.search && state.search.trim()) {
+      activeFilters.push({
+        type: "search",
+        label: "Recherche",
+        value: state.search.trim(),
+        clear: () => {
+          state.search = "";
+          if (searchInput) searchInput.value = "";
+          if (clearSearchBtn) clearSearchBtn.style.display = "none";
+          loadArticles();
+        }
+      });
+    }
+
+    // 5. Filtre Non Lus
+    if (state.unreadOnly) {
+      activeFilters.push({
+        type: "status",
+        label: "Statut",
+        value: "Non lus",
+        clear: () => {
+          state.unreadOnly = false;
+          if (navAllFeeds) navAllFeeds.classList.add("active");
+          if (navUnreadFeeds) navUnreadFeeds.classList.remove("active");
+          if (filterAllStatusBtn) filterAllStatusBtn.classList.add("active");
+          if (filterUnreadStatusBtn) filterUnreadStatusBtn.classList.remove("active");
+          loadArticles();
+        }
+      });
+    }
+
+    // 6. Filtre Revue
+    if (state.bookmarkedOnly) {
+      activeFilters.push({
+        type: "status",
+        label: "Revue",
+        value: "⭐ Retenus",
+        clear: () => {
+          state.bookmarkedOnly = false;
+          if (navBookmarks) navBookmarks.classList.remove("active");
+          if (navAllFeeds) navAllFeeds.classList.add("active");
+          if (bookmarkFilterBtn) bookmarkFilterBtn.classList.remove("active");
+          loadArticles();
+        }
+      });
+    }
+
+    // 7. Filtre Temporel (si différent du 24h par défaut)
+    if (state.period !== "24h") {
+      activeFilters.push({
+        type: "period",
+        label: "Période",
+        value: formatPeriodDisplay(state.period, state.startDate, state.endDate),
+        clear: () => {
+          state.period = "24h";
+          state.startDate = "";
+          state.endDate = "";
+          updateTimeButtonsUI();
+          updateBadgesPeriod();
+          loadArticles();
+        }
+      });
+    }
+
+    if (activeFilters.length === 0) {
+      container.style.display = "none";
+      return;
+    }
+
+    container.style.display = "flex";
+
+    activeFilters.forEach(f => {
+      const pill = document.createElement("div");
+      pill.className = `active-filter-pill active-pill-${f.type}`;
+      
+      const label = document.createElement("span");
+      label.className = "filter-pill-label";
+      label.textContent = `${f.label}:`;
+
+      const val = document.createElement("span");
+      val.className = "filter-pill-val";
+      val.textContent = f.value;
+
+      const btn = document.createElement("button");
+      btn.className = "filter-pill-clear";
+      btn.innerHTML = "&times;";
+      btn.title = `Retirer le filtre ${f.label}`;
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        f.clear();
+      };
+
+      pill.appendChild(label);
+      pill.appendChild(val);
+      pill.appendChild(btn);
+      container.appendChild(pill);
+    });
+
+    const clearAllBtn = document.createElement("button");
+    clearAllBtn.className = "btn-clear-all-filters";
+    clearAllBtn.innerHTML = "<span>Tout effacer</span>";
+    clearAllBtn.title = "Revenir au flux global sans aucun filtre";
+    clearAllBtn.onclick = () => {
+      resetAllFilters();
+    };
+    container.appendChild(clearAllBtn);
+  }
+
+  function renderArticles() {
+    articlesContainer.replaceChildren();
+
+    if (state.articles.length === 0) {
+      emptyState.style.display = "block";
+      articlesContainer.style.display = "none";
+      if (streamPaginationBar) streamPaginationBar.style.display = "none";
+      
+      const emptyTitle = document.getElementById("emptyStateTitle");
+      const emptyDesc = document.getElementById("emptyStateDesc");
+      const emptyResetBtn = document.getElementById("emptyResetBtn");
+      const emptyExpandBtn = document.getElementById("emptyExpandPeriodBtn");
+
+      if (emptyDesc) {
+        if (state.keywordId && state.sourceId) {
+          const kw = state.keywords.find(k => String(k.id) === String(state.keywordId));
+          const src = state.sources.find(s => String(s.id) === String(state.sourceId));
+          emptyDesc.innerHTML = `Aucune dépêche trouvée pour le croisement du sujet <strong>${kw ? kw.term : ''}</strong> et du média <strong>${src ? src.name : ''}</strong> sur cette période.<br><span style="font-size:0.85rem; color:var(--text-muted);">Astuce : Cliquez sur « Tout effacer » pour voir toutes les dépêches de cette source ou de ce sujet.</span>`;
+        } else if (state.sourceId) {
+          const src = state.sources.find(s => String(s.id) === String(state.sourceId));
+          emptyDesc.innerHTML = `Aucune dépêche récente trouvée pour le média <strong>${src ? src.name : ''}</strong> sur la période sélectionnée (${state.period}).`;
+        } else if (state.keywordId) {
+          const kw = state.keywords.find(k => String(k.id) === String(state.keywordId));
+          emptyDesc.innerHTML = `Aucune actualité récente trouvée pour le sujet <strong>${kw ? kw.term : ''}</strong> sur la période sélectionnée (${state.period}).`;
+        } else {
+          emptyDesc.textContent = "Aucun article ne correspond à votre combinaison de filtres temporels et de mots-clés.";
+        }
+      }
+
+      if (emptyResetBtn) {
+        emptyResetBtn.onclick = () => resetAllFilters();
+      }
+      if (emptyExpandBtn) {
+        emptyExpandBtn.onclick = () => {
+          state.period = "all";
+          timeButtons.forEach(b => b.classList.toggle("active", b.dataset.period === "all"));
+          updateBadgesPeriod();
+          loadArticles();
+        };
+      }
+      return;
+    }
+
+    emptyState.style.display = "none";
+    
+    // Application du layout sélectionné (Magazine, Cards ou Liste)
+    if (state.layout === "magazine") {
+      articlesContainer.className = "articles-grid magazine-layout";
+      articlesContainer.style.display = "grid";
+    } else if (state.layout === "cards") {
+      articlesContainer.className = "articles-grid cards-layout";
+      articlesContainer.style.display = "grid";
+    } else {
+      articlesContainer.className = "articles-grid list-layout";
+      articlesContainer.style.display = "flex";
+    }
+
+    state.articles.forEach((art, index) => {
+      const card = createArticleCard(art, index);
+      articlesContainer.appendChild(card);
+    });
+  }
+
+  function appendArticleCards(newItems, startIndex) {
+    if (!newItems || newItems.length === 0) return;
+    emptyState.style.display = "none";
+    if (articlesContainer.style.display === "none") {
+      if (state.layout === "magazine") {
+        articlesContainer.className = "articles-grid magazine-layout";
+        articlesContainer.style.display = "grid";
+      } else if (state.layout === "cards") {
+        articlesContainer.className = "articles-grid cards-layout";
+        articlesContainer.style.display = "grid";
+      } else {
+        articlesContainer.className = "articles-grid list-layout";
+        articlesContainer.style.display = "flex";
+      }
+    }
+
+    newItems.forEach((art, i) => {
+      const card = createArticleCard(art, startIndex + i);
+      articlesContainer.appendChild(card);
+    });
+  }
+
+  function createArticleCard(art, index) {
+    const card = document.createElement("article");
+    card.className = `article-card ${art.is_read ? "read-item" : "unread-item"}`;
+    card.dataset.articleId = art.id;
+    card.dataset.index = index;
+
+    // Média d'illustration
+    const media = document.createElement("div");
+    media.className = "card-media";
+
+    const img = document.createElement("img");
+    img.className = "card-image";
+    img.src = art.image_url || "https://images.unsplash.com/photo-1451187580459-43490279c0fa?auto=format&fit=crop&w=800&q=80";
+    img.alt = art.title;
+    img.loading = "lazy";
+    img.onerror = () => {
+      img.src = "https://images.unsplash.com/photo-1451187580459-43490279c0fa?auto=format&fit=crop&w=800&q=80";
+    };
+
+    // Badge thématique sur l'image
+    const badgeOverlay = document.createElement("div");
+    badgeOverlay.className = "card-badge-overlay";
+
+    const dot = document.createElement("span");
+    dot.className = "chip-color-dot";
+    dot.style.backgroundColor = art.keyword_color || "#3b82f6";
+
+    const badgeText = document.createElement("span");
+    badgeText.textContent = art.keyword_term || "Général";
+
+    badgeOverlay.appendChild(dot);
+    badgeOverlay.appendChild(badgeText);
+
+    // Bouton ⭐ Favori / Revue de presse
+    const bookmarkBtn = document.createElement("button");
+    bookmarkBtn.className = `btn-card-bookmark ${art.is_bookmarked ? "bookmarked" : ""}`;
+    bookmarkBtn.title = art.is_bookmarked ? "Retirer de la revue" : "Retenir pour le bulletin";
+    bookmarkBtn.textContent = "⭐";
+    bookmarkBtn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      await toggleBookmark(art.id, bookmarkBtn);
+    });
+
+    media.appendChild(img);
+    media.appendChild(badgeOverlay);
+    media.appendChild(bookmarkBtn);
+
+    // Corps de la carte
+    const body = document.createElement("div");
+    body.className = "card-body";
+
+    // Barre de source & date
+    const sourceBar = document.createElement("div");
+    sourceBar.className = "card-source-bar";
+
+    if (art.source_favicon) {
+      const fav = document.createElement("img");
+      fav.className = "card-favicon";
+      fav.src = art.source_favicon;
+      fav.alt = "";
+      fav.onerror = () => fav.style.display = "none";
+      sourceBar.appendChild(fav);
+    }
+
+    const sourceName = document.createElement("span");
+    sourceName.className = "card-source-name";
+    sourceName.textContent = art.source_name || "Presse";
+    sourceName.title = `Filtrer les dépêches de : ${art.source_name || "cette source"}`;
+    sourceName.style.cursor = "pointer";
+    sourceName.addEventListener("click", (e) => {
+      e.stopPropagation();
+      state.source = art.source_name;
+      loadArticles();
+    });
+
+    // Badge moteur d'acquisition (Google, Bing, Yahoo, Direct)
+    const engineBadge = document.createElement("span");
+    const eng = (art.engine || "google").toLowerCase();
+    engineBadge.className = `badge-engine badge-engine-${eng}`;
+    if (eng === "bing") {
+      engineBadge.textContent = "Bing";
+      engineBadge.title = "Acquis via Bing News Search — Cliquer pour filtrer";
+    } else if (eng === "yahoo") {
+      engineBadge.textContent = "Yahoo";
+      engineBadge.title = "Acquis via Yahoo News RSS — Cliquer pour filtrer";
+    } else if (eng === "direct") {
+      engineBadge.textContent = "Direct RSS";
+      engineBadge.title = "Flux RSS direct de l'éditeur — Cliquer pour filtrer";
+    } else {
+      engineBadge.textContent = "G News";
+      engineBadge.title = "Acquis via Google News — Cliquer pour filtrer";
+    }
+    engineBadge.style.cursor = "pointer";
+    engineBadge.addEventListener("click", (e) => {
+      e.stopPropagation();
+      setEngineFilter(eng);
+    });
+
+    const cleanUrl = getCleanArticleUrl(art.url);
+    const domain = getDomainFromUrl(cleanUrl);
+
+    const timeText = document.createElement("span");
+    timeText.className = "card-time";
+    timeText.textContent = art.published_relative || "";
+
+    // Bouton d'accès direct au site officiel sur la barre de source
+    const extLink = document.createElement("a");
+    extLink.href = cleanUrl;
+    extLink.target = "_blank";
+    extLink.rel = "noopener noreferrer";
+    extLink.className = "card-ext-link-btn";
+    extLink.title = `Ouvrir directement sur ${domain || art.source_name || "le site source"}`;
+    extLink.innerHTML = "<span>↗ Ouvrir</span>";
+    extLink.addEventListener("click", (e) => {
+      e.stopPropagation();
+    });
+
+    sourceBar.appendChild(sourceName);
+    sourceBar.appendChild(engineBadge);
+    sourceBar.appendChild(timeText);
+    sourceBar.appendChild(extLink);
+
+    // Titre
+    const title = document.createElement("h3");
+    title.className = "card-title";
+    title.textContent = art.title;
+
+    // Résumé
+    const summary = document.createElement("p");
+    summary.className = "card-summary";
+    summary.textContent = art.summary || "Consultez l'article pour le point complet.";
+
+    // Pied de carte ergonomique avec lien source direct
+    const footer = document.createElement("div");
+    footer.className = "card-footer";
+
+    const footerLeft = document.createElement("div");
+    footerLeft.className = "card-footer-left";
+
+    const readTime = document.createElement("div");
+    readTime.className = "card-read-time";
+    readTime.textContent = `⏱️ ${art.reading_time_min || 2} min`;
+
+    const directLinkBtn = document.createElement("a");
+    directLinkBtn.href = cleanUrl;
+    directLinkBtn.target = "_blank";
+    directLinkBtn.rel = "noopener noreferrer";
+    directLinkBtn.className = "card-direct-source-btn";
+    directLinkBtn.title = `Visiter l'article d'origine sur ${domain || art.source_name || "le web"}`;
+    directLinkBtn.innerHTML = "<span>🌐 Source ↗</span>";
+    directLinkBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+    });
+
+    footerLeft.appendChild(readTime);
+    footerLeft.appendChild(directLinkBtn);
+
+    const actionHint = document.createElement("div");
+    actionHint.className = "card-action-hint";
+    actionHint.innerHTML = "Lire l'analyse &rarr;";
+
+    footer.appendChild(footerLeft);
+    footer.appendChild(actionHint);
+
+    body.appendChild(sourceBar);
+    body.appendChild(title);
+    body.appendChild(summary);
+    body.appendChild(footer);
+
+    card.appendChild(media);
+    card.appendChild(body);
+
+    // Clic carte -> Définir index actif + Ouvrir dans le panneau de lecture 3 colonnes
+    card.addEventListener("click", () => {
+      setKeyboardActiveIndex(index, true);
+    });
+
+    return card;
+  }
+
+  function updatePaginationUI() {
+    if (!streamPaginationBar) return;
+
+    const displayed = state.articles.length;
+    const total = state.totalCount || 0;
+
+    // Mise à jour de l'état actif des boutons de limite
+    limitButtons.forEach(btn => {
+      btn.classList.toggle("active", String(btn.dataset.limit) === String(state.limit));
+    });
+
+    if (total === 0 || displayed === 0) {
+      streamPaginationBar.style.display = "none";
+      return;
+    }
+
+    streamPaginationBar.style.display = "flex";
+
+    if (paginationCountText) {
+      paginationCountText.textContent = `Affichage de ${displayed} sur ${total} dépêche(s)`;
+    }
+
+    if (paginationProgressFill) {
+      const pct = Math.min(100, Math.round((displayed / Math.max(1, total)) * 100));
+      paginationProgressFill.style.width = `${pct}%`;
+    }
+
+    if (btnLoadAllCount) {
+      btnLoadAllCount.textContent = total;
+    }
+
+    const hasMore = displayed < total && state.limit !== "all";
+
+    if (btnLoadMoreArticles) {
+      btnLoadMoreArticles.style.display = hasMore ? "inline-flex" : "none";
+    }
+
+    if (btnLoadAllArticles) {
+      btnLoadAllArticles.style.display = hasMore ? "inline-flex" : "none";
+    }
+  }
+
+  // --------------------------------------------------------------------------
+  // 5. NAVIGATION CLAVIER (j / k STYLE INOREADER / GOOGLE READER)
+  // --------------------------------------------------------------------------
+  function setKeyboardActiveIndex(newIndex, autoOpen = true) {
+    const cards = articlesContainer.querySelectorAll(".article-card");
+    if (cards.length === 0) return;
+
+    if (newIndex < 0) newIndex = 0;
+    if (newIndex >= cards.length) newIndex = cards.length - 1;
+
+    state.selectedIndex = newIndex;
+
+    cards.forEach((card, idx) => {
+      if (idx === newIndex) {
+        card.classList.add("keyboard-active");
+        card.classList.add("active-article");
+        card.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      } else {
+        card.classList.remove("keyboard-active");
+        card.classList.remove("active-article");
+      }
+    });
+
+    if (autoOpen && state.articles[newIndex]) {
+      openReaderPane(state.articles[newIndex].id);
+    }
+  }
+
+  function getActiveCardArticle() {
+    if (state.selectedIndex >= 0 && state.selectedIndex < state.articles.length) {
+      return state.articles[state.selectedIndex];
+    }
+    return null;
+  }
+
+  // Écoute des touches clavier globales
+  document.addEventListener("keydown", (e) => {
+    // Si l'utilisateur est en train de taper dans un champ de saisie, ne pas intercepter
+    const tag = document.activeElement ? document.activeElement.tagName.toLowerCase() : "";
+    if (tag === "input" || tag === "select" || tag === "textarea") {
+      if (e.key === "Escape") {
+        document.activeElement.blur();
+      }
+      return;
+    }
+
+    // Raccourci Shift + A : Tout marquer comme lu
+    if (e.shiftKey && (e.key === "A" || e.key === "a")) {
+      e.preventDefault();
+      markAllAsRead();
+      return;
+    }
+
+    // Touches simples
+    switch (e.key) {
+      case "j": // Suivant
+      case "ArrowDown":
+        e.preventDefault();
+        setKeyboardActiveIndex(state.selectedIndex + 1, true);
+        break;
+
+      case "k": // Précédent
+      case "ArrowUp":
+        e.preventDefault();
+        setKeyboardActiveIndex(state.selectedIndex - 1, true);
+        break;
+
+      case "o": // Basculer le volet latéral
+        e.preventDefault();
+        if (readerPane && readerPane.classList.contains("open")) {
+          closeReaderPane();
+        } else {
+          const art = state.activeArticle || getActiveCardArticle() || state.articles[0];
+          if (art) openReaderPane(art.id);
+        }
+        break;
+
+      case "z": // Plein écran Zen
+        e.preventDefault();
+        if (readerPane) {
+          if (!readerPane.classList.contains("open")) {
+            const artZ = state.activeArticle || getActiveCardArticle() || state.articles[0];
+            if (artZ) openReaderPane(artZ.id);
+          }
+          readerPane.classList.toggle("fullscreen");
+        }
+        break;
+
+      case "s": // Star / Bookmark
+        e.preventDefault();
+        const artS = state.activeArticle || getActiveCardArticle();
+        if (artS) toggleBookmark(artS.id);
+        break;
+
+      case "m": // Basculer Lu / Non lu
+        e.preventDefault();
+        const artM = state.activeArticle || getActiveCardArticle();
+        if (artM) toggleRead(artM.id);
+        break;
+
+      case "t": // Attribuer un tag
+        e.preventDefault();
+        const artT = state.activeArticle || getActiveCardArticle();
+        if (artT) openAssignTagModal(artT.id);
+        break;
+
+      case "[": // Masquer / Afficher barre latérale
+        e.preventDefault();
+        if (inoreaderSidebar) inoreaderSidebar.classList.toggle("collapsed");
+        break;
+
+      case "v": // Ouvrir source originale dans un nouvel onglet
+        e.preventDefault();
+        const artToOpen = state.activeArticle || getActiveCardArticle();
+        if (artToOpen && artToOpen.url) {
+          window.open(getCleanArticleUrl(artToOpen.url), "_blank", "noopener,noreferrer");
+        }
+        break;
+
+      case "/": // Recherche booléenne FTS5
+        e.preventDefault();
+        searchInput.focus();
+        break;
+
+      case "1": // Vue Magazine
+        setLayout("magazine");
+        break;
+      case "2": // Vue Cartes
+        setLayout("cards");
+        break;
+      case "3": // Vue Liste
+        setLayout("list");
+        break;
+
+      case "?": // Aide Raccourcis
+        e.preventDefault();
+        shortcutsModal.style.display = "flex";
+        break;
+
+      case "Escape":
+        if (sourceDeleteModal && sourceDeleteModal.style.display === "flex") {
+          closeSourceDeleteModal();
+          break;
+        }
+        if (confirmModal && confirmModal.style.display === "flex") {
+          closeConfirmDialog(false);
+          break;
+        }
+        if (readerPane && readerPane.classList.contains("open")) {
+          closeReaderPane();
+          break;
+        }
+        if (articleModal && articleModal.style.display === "flex") closeReader();
+        if (rulesModal && rulesModal.style.display === "flex") rulesModal.style.display = "none";
+        if (folderModal && folderModal.style.display === "flex") folderModal.style.display = "none";
+        if (tagModal && tagModal.style.display === "flex") tagModal.style.display = "none";
+        if (assignTagModal && assignTagModal.style.display === "flex") assignTagModal.style.display = "none";
+        if (keywordsModal && keywordsModal.style.display === "flex") keywordsModal.style.display = "none";
+        if (sourcesModal && sourcesModal.style.display === "flex") sourcesModal.style.display = "none";
+        if (shortcutsModal && shortcutsModal.style.display === "flex") shortcutsModal.style.display = "none";
+        if (customDatePopover && customDatePopover.style.display === "flex") customDatePopover.style.display = "none";
+        document.body.style.overflow = "auto";
+        break;
+    }
+  });
+
+  function setLayout(layoutName) {
+    state.layout = layoutName;
+    viewMagazineBtn.classList.toggle("active", layoutName === "magazine");
+    viewCardsBtn.classList.toggle("active", layoutName === "cards");
+    viewListBtn.classList.toggle("active", layoutName === "list");
+    renderArticles();
+    if (state.selectedIndex >= 0) {
+      setKeyboardActiveIndex(state.selectedIndex);
+    }
+  }
+
+  // --------------------------------------------------------------------------
+  // 6. LECTEUR IMMERSIF & DÉLÉGATION ERGONOMIQUE
+  // --------------------------------------------------------------------------
+  async function openReader(articleId) {
+    return openReaderPane(articleId);
+  }
+
+  function closeReader() {
+    closeReaderPane();
+  }
+
+  function updateReaderBookmarkBtn(isBookmarked) {
+    if (readerPaneBookmarkBtn) {
+      readerPaneBookmarkBtn.classList.toggle("starred", Boolean(isBookmarked));
+    }
+  }
+
+  async function toggleBookmark(articleId, cardBtn = null) {
+    try {
+      const resp = await fetch(`/api/articles/${articleId}/bookmark`, { method: "POST" });
+      if (resp.ok) {
+        const data = await resp.json();
+        const isB = data.is_bookmarked;
+        if (cardBtn) {
+          cardBtn.classList.toggle("bookmarked", isB);
+        } else {
+          // Mettre à jour le bouton sur la carte
+          const bBtn = articlesContainer.querySelector(`.article-card[data-article-id="${articleId}"] .btn-card-bookmark`);
+          if (bBtn) bBtn.classList.toggle("bookmarked", isB);
+        }
+        if (state.activeArticle && state.activeArticle.id === articleId) {
+          state.activeArticle.is_bookmarked = isB;
+          updateReaderBookmarkBtn(isB);
+        }
+        showToast(data.message, "success");
+        loadStats();
+        if (state.bookmarkedOnly && !isB) {
+          loadArticles();
+        }
+      }
+    } catch (e) {
+      showToast("Erreur lors de la modification du statut.", "error");
+    }
+  }
+
+  // Synthèse vocale TTS (Text-to-Speech)
+  function toggleTextToSpeech() {
+    if (!window.speechSynthesis) {
+      showToast("Synthèse vocale non supportée par votre navigateur", "error");
+      return;
+    }
+
+    if (state.isSpeaking) {
+      stopTextToSpeech();
+    } else {
+      if (!state.activeArticle) return;
+      const textToRead = `${state.activeArticle.title}. Source : ${state.activeArticle.source_name}. ${state.activeArticle.content_clean || state.activeArticle.summary}`;
+      
+      const utterance = new SpeechSynthesisUtterance(textToRead);
+      utterance.lang = "fr-FR";
+      utterance.rate = 1.0;
+
+      utterance.onend = () => stopTextToSpeech();
+      utterance.onerror = () => stopTextToSpeech();
+
+      window.speechSynthesis.speak(utterance);
+      state.isSpeaking = true;
+      if (readerTtsBtn) {
+        readerTtsBtn.classList.add("playing");
+        const t = readerTtsBtn.querySelector(".tts-text");
+        if (t) t.textContent = "Pause";
+      }
+      if (readerPaneTtsBtn) readerPaneTtsBtn.classList.add("active");
+      showToast("Lecture audio de la dépêche en cours...", "info");
+    }
+  }
+
+  function stopTextToSpeech() {
+    if (window.speechSynthesis) {
+      window.speechSynthesis.cancel();
+    }
+    state.isSpeaking = false;
+    if (readerTtsBtn) {
+      readerTtsBtn.classList.remove("playing");
+      const t = readerTtsBtn.querySelector(".tts-text");
+      if (t) t.textContent = "Écouter";
+    }
+    if (readerPaneTtsBtn) readerPaneTtsBtn.classList.remove("active");
+  }
+
+  if (readerTtsBtn) readerTtsBtn.addEventListener("click", toggleTextToSpeech);
+
+  // Tout marquer comme lu (Shift + A)
+  async function markAllAsRead() {
+    try {
+      const resp = await fetch("/api/articles/mark-all-read", { method: "POST" });
+      if (resp.ok) {
+        showToast("Toutes les dépêches ont été marquées comme lues.", "success");
+        loadArticles();
+      }
+    } catch (e) {
+      showToast("Erreur lors de l'opération.", "error");
+    }
+  }
+
+  // --------------------------------------------------------------------------
+  // 7. INOREADER PRO : PANNEAU DE LECTURE, DOSSIERS, TAGS & MOTEUR DE RÈGLES
+  // --------------------------------------------------------------------------
+
+  // Bascule Lu / Non lu pour un article
+  async function toggleRead(articleId) {
+    const art = state.articles.find(a => String(a.id) === String(articleId)) || state.activeArticle;
+    const newStatus = (art && art.is_read) ? 0 : 1;
+    try {
+      const resp = await fetch(`/api/articles/${articleId}/read`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ is_read: newStatus })
+      });
+      if (resp.ok) {
+        if (art) art.is_read = newStatus;
+        if (state.activeArticle && String(state.activeArticle.id) === String(articleId)) {
+          state.activeArticle.is_read = newStatus;
+          if (readerPaneReadBtn) readerPaneReadBtn.classList.toggle("active", Boolean(newStatus));
+        }
+        const card = articlesContainer.querySelector(`.article-card[data-article-id="${articleId}"]`);
+        if (card) {
+          card.classList.toggle("unread-item", !newStatus);
+          card.classList.toggle("read-item", Boolean(newStatus));
+        }
+        showToast(newStatus ? "Article marqué comme lu" : "Article marqué comme non lu", "info");
+        loadStats();
+      }
+    } catch (e) {
+      showToast("Erreur modification statut de lecture", "error");
+    }
+  }
+
+  // Ouverture instantanée de la dépêche dans la 3e colonne (Panneau latéral)
+  // Ouverture instantanée et ergonomique de la dépêche dans le volet latéral (3e colonne)
+  async function openReaderPane(articleId) {
+    try {
+      const resp = await fetch(`/api/articles/${articleId}`);
+      if (!resp.ok) throw new Error("Article introuvable");
+      const art = await resp.json();
+      state.activeArticle = art;
+
+      // Afficher le volet de lecture latéral
+      if (readerPane) {
+        readerPane.style.display = "flex";
+        readerPane.classList.add("open");
+      }
+      if (btnToggleReaderPane) btnToggleReaderPane.classList.add("active");
+      if (btnToggleReaderPaneLabel) btnToggleReaderPaneLabel.textContent = "Fermer";
+      if (readerPaneContent) readerPaneContent.style.display = "flex";
+
+      if (readerPaneTitle) readerPaneTitle.textContent = art.title;
+      if (readerPaneSource) readerPaneSource.textContent = art.source_name || "Presse";
+      if (readerPaneFavicon) {
+        if (art.source_favicon) {
+          readerPaneFavicon.src = art.source_favicon;
+          readerPaneFavicon.style.display = "inline-block";
+        } else {
+          readerPaneFavicon.style.display = "none";
+        }
+      }
+      if (readerPaneDate) {
+        readerPaneDate.textContent = `${art.published_relative || ""} (${art.published_at ? art.published_at.slice(0, 16).replace("T", " ") : ""})`;
+      }
+      if (readerPaneReadingTime) {
+        readerPaneReadingTime.textContent = `⏱️ ${art.reading_time_min || 2} min`;
+      }
+      if (readerPaneEngineBadge) {
+        const eng = (art.engine || "google").toLowerCase();
+        readerPaneEngineBadge.className = `badge-engine badge-engine-${eng}`;
+        readerPaneEngineBadge.textContent = eng.toUpperCase();
+        readerPaneEngineBadge.style.display = "inline-flex";
+      }
+
+      // Rendu des tags de l'article
+      if (readerPaneTagsWrap) {
+        readerPaneTagsWrap.replaceChildren();
+        if (art.tags && art.tags.length > 0) {
+          art.tags.forEach(t => {
+            const chip = document.createElement("span");
+            chip.className = "reader-tag-chip";
+            chip.style.backgroundColor = t.color || "#3b82f6";
+            chip.textContent = `#${t.name}`;
+            readerPaneTagsWrap.appendChild(chip);
+          });
+        }
+      }
+
+      // Image à la une
+      if (readerPaneHeroImage && readerPaneImageWrap) {
+        if (art.image_url) {
+          readerPaneHeroImage.src = art.image_url;
+          readerPaneImageWrap.style.display = "flex";
+        } else {
+          readerPaneImageWrap.style.display = "none";
+        }
+      }
+
+      // Nettoyage et injection des liens sources officiels directs
+      const cleanUrl = getCleanArticleUrl(art.url);
+      const domain = getDomainFromUrl(cleanUrl);
+
+      // 1. Bouton primaire supérieur
+      if (readerPaneTopSourceBtn) {
+        readerPaneTopSourceBtn.href = cleanUrl;
+        readerPaneTopSourceBtn.title = `Ouvrir le site officiel (${domain || art.source_name || "Éditeur"})`;
+        const lbl = readerPaneTopSourceBtn.querySelector(".source-btn-label");
+        if (lbl) lbl.textContent = domain ? `Ouvrir (${domain}) ↗` : "Ouvrir source ↗";
+      }
+      // 2. Lien titre cliquable
+      if (readerPaneTitleLink) {
+        readerPaneTitleLink.href = cleanUrl;
+      }
+      // 3. Lien image cliquable
+      if (readerPaneImageLink) {
+        readerPaneImageLink.href = cleanUrl;
+      }
+      // 4. Encart source en bas de page
+      if (readerPaneCalloutBtn) {
+        readerPaneCalloutBtn.href = cleanUrl;
+      }
+      if (readerPaneCalloutSource) {
+        readerPaneCalloutSource.textContent = art.source_name || domain || "l'éditeur";
+      }
+
+      // État des boutons d'outils
+      if (readerPaneBookmarkBtn) {
+        readerPaneBookmarkBtn.classList.toggle("starred", Boolean(art.is_bookmarked));
+      }
+      if (readerPaneReadBtn) {
+        readerPaneReadBtn.classList.toggle("active", Boolean(art.is_read));
+      }
+
+      // Texte complet
+      if (readerPaneBodyText) {
+        readerPaneBodyText.replaceChildren();
+        let rawText = art.content_clean || art.summary || "Contenu textuel indisponible.";
+        const tLow = rawText.toLowerCase();
+        if (tLow.includes("avant d'accéder à google") || tLow.includes("nous utilisons des cookies") || tLow.includes("françaisfrance")) {
+          rawText = (art.summary && !art.summary.toLowerCase().includes("cookies"))
+            ? art.summary
+            : `Dépêche d'actualité : « ${art.title} ». Consultez le site officiel d'origine pour accéder à l'intégralité du reportage.`;
+        }
+        const paragraphs = rawText.split("\n").filter(p => p.trim().length > 0);
+        paragraphs.forEach(pText => {
+          const p = document.createElement("p");
+          p.textContent = pText.trim();
+          readerPaneBodyText.appendChild(p);
+        });
+      }
+
+      // Surbrillance de la carte active dans le flux central
+      const cards = articlesContainer.querySelectorAll(".article-card");
+      cards.forEach(card => {
+        if (card.dataset.articleId === String(articleId)) {
+          card.classList.add("active-article");
+          card.classList.remove("unread-item");
+          card.classList.add("read-item");
+        } else {
+          card.classList.remove("active-article");
+        }
+      });
+
+      // Marquer automatiquement comme lu dès l'ouverture
+      if (!art.is_read) {
+        art.is_read = 1;
+        fetch(`/api/articles/${articleId}/read`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ is_read: 1 })
+        }).then(() => {
+          loadStats();
+        }).catch(() => {});
+      }
+
+    } catch (e) {
+      console.error(e);
+      showToast("Impossible d'ouvrir l'article dans le volet", "error");
+    }
+  }
+
+  function closeReaderPane() {
+    if (readerPane) {
+      readerPane.style.display = "none";
+      readerPane.classList.remove("open", "fullscreen");
+    }
+    if (btnToggleReaderPane) btnToggleReaderPane.classList.remove("active");
+    if (btnToggleReaderPaneLabel) btnToggleReaderPaneLabel.textContent = "Volet";
+    const cards = articlesContainer.querySelectorAll(".article-card");
+    cards.forEach(c => c.classList.remove("active-article", "keyboard-active"));
+    state.activeArticle = null;
+    stopTextToSpeech();
+  }
+
+  // Écouteurs barre d'outils et bascule du volet
+  if (btnToggleReaderPane) {
+    btnToggleReaderPane.addEventListener("click", () => {
+      if (readerPane && readerPane.classList.contains("open")) {
+        closeReaderPane();
+      } else {
+        const art = state.activeArticle || getActiveCardArticle() || state.articles[0];
+        if (art) {
+          openReaderPane(art.id);
+        } else {
+          showToast("Sélectionnez d'abord une dépêche pour ouvrir le volet", "info");
+        }
+      }
+    });
+  }
+
+  if (readerPaneCloseBtn) {
+    readerPaneCloseBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      closeReaderPane();
+    });
+  }
+
+  if (readerPaneZenBtn) {
+    readerPaneZenBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (readerPane) {
+        readerPane.classList.toggle("fullscreen");
+      }
+    });
+  }
+
+  if (readerPaneBookmarkBtn) {
+    readerPaneBookmarkBtn.addEventListener("click", () => {
+      if (state.activeArticle) toggleBookmark(state.activeArticle.id);
+    });
+  }
+  if (readerPaneReadBtn) {
+    readerPaneReadBtn.addEventListener("click", () => {
+      if (state.activeArticle) toggleRead(state.activeArticle.id);
+    });
+  }
+  if (readerPaneTagBtn) {
+    readerPaneTagBtn.addEventListener("click", () => {
+      if (state.activeArticle) openAssignTagModal(state.activeArticle.id);
+    });
+  }
+  if (readerPaneTtsBtn) {
+    readerPaneTtsBtn.addEventListener("click", () => {
+      toggleTextToSpeech();
+    });
+  }
+
+  // Attribution d'un Tag à un Article
+  async function openAssignTagModal(articleId) {
+    if (!articleId) return;
+    const art = state.articles.find(a => String(a.id) === String(articleId)) || state.activeArticle;
+    if (!art || !assignTagModal || !assignTagsGrid) return;
+    assignTagsGrid.replaceChildren();
+
+    if (state.tags.length === 0) {
+      assignTagsGrid.innerHTML = `<p style="color: var(--text-muted); font-size: 0.85rem;">Aucun tag disponible. Créez-en un dans la barre latérale.</p>`;
+    } else {
+      const artTagIds = new Set((art.tags || []).map(t => t.id));
+
+      state.tags.forEach(t => {
+        const btn = document.createElement("button");
+        const isAssigned = artTagIds.has(t.id);
+        btn.className = `btn-assign-tag-item ${isAssigned ? "assigned" : ""}`;
+        btn.innerHTML = `<span style="width: 8px; height: 8px; border-radius: 50%; background: ${t.color || '#3b82f6'};"></span> #${t.name} ${isAssigned ? "✓" : ""}`;
+
+        btn.addEventListener("click", async () => {
+          btn.disabled = true;
+          try {
+            if (isAssigned) {
+              await fetch(`/api/articles/${articleId}/tags/${t.id}`, { method: "DELETE" });
+              showToast(`Tag #${t.name} retiré`, "info");
+            } else {
+              await fetch(`/api/articles/${articleId}/tags`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ tag_id: t.id })
+              });
+              showToast(`Tag #${t.name} ajouté`, "success");
+            }
+            openReaderPane(articleId);
+            assignTagModal.style.display = "none";
+            loadTags();
+          } catch (e) {
+            showToast("Erreur modification tag", "error");
+          } finally {
+            btn.disabled = false;
+          }
+        });
+
+        assignTagsGrid.appendChild(btn);
+      });
+    }
+
+    assignTagModal.style.display = "flex";
+  }
+
+  if (closeAssignTagModalBtn && assignTagModal) {
+    closeAssignTagModalBtn.addEventListener("click", () => {
+      assignTagModal.style.display = "none";
+    });
+    assignTagModal.addEventListener("click", (e) => {
+      if (e.target === assignTagModal) assignTagModal.style.display = "none";
+    });
+  }
+
+  // --------------------------------------------------------------------------
+  // CHARGEMENT & GESTION DES DOSSIERS DE FLUX (FOLDERS)
+  // --------------------------------------------------------------------------
+  async function loadFolders() {
+    try {
+      const resp = await fetch("/api/folders");
+      if (!resp.ok) return;
+      state.folders = await resp.json();
+      renderSidebarFolders();
+    } catch (e) {
+      console.error("Erreur chargement dossiers:", e);
+    }
+  }
+
+  function resetNavActiveStates() {
+    if (navAllFeeds) navAllFeeds.classList.remove("active");
+    if (navUnreadFeeds) navUnreadFeeds.classList.remove("active");
+    if (navBookmarks) navBookmarks.classList.remove("active");
+    document.querySelectorAll(".folder-header").forEach(el => el.classList.remove("active"));
+    document.querySelectorAll(".sidebar-tag-item").forEach(el => el.classList.remove("active"));
+    document.querySelectorAll(".sidebar-nav-item[data-engine]").forEach(el => el.classList.remove("active"));
+    document.querySelectorAll(".sidebar-folders-tree .sidebar-nav-item").forEach(el => el.classList.remove("active"));
+  }
+
+  function renderSidebarFolders() {
+    if (!sidebarFoldersTree) return;
+    sidebarFoldersTree.replaceChildren();
+
+    if (state.folders.length === 0) {
+      const empty = document.createElement("div");
+      empty.style.cssText = "padding: 8px 10px; font-size: 0.8rem; color: var(--text-muted);";
+      empty.textContent = "Aucun dossier créé.";
+      sidebarFoldersTree.appendChild(empty);
+      return;
+    }
+
+    state.folders.forEach(folder => {
+      const item = document.createElement("div");
+      item.className = "folder-tree-item";
+
+      const header = document.createElement("div");
+      header.className = `folder-header ${String(state.folderId) === String(folder.id) ? "active" : ""}`;
+
+      const arrow = document.createElement("span");
+      arrow.className = "folder-toggle-arrow";
+      arrow.textContent = "▶";
+
+      const icon = document.createElement("span");
+      const iconMap = { compass: "🧭", shield: "🛡️", anchor: "⚓", globe: "🌐", bolt: "⚡", folder: "📁" };
+      icon.textContent = iconMap[folder.icon] || "📁";
+
+      const name = document.createElement("span");
+      name.className = "nav-label";
+      name.textContent = folder.name;
+
+      const badge = document.createElement("span");
+      badge.className = `nav-badge ${folder.unread_count > 0 ? "unread-badge" : ""}`;
+      badge.textContent = folder.unread_count || folder.articles_count || 0;
+
+      header.appendChild(arrow);
+      header.appendChild(icon);
+      header.appendChild(name);
+      header.appendChild(badge);
+
+      const sourcesList = document.createElement("div");
+      sourcesList.className = "folder-sub-sources";
+
+      if (folder.sources && folder.sources.length > 0) {
+        folder.sources.forEach(src => {
+          const sItem = document.createElement("div");
+          sItem.className = `sidebar-nav-item ${String(state.sourceId) === String(src.id) ? "active" : ""}`;
+          sItem.style.padding = "4px 8px";
+          sItem.style.fontSize = "0.82rem";
+
+          const sIcon = document.createElement("span");
+          sIcon.className = "nav-icon";
+          if (src.favicon_url) {
+            const img = document.createElement("img");
+            img.src = src.favicon_url;
+            img.style.cssText = "width: 14px; height: 14px; border-radius: 2px;";
+            sIcon.appendChild(img);
+          } else {
+            sIcon.textContent = "📡";
+          }
+
+          const sLabel = document.createElement("span");
+          sLabel.className = "nav-label";
+          sLabel.textContent = src.name;
+
+          sItem.appendChild(sIcon);
+          sItem.appendChild(sLabel);
+
+          sItem.addEventListener("click", (e) => {
+            e.stopPropagation();
+            resetNavActiveStates();
+            sItem.classList.add("active");
+            state.sourceId = src.id;
+            state.folderId = null;
+            state.tagId = null;
+            state.keywordId = "";
+            state.unreadOnly = false;
+            state.bookmarkedOnly = false;
+            loadArticles();
+          });
+
+          sourcesList.appendChild(sItem);
+        });
+      }
+
+      arrow.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const isOpen = sourcesList.classList.toggle("open");
+        arrow.classList.toggle("open", isOpen);
+      });
+
+      header.addEventListener("click", () => {
+        resetNavActiveStates();
+        header.classList.add("active");
+        state.folderId = folder.id;
+        state.tagId = null;
+        state.sourceId = "";
+        state.keywordId = "";
+        state.unreadOnly = false;
+        state.bookmarkedOnly = false;
+        loadArticles();
+      });
+
+      item.appendChild(header);
+      item.appendChild(sourcesList);
+      sidebarFoldersTree.appendChild(item);
+    });
+  }
+
+  // Modal Nouveau Dossier
+  if (btnOpenNewFolderModal && folderModal) {
+    btnOpenNewFolderModal.addEventListener("click", () => {
+      folderModal.style.display = "flex";
+      folderNameInput.value = "";
+      folderNameInput.focus();
+    });
+  }
+  if (closeFolderModalBtn && folderModal) {
+    closeFolderModalBtn.addEventListener("click", () => { folderModal.style.display = "none"; });
+  }
+  if (cancelFolderModalBtn && folderModal) {
+    cancelFolderModalBtn.addEventListener("click", () => { folderModal.style.display = "none"; });
+  }
+  if (folderModal) {
+    folderModal.addEventListener("click", (e) => {
+      if (e.target === folderModal) folderModal.style.display = "none";
+    });
+  }
+  if (createFolderForm) {
+    createFolderForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const name = folderNameInput.value.trim();
+      const icon = folderIconSelect.value;
+      if (!name) return;
+      try {
+        const resp = await fetch("/api/folders", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name, icon })
+        });
+        if (resp.ok) {
+          showToast(`Dossier « ${name} » créé avec succès`, "success");
+          folderModal.style.display = "none";
+          loadFolders();
+        } else {
+          showToast("Erreur lors de la création du dossier", "error");
+        }
+      } catch (e) {
+        showToast("Erreur réseau", "error");
+      }
+    });
+  }
+
+  // --------------------------------------------------------------------------
+  // CHARGEMENT & GESTION DES TAGS D'INVESTIGATION
+  // --------------------------------------------------------------------------
+  async function loadTags() {
+    try {
+      const resp = await fetch("/api/tags");
+      if (!resp.ok) return;
+      state.tags = await resp.json();
+      renderSidebarTags();
+      populateRuleTagSelect();
+    } catch (e) {
+      console.error("Erreur chargement tags:", e);
+    }
+  }
+
+  function renderSidebarTags() {
+    if (!sidebarTagsList) return;
+    sidebarTagsList.replaceChildren();
+
+    if (state.tags.length === 0) {
+      const empty = document.createElement("div");
+      empty.style.cssText = "padding: 6px 10px; font-size: 0.8rem; color: var(--text-muted);";
+      empty.textContent = "Aucun tag créé.";
+      sidebarTagsList.appendChild(empty);
+      return;
+    }
+
+    state.tags.forEach(tag => {
+      const item = document.createElement("div");
+      item.className = `sidebar-tag-item ${String(state.tagId) === String(tag.id) ? "active" : ""}`;
+
+      const dot = document.createElement("span");
+      dot.className = "tag-pill-dot";
+      dot.style.backgroundColor = tag.color || "#3b82f6";
+
+      const label = document.createElement("span");
+      label.className = "nav-label";
+      label.textContent = `#${tag.name}`;
+
+      const badge = document.createElement("span");
+      badge.className = "nav-badge";
+      badge.textContent = tag.articles_count || 0;
+
+      item.appendChild(dot);
+      item.appendChild(label);
+      item.appendChild(badge);
+
+      item.addEventListener("click", () => {
+        resetNavActiveStates();
+        item.classList.add("active");
+        state.tagId = tag.id;
+        state.folderId = null;
+        state.sourceId = "";
+        state.keywordId = "";
+        state.unreadOnly = false;
+        state.bookmarkedOnly = false;
+        loadArticles();
+      });
+
+      sidebarTagsList.appendChild(item);
+    });
+  }
+
+  function populateRuleTagSelect() {
+    if (!ruleTagSelect) return;
+    ruleTagSelect.replaceChildren();
+    state.tags.forEach(t => {
+      const opt = document.createElement("option");
+      opt.value = t.name;
+      opt.textContent = `#${t.name}`;
+      ruleTagSelect.appendChild(opt);
+    });
+  }
+
+  // Modal Nouveau Tag
+  if (btnOpenNewTagModal && tagModal) {
+    btnOpenNewTagModal.addEventListener("click", () => {
+      tagModal.style.display = "flex";
+      tagNameInput.value = "";
+      tagNameInput.focus();
+    });
+  }
+  if (closeTagModalBtn && tagModal) {
+    closeTagModalBtn.addEventListener("click", () => { tagModal.style.display = "none"; });
+  }
+  if (cancelTagModalBtn && tagModal) {
+    cancelTagModalBtn.addEventListener("click", () => { tagModal.style.display = "none"; });
+  }
+  if (tagModal) {
+    tagModal.addEventListener("click", (e) => {
+      if (e.target === tagModal) tagModal.style.display = "none";
+    });
+  }
+  if (createTagForm) {
+    createTagForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const name = tagNameInput.value.trim().replace(/^#+/, "");
+      const color = tagColorInput.value;
+      if (!name) return;
+      try {
+        const resp = await fetch("/api/tags", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name, color })
+        });
+        if (resp.ok) {
+          showToast(`Tag #${name} créé avec succès`, "success");
+          tagModal.style.display = "none";
+          loadTags();
+        } else {
+          showToast("Erreur lors de la création du tag", "error");
+        }
+      } catch (e) {
+        showToast("Erreur réseau", "error");
+      }
+    });
+  }
+
+  // --------------------------------------------------------------------------
+  // CHARGEMENT & GESTION DES RÈGLES D'AUTOMATISATION
+  // --------------------------------------------------------------------------
+  async function loadRules() {
+    try {
+      const resp = await fetch("/api/rules");
+      if (!resp.ok) return;
+      state.rules = await resp.json();
+      renderRulesTable();
+    } catch (e) {
+      console.error("Erreur chargement règles:", e);
+    }
+  }
+
+  function renderRulesTable() {
+    if (!rulesTableBody) return;
+    rulesTableBody.replaceChildren();
+
+    if (state.rules.length === 0) {
+      const tr = document.createElement("tr");
+      const td = document.createElement("td");
+      td.colSpan = 6;
+      td.style.textAlign = "center";
+      td.style.padding = "20px";
+      td.textContent = "Aucune règle d'automatisation active.";
+      tr.appendChild(td);
+      rulesTableBody.appendChild(tr);
+      return;
+    }
+
+    state.rules.forEach(rule => {
+      const tr = document.createElement("tr");
+
+      const tdStatus = document.createElement("td");
+      const toggleBtn = document.createElement("button");
+      toggleBtn.className = `btn-status-toggle ${rule.is_active ? "active" : ""}`;
+      toggleBtn.textContent = rule.is_active ? "ON" : "OFF";
+      toggleBtn.style.cssText = `padding: 2px 8px; border-radius: 10px; font-size: 0.75rem; font-weight: 700; cursor: pointer; border: 1px solid ${rule.is_active ? "#10b981" : "#64748b"}; background: ${rule.is_active ? "#10b98122" : "transparent"}; color: ${rule.is_active ? "#10b981" : "#64748b"};`;
+      toggleBtn.addEventListener("click", async () => {
+        try {
+          const resp = await fetch(`/api/rules/${rule.id}/toggle`, { method: "PATCH" });
+          if (resp.ok) {
+            loadRules();
+            showToast("Statut de la règle modifié", "info");
+          }
+        } catch (e) {
+          showToast("Erreur modification règle", "error");
+        }
+      });
+      tdStatus.appendChild(toggleBtn);
+
+      const tdName = document.createElement("td");
+      tdName.innerHTML = `<strong>${rule.name}</strong>`;
+
+      const tdCriteria = document.createElement("td");
+      try {
+        const cond = typeof rule.conditions_json === "string" ? JSON.parse(rule.conditions_json) : rule.conditions_json;
+        tdCriteria.textContent = `keyword: "${cond.keyword || cond.title_contains || ""}"`;
+      } catch (e) {
+        tdCriteria.textContent = "-";
+      }
+
+      const tdAction = document.createElement("td");
+      try {
+        const act = typeof rule.actions_json === "string" ? JSON.parse(rule.actions_json) : rule.actions_json;
+        const actLabels = { tag: `🏷️ #${act.tag_name || ""}`, bookmark: "⭐ Revue", mark_read: "✓ Marquer lu", exclude: "🚫 Exclure" };
+        tdAction.textContent = actLabels[act.type] || act.type;
+      } catch (e) {
+        tdAction.textContent = "-";
+      }
+
+      const tdHits = document.createElement("td");
+      tdHits.textContent = `${rule.hit_count || 0} déclenchement(s)`;
+
+      const tdActions = document.createElement("td");
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "btn-delete-kw";
+      delBtn.title = "Supprimer cette règle";
+      delBtn.innerHTML = "&times;";
+      delBtn.addEventListener("click", async (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const confirmed = await showConfirmDialog({
+          title: "Supprimer la règle d'automatisation",
+          message: `Supprimer définitivement la règle « ${rule.name} » ?`,
+          details: `Cette règle ne sera plus appliquée aux nouvelles dépêches collectées.`,
+          confirmText: "🗑️ Supprimer la règle",
+          isDanger: true,
+          icon: "⚡"
+        });
+        if (!confirmed) return;
+        try {
+          const resp = await fetch(`/api/rules/${rule.id}`, { method: "DELETE" });
+          if (resp.ok) {
+            showToast("Règle supprimée avec succès", "success");
+            loadRules();
+          }
+        } catch (e) {
+          showToast("Erreur suppression règle", "error");
+        }
+      });
+      tdActions.appendChild(delBtn);
+
+      tr.appendChild(tdStatus);
+      tr.appendChild(tdName);
+      tr.appendChild(tdCriteria);
+      tr.appendChild(tdAction);
+      tr.appendChild(tdHits);
+      tr.appendChild(tdActions);
+      rulesTableBody.appendChild(tr);
+    });
+  }
+
+  // Modal Règles
+  if (btnOpenRulesModal && rulesModal) {
+    btnOpenRulesModal.addEventListener("click", () => {
+      rulesModal.style.display = "flex";
+      loadRules();
+      populateRuleTagSelect();
+    });
+  }
+  if (closeRulesModalBtn && rulesModal) {
+    closeRulesModalBtn.addEventListener("click", () => { rulesModal.style.display = "none"; });
+  }
+  if (rulesModal) {
+    rulesModal.addEventListener("click", (e) => {
+      if (e.target === rulesModal) rulesModal.style.display = "none";
+    });
+  }
+  if (ruleActionSelect && ruleTagSelectWrap) {
+    ruleActionSelect.addEventListener("change", () => {
+      ruleTagSelectWrap.style.display = (ruleActionSelect.value === "tag") ? "block" : "none";
+    });
+  }
+  if (createRuleForm) {
+    createRuleForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const name = ruleNameInput.value.trim();
+      const kw = ruleKeywordInput.value.trim();
+      const actionType = ruleActionSelect.value;
+      const tagName = ruleTagSelect ? ruleTagSelect.value : "";
+      if (!name || !kw) return;
+
+      const conditions = { keyword: kw };
+      const actions = { type: actionType };
+      if (actionType === "tag") actions.tag_name = tagName;
+
+      try {
+        const resp = await fetch("/api/rules", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            name: name,
+            conditions_json: JSON.stringify(conditions),
+            actions_json: JSON.stringify(actions)
+          })
+        });
+        if (resp.ok) {
+          showToast(`Règle « ${name} » activée !`, "success");
+          ruleNameInput.value = "";
+          ruleKeywordInput.value = "";
+          loadRules();
+        } else {
+          showToast("Erreur lors de la création de la règle", "error");
+        }
+      } catch (e) {
+        showToast("Erreur réseau", "error");
+      }
+    });
+  }
+
+  // Écouteurs de la barre latérale Inoreader
+  if (sidebarToggleBtn && inoreaderSidebar) {
+    sidebarToggleBtn.addEventListener("click", () => {
+      inoreaderSidebar.classList.toggle("collapsed");
+    });
+  }
+  if (navAllFeeds) {
+    navAllFeeds.addEventListener("click", () => {
+      resetNavActiveStates();
+      navAllFeeds.classList.add("active");
+      state.folderId = null;
+      state.tagId = null;
+      state.sourceId = "";
+      state.keywordId = "";
+      state.unreadOnly = false;
+      state.bookmarkedOnly = false;
+      state.engine = "";
+      loadArticles();
+    });
+  }
+  if (navUnreadFeeds) {
+    navUnreadFeeds.addEventListener("click", () => {
+      resetNavActiveStates();
+      navUnreadFeeds.classList.add("active");
+      state.unreadOnly = true;
+      state.folderId = null;
+      state.tagId = null;
+      state.sourceId = "";
+      state.keywordId = "";
+      state.bookmarkedOnly = false;
+      state.engine = "";
+      loadArticles();
+    });
+  }
+  if (navBookmarks) {
+    navBookmarks.addEventListener("click", () => {
+      resetNavActiveStates();
+      navBookmarks.classList.add("active");
+      state.bookmarkedOnly = true;
+      state.unreadOnly = false;
+      state.folderId = null;
+      state.tagId = null;
+      state.sourceId = "";
+      state.keywordId = "";
+      state.engine = "";
+      loadArticles();
+    });
+  }
+  const sidebarEngineItems = document.querySelectorAll(".sidebar-nav-item[data-engine]");
+  sidebarEngineItems.forEach(item => {
+    item.addEventListener("click", () => {
+      resetNavActiveStates();
+      item.classList.add("active");
+      const eng = item.dataset.engine;
+      state.engine = (eng === "all") ? "" : eng;
+      state.folderId = null;
+      state.tagId = null;
+      state.sourceId = "";
+      state.keywordId = "";
+      state.bookmarkedOnly = false;
+      state.unreadOnly = false;
+      updateActiveChip();
+      loadArticles();
+    });
+  });
+
+  // --------------------------------------------------------------------------
+  // 7. ÉVÉNEMENTS & INTERACTIONS
+  // --------------------------------------------------------------------------
+
+  // --------------------------------------------------------------------------
+  // GESTION DU SYSTÈME DE FILTRES TEMPORELS (MINUTES, HEURES, JOURS, CALENDRIER)
+  // --------------------------------------------------------------------------
+  function updateTimeButtonsUI() {
+    const activePeriod = state.period;
+    let matchedStandard = false;
+
+    // Boutons de la barre principale
+    timeButtons.forEach(b => {
+      const isMatch = b.dataset.period === activePeriod;
+      b.classList.toggle("active", isMatch);
+      if (isMatch) matchedStandard = true;
+    });
+
+    // Pilules de présélection dans le popover
+    document.querySelectorAll(".btn-preset-pill").forEach(p => {
+      p.classList.toggle("active", p.dataset.period === activePeriod);
+    });
+
+    if (customDateToggleBtn) {
+      if (matchedStandard && activePeriod !== "custom") {
+        customDateToggleBtn.classList.remove("active");
+        if (customPeriodBtnLabel) customPeriodBtnLabel.textContent = "⏱️ Chrono & Dates";
+      } else {
+        customDateToggleBtn.classList.add("active");
+        if (customPeriodBtnLabel) {
+          if (activePeriod === "custom") {
+            const sDate = state.startDate ? state.startDate.slice(5) : "";
+            const eDate = state.endDate ? state.endDate.slice(5) : "";
+            customPeriodBtnLabel.textContent = `📅 ${sDate} → ${eDate}`;
+          } else {
+            customPeriodBtnLabel.textContent = `⏱️ ${formatPeriodDisplay(activePeriod)}`;
+          }
+        }
+      }
+    }
+  }
+
+  // 1. Boutons rapides de la barre supérieure (30m, 1h, 3h, 8h, 24h, 48h, Tout)
+  timeButtons.forEach(btn => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      state.period = btn.dataset.period;
+      state.startDate = "";
+      state.endDate = "";
+      if (customDatePopover) customDatePopover.style.display = "none";
+      updateTimeButtonsUI();
+      updateBadgesPeriod();
+      loadArticles();
+    });
+  });
+
+  function updateCalendarConstraints() {
+    if (!startDateInput || !endDateInput) return;
+    const now = new Date();
+    const minDate = new Date(now.getTime() - 48 * 3600 * 1000);
+    const minIso = minDate.toISOString().slice(0, 10);
+    const todayIso = now.toISOString().slice(0, 10);
+    startDateInput.min = minIso;
+    startDateInput.max = todayIso;
+    endDateInput.min = minIso;
+    endDateInput.max = todayIso;
+  }
+
+  // 2. Bascule d'affichage du Popover Personnalisé
+  if (customDateToggleBtn && customDatePopover) {
+    customDateToggleBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const isVisible = customDatePopover.style.display === "flex";
+      customDatePopover.style.display = isVisible ? "none" : "flex";
+      if (!isVisible) {
+        updateCalendarConstraints();
+      }
+    });
+  }
+
+  // 3. Onglets dans le Popover (⏱️ Minutes & Heures vs 📅 Dates Libres)
+  if (tabRelBtn && tabCalBtn && popoverTabRelative && popoverTabCalendar) {
+    tabRelBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      tabRelBtn.classList.add("active");
+      tabCalBtn.classList.remove("active");
+      popoverTabRelative.style.display = "flex";
+      popoverTabCalendar.style.display = "none";
+    });
+    tabCalBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      tabCalBtn.classList.add("active");
+      tabRelBtn.classList.remove("active");
+      popoverTabCalendar.style.display = "flex";
+      popoverTabRelative.style.display = "none";
+      updateCalendarConstraints();
+    });
+  }
+
+  // 4. Pilules de présélections relatives (5m, 10m, 15m, 30m, 1h, 2h, 4h, 6h, etc.)
+  document.querySelectorAll(".btn-preset-pill").forEach(pill => {
+    pill.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const p = pill.dataset.period;
+      state.period = p;
+      state.startDate = "";
+      state.endDate = "";
+      if (customDatePopover) customDatePopover.style.display = "none";
+      updateTimeButtonsUI();
+      updateBadgesPeriod();
+      loadArticles();
+      showToast(`Veille activée : Dernières ${formatPeriodDisplay(p)}`, "info");
+    });
+  });
+
+  // 5. Durée relative sur-mesure (ex: 10 minutes, 5 heures - plafonnée à 48h)
+  if (applyCustomRelativeBtn && customRelativeValue && customRelativeUnit) {
+    applyCustomRelativeBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      let val = parseInt(customRelativeValue.value, 10);
+      if (isNaN(val) || val <= 0) {
+        showToast("Veuillez saisir un nombre valide", "error");
+        return;
+      }
+      const unit = customRelativeUnit.value || "m";
+      if (unit === "h" && val > 48) {
+        showToast("La période est plafonnée à 48h (durée de rétention maximale)", "warning");
+        val = 48;
+        customRelativeValue.value = "48";
+      } else if (unit === "m" && val > 2880) {
+        showToast("La période est plafonnée à 48h (2880 minutes)", "warning");
+        val = 2880;
+        customRelativeValue.value = "2880";
+      }
+      state.period = `${val}${unit}`;
+      state.startDate = "";
+      state.endDate = "";
+      if (customDatePopover) customDatePopover.style.display = "none";
+      updateTimeButtonsUI();
+      updateBadgesPeriod();
+      loadArticles();
+      const label = unit === "m" ? "minutes" : "heures";
+      showToast(`Veille temporelle : Dernières ${val} ${label}`, "info");
+    });
+  }
+
+  // 6. Intervalle calendrier absolu (Du ... Au ...) - Borné à la rétention 48h
+  if (applyCustomDateBtn) {
+    applyCustomDateBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      let start = startDateInput.value;
+      let end = endDateInput.value;
+      if (!start || !end) {
+        showToast("Veuillez sélectionner une date de début et de fin", "error");
+        return;
+      }
+      const now = new Date();
+      const minDate = new Date(now.getTime() - 48 * 3600 * 1000);
+      const minIso = minDate.toISOString().slice(0, 10);
+      if (start < minIso) {
+        showToast("Rétention max 48h : les articles antérieurs à 48h sont déjà purgés.", "warning");
+        start = minIso;
+        startDateInput.value = minIso;
+      }
+      state.period = "custom";
+      state.startDate = start;
+      state.endDate = end;
+      if (customDatePopover) customDatePopover.style.display = "none";
+      updateTimeButtonsUI();
+      loadArticles();
+      showToast(`Intervalle appliqué : Du ${start} au ${end}`, "info");
+    });
+  }
+
+  if (cancelCustomDateBtn && customDatePopover) {
+    cancelCustomDateBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      customDatePopover.style.display = "none";
+    });
+  }
+
+  // 7. Fermeture au clic extérieur
+  document.addEventListener("click", (e) => {
+    if (customDatePopover && customDatePopover.style.display === "flex") {
+      if (!customDatePopover.contains(e.target) && !customDateToggleBtn.contains(e.target)) {
+        customDatePopover.style.display = "none";
+      }
+    }
+  });
+
+  // 8. Boutons de densité et quantité d'affichage (48, 100, 250, Tout)
+  limitButtons.forEach(btn => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const lim = btn.dataset.limit;
+      state.limit = lim;
+      limitButtons.forEach(b => b.classList.toggle("active", b === btn));
+      loadArticles(false, false, lim === "all");
+    });
+  });
+
+  // 9. Bouton Charger les suivantes (+48)
+  if (btnLoadMoreArticles) {
+    btnLoadMoreArticles.addEventListener("click", (e) => {
+      e.stopPropagation();
+      loadArticles(true, true, false);
+    });
+  }
+
+  // 10. Bouton Tout afficher directement (ex: 506 dépêches)
+  if (btnLoadAllArticles) {
+    btnLoadAllArticles.addEventListener("click", (e) => {
+      e.stopPropagation();
+      state.limit = "all";
+      limitButtons.forEach(b => b.classList.toggle("active", b.dataset.limit === "all"));
+      loadArticles(false, false, true);
+    });
+  }
+
+  // 11. Défilement infini automatique vers le bas
+  if (feedArticlesScrollable) {
+    let scrollDebounceTimer = null;
+    feedArticlesScrollable.addEventListener("scroll", () => {
+      if (scrollDebounceTimer) return;
+      scrollDebounceTimer = setTimeout(() => {
+        scrollDebounceTimer = null;
+        if (state.isLoadingMore || state.limit === "all") return;
+        const displayed = state.articles.length;
+        if (displayed >= state.totalCount) return;
+
+        const { scrollTop, scrollHeight, clientHeight } = feedArticlesScrollable;
+        if (scrollTop + clientHeight >= scrollHeight - 350) {
+          loadArticles(true, true, false);
+        }
+      }, 150);
+    });
+  }
+
+  // Filtres statut de lecture (Tous vs Non lus)
+  if (filterAllStatusBtn) {
+    filterAllStatusBtn.addEventListener("click", () => {
+      filterAllStatusBtn.classList.add("active");
+      if (filterUnreadStatusBtn) filterUnreadStatusBtn.classList.remove("active");
+      state.unreadOnly = false;
+      loadArticles();
+    });
+  }
+
+  if (filterUnreadStatusBtn) {
+    filterUnreadStatusBtn.addEventListener("click", () => {
+      filterUnreadStatusBtn.classList.add("active");
+      if (filterAllStatusBtn) filterAllStatusBtn.classList.remove("active");
+      state.unreadOnly = true;
+      loadArticles();
+    });
+  }
+
+  if (markAllReadBtn) {
+    markAllReadBtn.addEventListener("click", markAllAsRead);
+  }
+
+  // Filtre Revue de Presse (⭐)
+  if (bookmarkFilterBtn) {
+    bookmarkFilterBtn.addEventListener("click", () => {
+      state.bookmarkedOnly = !state.bookmarkedOnly;
+      bookmarkFilterBtn.classList.toggle("active", state.bookmarkedOnly);
+      loadArticles();
+    });
+  }
+
+  // Filtre par Moteur d'Acquisition (Chantier 2 : Google, Bing, Yahoo, Direct)
+  function setEngineFilter(engine) {
+    state.engine = engine || "";
+    if (state.engine === "bing" || state.engine === "yahoo") {
+      state.folderId = null;
+      state.sourceId = "";
+    }
+    document.querySelectorAll(".engine-filter-chip").forEach(chip => {
+      chip.classList.toggle("active", (chip.dataset.engine || "") === (state.engine || ""));
+    });
+    document.querySelectorAll(".sidebar-nav-item[data-engine]").forEach(el => {
+      el.classList.toggle("active", (el.dataset.engine || "") === (state.engine || ""));
+    });
+    loadArticles();
+  }
+
+  document.querySelectorAll(".engine-filter-chip").forEach(chip => {
+    chip.addEventListener("click", () => {
+      const eng = chip.dataset.engine || "";
+      setEngineFilter(eng);
+    });
+  });
+
+  // Recherche instantanée avec Debounce
+  let searchTimeout = null;
+  if (searchInput) {
+    searchInput.addEventListener("input", (e) => {
+      const val = e.target.value;
+      if (clearSearchBtn) clearSearchBtn.style.display = val.length > 0 ? "block" : "none";
+      clearTimeout(searchTimeout);
+      searchTimeout = setTimeout(() => {
+        state.search = val;
+        loadArticles();
+      }, 300);
+    });
+  }
+
+  if (clearSearchBtn) {
+    clearSearchBtn.addEventListener("click", () => {
+      if (searchInput) searchInput.value = "";
+      clearSearchBtn.style.display = "none";
+      state.search = "";
+      loadArticles();
+    });
+  }
+
+  // Bascule Layouts (Magazine, Cards, List)
+  if (viewMagazineBtn) viewMagazineBtn.addEventListener("click", () => setLayout("magazine"));
+  if (viewCardsBtn) viewCardsBtn.addEventListener("click", () => setLayout("cards"));
+  if (viewListBtn) viewListBtn.addEventListener("click", () => setLayout("list"));
+
+  // Bouton Actualiser les flux
+  if (refreshBtn) {
+    refreshBtn.addEventListener("click", async () => {
+      refreshBtn.classList.add("spinning");
+      showToast("Synchronisation des dépêches lancée...", "info");
+      try {
+        await fetch("/api/sync", { method: "POST" });
+        setTimeout(() => {
+          loadArticles();
+          loadKeywords();
+          loadStats();
+          refreshBtn.classList.remove("spinning");
+          showToast("Flux actualisés avec succès.", "success");
+        }, 4000);
+      } catch (e) {
+        refreshBtn.classList.remove("spinning");
+        showToast("Erreur lors du déclenchement de la synchro.", "error");
+      }
+    });
+  }
+
+  // Gestion des modales
+  if (openKeywordsModalBtn && keywordsModal) {
+    openKeywordsModalBtn.addEventListener("click", () => {
+      keywordsModal.style.display = "flex";
+      document.body.style.overflow = "hidden";
+    });
+  }
+
+  if (closeKeywordsModalBtn && keywordsModal) {
+    closeKeywordsModalBtn.addEventListener("click", () => {
+      keywordsModal.style.display = "none";
+      document.body.style.overflow = "auto";
+    });
+  }
+
+  if (shortcutsHelpBtn && shortcutsModal) {
+    shortcutsHelpBtn.addEventListener("click", () => {
+      shortcutsModal.style.display = "flex";
+      document.body.style.overflow = "hidden";
+    });
+  }
+
+  if (closeShortcutsModalBtn && shortcutsModal) {
+    closeShortcutsModalBtn.addEventListener("click", () => {
+      shortcutsModal.style.display = "none";
+      document.body.style.overflow = "auto";
+    });
+  }
+
+  if (closeReaderBtn) closeReaderBtn.addEventListener("click", closeReader);
+  if (closeReaderBottomBtn) closeReaderBottomBtn.addEventListener("click", closeReader);
+
+  if (readerBookmarkBtn) {
+    readerBookmarkBtn.addEventListener("click", () => {
+      if (state.activeArticle) {
+        toggleBookmark(state.activeArticle.id);
+      }
+    });
+  }
+
+  // Formulaire d'ajout rapide de mot-clé
+  if (addKeywordForm) {
+    addKeywordForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const term = kwTermInput.value.trim();
+      const category = kwCategorySelect.value;
+    const edition = document.getElementById("kwEditionSelect") ? document.getElementById("kwEditionSelect").value : "all";
+
+    if (!term) return;
+
+    try {
+      const resp = await fetch("/api/keywords", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ term, category, color, language: edition })
+      });
+
+      if (resp.ok) {
+        showToast(`Veille active sur '${term}'. Aspiration massive multi-sources en cours...`, "success");
+        kwTermInput.value = "";
+        await loadKeywords();
+        keywordsModal.style.display = "none";
+        document.body.style.overflow = "auto";
+        setTimeout(() => loadArticles(), 1500);
+        setTimeout(() => loadArticles(), 4000);
+      } else {
+        const err = await resp.json();
+        showToast(err.detail || "Erreur lors de l'ajout", "error");
+      }
+    } catch (e) {
+      showToast("Erreur réseau lors de l'enregistrement", "error");
+    }
+    });
+  }
+
+  // Filtre source & reset
+  if (clearSourceBtn) {
+    clearSourceBtn.addEventListener("click", () => {
+      state.source = "";
+      loadArticles();
+    });
+  }
+
+  // Tags de tendances (Inoreader Topic Chips)
+  document.querySelectorAll(".topic-tag-btn").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const tag = btn.dataset.tag;
+      searchInput.value = tag;
+      state.search = tag;
+      clearSearchBtn.style.display = "block";
+      loadArticles();
+    });
+  });
+
+  // Bouton Tester & Prévisualiser en direct dans la modale Mots-clés
+  if (previewKeywordBtn) {
+    previewKeywordBtn.addEventListener("click", async () => {
+      const term = kwTermInput.value.trim();
+      if (!term || term.length < 2) {
+        showToast("Saisissez un mot-clé ou une requête à tester (min. 2 caractères).", "error");
+        kwTermInput.focus();
+        return;
+      }
+
+      const edition = kwEditionSelect ? kwEditionSelect.value : "all";
+      previewKeywordBtn.disabled = true;
+      previewKeywordBtn.innerHTML = "<span>⏳ Aspiration & agrégation Google News multi-sources...</span>";
+      previewArticlesList.replaceChildren();
+
+      const loader = document.createElement("div");
+      loader.className = "preview-loading";
+      loader.textContent = "Interrogation et agrégation en direct (Mondial + Régional + Francophone)...";
+      previewArticlesList.appendChild(loader);
+      keywordPreviewBox.style.display = "block";
+
+      try {
+        const resp = await fetch(`/api/keywords/preview?term=${encodeURIComponent(term)}&language=${encodeURIComponent(edition)}&limit=25`);
+        if (!resp.ok) throw new Error("Erreur");
+        const data = await resp.json();
+
+        previewArticlesList.replaceChildren();
+        const totalAvail = data.total_available || data.count;
+        if (previewBoxCount) {
+          previewBoxCount.textContent = `${data.count} dépêches affichées (${totalAvail}+ disponibles)`;
+        }
+        const previewBoxSubhint = document.getElementById("previewBoxSubhint");
+        if (previewBoxSubhint) {
+          previewBoxSubhint.innerHTML = `✨ <em>Échantillon en direct. Lors de l'enregistrement, l'aspirateur ingurgite et indexe <strong>la totalité (~${totalAvail}+ articles)</strong> dans votre cellule !</em>`;
+        }
+
+        if (!data.items || data.items.length === 0) {
+          const empty = document.createElement("div");
+          empty.className = "preview-empty";
+          empty.textContent = "Aucun article récent trouvé pour cette requête.";
+          previewArticlesList.appendChild(empty);
+        } else {
+          data.items.forEach(item => {
+            const itemDiv = document.createElement("div");
+            itemDiv.className = "preview-article-item";
+
+            const titleEl = document.createElement("h4");
+            titleEl.className = "preview-item-title";
+            titleEl.textContent = item.title;
+
+            const metaEl = document.createElement("div");
+            metaEl.className = "preview-item-meta";
+            const dtStr = item.published_at ? item.published_at.slice(0, 10) : "";
+            const eng = (item.engine || "google").toLowerCase();
+            const engLabels = { google: "G News", bing: "Bing", yahoo: "Yahoo" };
+            metaEl.innerHTML = `<span class="preview-item-source">${item.source_name}</span> <span class="badge-engine badge-engine-${eng}">${engLabels[eng] || eng}</span> • <span class="preview-item-date">${dtStr}</span>`;
+
+            itemDiv.appendChild(titleEl);
+            itemDiv.appendChild(metaEl);
+
+            if (item.summary) {
+              const snippetEl = document.createElement("p");
+              snippetEl.className = "preview-item-snippet";
+              snippetEl.textContent = item.summary;
+              itemDiv.appendChild(snippetEl);
+            }
+
+            previewArticlesList.appendChild(itemDiv);
+          });
+        }
+      } catch (e) {
+        previewArticlesList.replaceChildren();
+        const err = document.createElement("div");
+        err.className = "preview-error";
+        err.textContent = "Impossible d'interroger le flux en direct.";
+        previewArticlesList.appendChild(err);
+      } finally {
+        previewKeywordBtn.disabled = false;
+        previewKeywordBtn.innerHTML = "<span>⚡ Tester & Prévisualiser en direct</span>";
+      }
+    });
+  }
+
+  // Réinitialiser les filtres
+  if (resetFiltersBtn) {
+    resetFiltersBtn.addEventListener("click", () => {
+      resetAllFilters();
+    });
+  }
+
+  // --------------------------------------------------------------------------
+  // 9. CHANTIER 1 : GESTION DES SOURCES DIRECTES, AUTO-DISCOVERY & OPML
+  // --------------------------------------------------------------------------
+
+  async function loadSources() {
+    try {
+      const resp = await fetch("/api/sources");
+      if (!resp.ok) return;
+      state.sources = await resp.json();
+      
+      // Mettre à jour le badge d'en-tête
+      if (sourcesHeaderBadge) {
+        sourcesHeaderBadge.textContent = state.sources.filter(s => s.is_active).length;
+      }
+      if (sourcesTableCount) {
+        sourcesTableCount.textContent = state.sources.length;
+      }
+
+      renderSourcesChips();
+      renderSourcesTable();
+    } catch (e) {
+      console.error("Erreur chargement sources:", e);
+    }
+  }
+
+  function renderSourcesChips() {
+    if (!sourcesChipsContainer) return;
+    sourcesChipsContainer.replaceChildren();
+
+    if (allSourcesChip) {
+      allSourcesChip.classList.toggle("active", !state.sourceId);
+      allSourcesChip.onclick = () => {
+        state.sourceId = "";
+        allSourcesChip.classList.add("active");
+        const chips = sourcesChipsContainer.querySelectorAll(".source-chip");
+        chips.forEach(c => c.classList.remove("active"));
+        loadArticles();
+      };
+    }
+
+    state.sources.forEach(src => {
+      if (!src.is_active) return;
+      const chip = document.createElement("button");
+      chip.className = `source-chip ${String(state.sourceId) === String(src.id) ? "active" : ""}`;
+      chip.dataset.sourceId = String(src.id);
+
+      if (src.favicon_url) {
+        const icon = document.createElement("img");
+        icon.className = "source-chip-favicon";
+        icon.src = src.favicon_url;
+        icon.alt = "";
+        icon.onerror = () => { icon.style.display = "none"; };
+        chip.appendChild(icon);
+      }
+
+      const nameSpan = document.createElement("span");
+      nameSpan.textContent = src.name;
+      chip.appendChild(nameSpan);
+
+      const countSpan = document.createElement("span");
+      countSpan.className = "source-chip-count";
+      const srcPeriodCount = getCountForPeriod(src, state.period);
+      countSpan.textContent = srcPeriodCount;
+      chip.appendChild(countSpan);
+
+      chip.addEventListener("click", () => {
+        if (String(state.sourceId) === String(src.id)) {
+          state.sourceId = "";
+          chip.classList.remove("active");
+          if (allSourcesChip) allSourcesChip.classList.add("active");
+        } else {
+          state.sourceId = src.id;
+          state.keywordId = ""; // Réinitialise le mot-clé pour voir toutes les dépêches de cette source sans conflit !
+          state.bookmarkedOnly = false;
+          bookmarkFilterBtn.classList.remove("active");
+          if (allSourcesChip) allSourcesChip.classList.remove("active");
+          const chips = sourcesChipsContainer.querySelectorAll(".source-chip");
+          chips.forEach(c => c.classList.toggle("active", c === chip));
+          updateActiveChip(); // Remet "Tous les sujets" actif dans la barre des mots-clés
+        }
+        loadArticles();
+      });
+
+      sourcesChipsContainer.appendChild(chip);
+    });
+  }
+
+  function renderSourcesTable() {
+    if (!sourcesTableBody) return;
+    sourcesTableBody.replaceChildren();
+
+    if (state.sources.length === 0) {
+      const tr = document.createElement("tr");
+      tr.innerHTML = `<td colspan="6" style="text-align:center; padding: 24px; color: var(--text-muted);">
+        Aucune source directe abonnée pour le moment.<br>
+        <span style="font-size: 0.85rem; color: #34d399;">Astuce : Activez les flux du Catalogue Recommandé en 1 clic !</span>
+      </td>`;
+      sourcesTableBody.appendChild(tr);
+      return;
+    }
+
+    state.sources.forEach(src => {
+      const tr = document.createElement("tr");
+
+      // Colonne Santé
+      const tdHealth = document.createElement("td");
+      const dot = document.createElement("span");
+      const hasError = (src.consecutive_errors || 0) > 0;
+      dot.className = `health-dot ${hasError ? "error" : "ok"}`;
+      dot.title = hasError ? `Dernière erreur : ${src.last_error}` : "Flux opérationnel (HTTP 200/304)";
+      tdHealth.appendChild(dot);
+      const healthLabel = document.createElement("span");
+      healthLabel.style.fontSize = "0.75rem";
+      healthLabel.textContent = hasError ? "Incident" : "Actif";
+      healthLabel.style.color = hasError ? "#f87171" : "#34d399";
+      tdHealth.appendChild(healthLabel);
+
+      // Colonne Source (Favicon + Nom)
+      const tdName = document.createElement("td");
+      const nameWrap = document.createElement("div");
+      nameWrap.style.cssText = "display: flex; align-items: center; gap: 8px;";
+      if (src.favicon_url) {
+        const fav = document.createElement("img");
+        fav.src = src.favicon_url;
+        fav.style.cssText = "width: 16px; height: 16px; border-radius: 2px;";
+        fav.onerror = () => { fav.style.display = "none"; };
+        nameWrap.appendChild(fav);
+      }
+      const titleLink = document.createElement("a");
+      titleLink.href = src.site_url || src.feed_url;
+      titleLink.target = "_blank";
+      titleLink.textContent = src.name;
+      titleLink.style.cssText = "color: #fff; font-weight: 600; text-decoration: none;";
+      titleLink.title = src.feed_url;
+      nameWrap.appendChild(titleLink);
+      tdName.appendChild(nameWrap);
+
+      // Colonne Catégorie
+      const tdCat = document.createElement("td");
+      const catBadge = document.createElement("span");
+      catBadge.style.cssText = "background: rgba(255,255,255,0.06); padding: 3px 8px; border-radius: 4px; font-size: 0.75rem; color: #94a3b8;";
+      catBadge.textContent = src.category || "Presse";
+      tdCat.appendChild(catBadge);
+
+      // Colonne Dépêches
+      const tdCount = document.createElement("td");
+      tdCount.innerHTML = `<strong>${src.articles_24h || 0}</strong> <small style="color:var(--text-muted);">(24h)</small> · <strong>${src.articles_count || 0}</strong> <small style="color:var(--text-muted);">(tot.)</small>`;
+
+      // Colonne Dernier relevé
+      const tdSync = document.createElement("td");
+      tdSync.style.fontSize = "0.78rem";
+      tdSync.textContent = src.last_polled_at ? src.last_polled_at.slice(0, 16).replace("T", " ") : "Jamais";
+
+      // Colonne Actions
+      const tdActions = document.createElement("td");
+      
+      const btnSync = document.createElement("button");
+      btnSync.type = "button";
+      btnSync.className = "btn-table-action";
+      btnSync.title = `Synchroniser le flux « ${src.name} » maintenant`;
+      btnSync.textContent = "🔄";
+      btnSync.addEventListener("click", async (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        btnSync.textContent = "⏳";
+        try {
+          const res = await fetch(`/api/sources/${src.id}/sync`, { method: "POST" });
+          if (res.ok) {
+            showToast(`Synchronisation de '${src.name}' lancée...`, "info");
+            setTimeout(async () => {
+              await Promise.all([loadSources(), loadArticles(true)]);
+              btnSync.textContent = "🔄";
+            }, 3000);
+          } else {
+            btnSync.textContent = "🔄";
+          }
+        } catch (e) {
+          btnSync.textContent = "🔄";
+        }
+      });
+      tdActions.appendChild(btnSync);
+
+      const btnToggle = document.createElement("button");
+      btnToggle.type = "button";
+      btnToggle.className = "btn-table-action";
+      btnToggle.title = src.is_active ? `Désactiver temporairement « ${src.name} »` : `Réactiver « ${src.name} »`;
+      btnToggle.textContent = src.is_active ? "⏸️" : "▶️";
+      btnToggle.addEventListener("click", async (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        try {
+          const res = await fetch(`/api/sources/${src.id}/toggle`, { method: "PATCH" });
+          if (res.ok) {
+            loadSources();
+          }
+        } catch (e) {
+          showToast("Erreur lors de la bascule d'état.", "error");
+        }
+      });
+      tdActions.appendChild(btnToggle);
+
+      const btnDel = document.createElement("button");
+      btnDel.type = "button";
+      btnDel.className = "btn-table-action btn-table-danger";
+      btnDel.title = `Supprimer définitivement « ${src.name} »`;
+      btnDel.textContent = "🗑️";
+      btnDel.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        openSourceDeleteModal(src);
+      });
+      tdActions.appendChild(btnDel);
+
+      tr.appendChild(tdHealth);
+      tr.appendChild(tdName);
+      tr.appendChild(tdCat);
+      tr.appendChild(tdCount);
+      tr.appendChild(tdSync);
+      tr.appendChild(tdActions);
+
+      sourcesTableBody.appendChild(tr);
+    });
+  }
+
+  async function loadSourcesCatalog() {
+    if (!catalogGrid) return;
+    try {
+      catalogGrid.replaceChildren();
+      const loading = document.createElement("div");
+      loading.textContent = "Chargement du catalogue...";
+      loading.style.color = "var(--text-muted)";
+      catalogGrid.appendChild(loading);
+
+      const resp = await fetch("/api/sources/catalog");
+      if (!resp.ok) return;
+      const catalog = await resp.json();
+      catalogGrid.replaceChildren();
+
+      catalog.forEach(item => {
+        const card = document.createElement("div");
+        card.className = "catalog-card";
+
+        const head = document.createElement("div");
+        head.className = "catalog-card-header";
+        const title = document.createElement("span");
+        title.className = "catalog-source-name";
+        title.textContent = item.name;
+        const tag = document.createElement("span");
+        tag.className = "catalog-tag";
+        tag.textContent = item.region || item.category;
+        tag.style.backgroundColor = `${item.color || "#3b82f6"}25`;
+        tag.style.color = item.color || "#3b82f6";
+        head.appendChild(title);
+        head.appendChild(tag);
+
+        const desc = document.createElement("p");
+        desc.className = "catalog-desc";
+        desc.textContent = item.description || "";
+
+        const btn = document.createElement("button");
+        btn.className = `btn-catalog-add ${item.is_installed ? "installed" : ""}`;
+        btn.textContent = item.is_installed ? "Abonné ✓" : "+ Ajouter ce flux";
+        btn.disabled = item.is_installed;
+
+        if (!item.is_installed) {
+          btn.addEventListener("click", async () => {
+            btn.disabled = true;
+            btn.textContent = "Installation...";
+            try {
+              const res = await fetch("/api/sources", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  name: item.name,
+                  feed_url: item.feed_url,
+                  site_url: item.site_url,
+                  category: item.category,
+                  color: item.color
+                })
+              });
+              if (res.ok) {
+                showToast(`Flux '${item.name}' activé avec succès !`, "success");
+                btn.className = "btn-catalog-add installed";
+                btn.textContent = "Abonné ✓";
+                await Promise.all([loadSources(), loadArticles(true)]);
+              } else {
+                const err = await res.json();
+                showToast(err.detail || "Erreur d'ajout.", "error");
+                btn.disabled = false;
+                btn.textContent = "+ Ajouter ce flux";
+              }
+            } catch (e) {
+              btn.disabled = false;
+              btn.textContent = "+ Ajouter ce flux";
+            }
+          });
+        }
+
+        card.appendChild(head);
+        card.appendChild(desc);
+        card.appendChild(btn);
+        catalogGrid.appendChild(card);
+      });
+    } catch (e) {
+      console.error("Erreur catalogue:", e);
+    }
+  }
+
+  // Installation globale en 1 clic
+  if (btnInstallAllCatalog) {
+    btnInstallAllCatalog.addEventListener("click", async () => {
+      btnInstallAllCatalog.disabled = true;
+      btnInstallAllCatalog.textContent = "Installation en cours...";
+      try {
+        const res = await fetch("/api/sources/catalog/install", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({})
+        });
+        if (res.ok) {
+          const data = await res.json();
+          showToast(data.message || "Toutes les sources du catalogue ont été installées !", "success");
+          await Promise.all([loadSourcesCatalog(), loadSources(), loadArticles(true)]);
+        }
+      } catch (e) {
+        showToast("Erreur lors de l'installation du catalogue.", "error");
+      } finally {
+        btnInstallAllCatalog.disabled = false;
+        btnInstallAllCatalog.innerHTML = "<span>⚡ Tout installer en 1 clic</span>";
+      }
+    });
+  }
+
+  // Détection automatique de flux (Auto-Discovery Live)
+  if (discoverFeedForm) {
+    discoverFeedForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const url = discoverUrlInput.value.trim();
+      if (!url) return;
+
+      btnRunDiscovery.disabled = true;
+      btnRunDiscovery.innerHTML = "<span>🔍 Analyse en cours...</span>";
+      feedDiscoveryResult.style.display = "block";
+      feedDiscoveryResult.replaceChildren();
+
+      const loadingEl = document.createElement("div");
+      loadingEl.style.cssText = "text-align: center; padding: 20px; color: var(--text-muted);";
+      loadingEl.innerHTML = `<div class="spinner" style="margin: 0 auto 10px auto;"></div> Inspection de la page HTML et détection des flux RSS...`;
+      feedDiscoveryResult.appendChild(loadingEl);
+
+      try {
+        const resp = await fetch("/api/sources/discover", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ url: url })
+        });
+        const data = await resp.json();
+        feedDiscoveryResult.replaceChildren();
+
+        if (data.success && data.discovered_feeds && data.discovered_feeds.length > 0) {
+          // Entête du site détecté
+          const siteHead = document.createElement("div");
+          siteHead.className = "discovery-site-header";
+          if (data.favicon_url) {
+            const fav = document.createElement("img");
+            fav.className = "discovery-favicon";
+            fav.src = data.favicon_url;
+            siteHead.appendChild(fav);
+          }
+          const siteInfo = document.createElement("div");
+          siteInfo.innerHTML = `<div class="discovery-site-title">${data.site_title || "Site détecté"}</div>
+                                <div class="discovery-site-url">${data.site_url}</div>`;
+          siteHead.appendChild(siteInfo);
+          feedDiscoveryResult.appendChild(siteHead);
+
+          const listWrap = document.createElement("div");
+          listWrap.className = "discovery-feeds-list";
+
+          data.discovered_feeds.forEach(f => {
+            const feedCard = document.createElement("div");
+            feedCard.className = "discovered-feed-card";
+
+            const top = document.createElement("div");
+            top.className = "feed-card-top";
+            const fTitle = document.createElement("div");
+            fTitle.className = "feed-card-title";
+            fTitle.textContent = f.name;
+            const badge = document.createElement("span");
+            badge.className = "feed-card-badge";
+            badge.textContent = `${f.type.toUpperCase()} • ${f.entries_count} dépêches`;
+            top.appendChild(fTitle);
+            top.appendChild(badge);
+            feedCard.appendChild(top);
+
+            // Bouton d'abonnement immédiat
+            const subBtn = document.createElement("button");
+            subBtn.type = "button";
+            subBtn.className = "btn-subscribe-feed";
+            subBtn.textContent = `✓ S'abonner à « ${f.name} »`;
+            subBtn.addEventListener("click", async () => {
+              subBtn.disabled = true;
+              subBtn.textContent = "Abonnement...";
+              try {
+                const addRes = await fetch("/api/sources", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({
+                    name: f.name,
+                    feed_url: f.feed_url,
+                    site_url: data.site_url,
+                    favicon_url: data.favicon_url,
+                    category: "Presse Directe",
+                    color: "#10b981"
+                  })
+                });
+                if (addRes.ok) {
+                  showToast(`Abonnement réussi à '${f.name}' !`, "success");
+                  subBtn.textContent = "Abonné ✓";
+                  discoverUrlInput.value = "";
+                  feedDiscoveryResult.style.display = "none";
+                  await Promise.all([loadSources(), loadArticles(true)]);
+                } else {
+                  const errD = await addRes.json();
+                  showToast(errD.detail || "Erreur lors de l'abonnement.", "error");
+                  subBtn.disabled = false;
+                  subBtn.textContent = `✓ S'abonner à « ${f.name} »`;
+                }
+              } catch (e) {
+                subBtn.disabled = false;
+              }
+            });
+
+            // Échantillon des 5 derniers articles
+            if (f.sample_articles && f.sample_articles.length > 0) {
+              const sampleWrap = document.createElement("div");
+              sampleWrap.style.cssText = "margin: 12px 0; display: flex; flex-direction: column; gap: 6px;";
+              const sampleLabel = document.createElement("div");
+              sampleLabel.style.cssText = "font-size: 0.74rem; font-weight: 700; color: #94a3b8; text-transform: uppercase;";
+              sampleLabel.textContent = "Dépêches récentes détectées :";
+              sampleWrap.appendChild(sampleLabel);
+
+              f.sample_articles.forEach(art => {
+                const aItem = document.createElement("div");
+                aItem.style.cssText = "font-size: 0.8rem; color: #cbd5e1; padding: 4px 8px; background: rgba(255,255,255,0.03); border-radius: 4px;";
+                aItem.textContent = `• ${art.title}`;
+                sampleWrap.appendChild(aItem);
+              });
+              feedCard.appendChild(sampleWrap);
+            }
+
+            feedCard.appendChild(subBtn);
+            listWrap.appendChild(feedCard);
+          });
+
+          feedDiscoveryResult.appendChild(listWrap);
+        } else {
+          feedDiscoveryResult.innerHTML = `<div style="text-align:center; padding: 16px; color: #f87171;">
+            ⚠️ ${data.message || "Aucun flux RSS ou Atom n'a pu être détecté à cette adresse."}
+          </div>`;
+        }
+      } catch (e) {
+        feedDiscoveryResult.innerHTML = `<div style="text-align:center; padding: 16px; color: #f87171;">
+          ⚠️ Erreur de connexion au serveur pour l'auto-découverte.
+        </div>`;
+      } finally {
+        btnRunDiscovery.disabled = false;
+        btnRunDiscovery.innerHTML = "<span>🔍 Détecter le flux</span>";
+      }
+    });
+  }
+
+  // Import OPML
+  if (opmlDropzone && opmlFileInput) {
+    opmlDropzone.addEventListener("click", () => opmlFileInput.click());
+    opmlDropzone.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      opmlDropzone.style.borderColor = "#34d399";
+    });
+    opmlDropzone.addEventListener("dragleave", () => {
+      opmlDropzone.style.borderColor = "";
+    });
+    opmlDropzone.addEventListener("drop", (e) => {
+      e.preventDefault();
+      opmlDropzone.style.borderColor = "";
+      if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+        opmlFileInput.files = e.dataTransfer.files;
+        handleOpmlFileSelected(e.dataTransfer.files[0]);
+      }
+    });
+    opmlFileInput.addEventListener("change", () => {
+      if (opmlFileInput.files && opmlFileInput.files.length > 0) {
+        handleOpmlFileSelected(opmlFileInput.files[0]);
+      }
+    });
+  }
+
+  function handleOpmlFileSelected(file) {
+    if (opmlFileName && btnSubmitOpml) {
+      opmlFileName.textContent = `Fichier sélectionné : ${file.name} (${(file.size / 1024).toFixed(1)} Ko)`;
+      btnSubmitOpml.disabled = false;
+    }
+  }
+
+  if (btnSubmitOpml && opmlFileInput) {
+    btnSubmitOpml.addEventListener("click", async () => {
+      if (!opmlFileInput.files || opmlFileInput.files.length === 0) return;
+      btnSubmitOpml.disabled = true;
+      btnSubmitOpml.textContent = "Importation des flux en cours...";
+
+      const formData = new FormData();
+      formData.append("file", opmlFileInput.files[0]);
+
+      try {
+        const resp = await fetch("/api/sources/opml-import", {
+          method: "POST",
+          body: formData
+        });
+        const data = await resp.json();
+        if (resp.ok) {
+          showToast(data.message || `${data.imported_count} flux importés avec succès !`, "success");
+          opmlFileInput.value = "";
+          if (opmlFileName) opmlFileName.textContent = "";
+          btnSubmitOpml.textContent = "Importer les flux";
+          await Promise.all([loadSources(), loadArticles(true)]);
+        } else {
+          showToast(data.detail || "Erreur lors de l'import OPML.", "error");
+          btnSubmitOpml.disabled = false;
+          btnSubmitOpml.textContent = "Importer les flux";
+        }
+      } catch (e) {
+        showToast("Erreur réseau lors de l'import OPML.", "error");
+        btnSubmitOpml.disabled = false;
+        btnSubmitOpml.textContent = "Importer les flux";
+      }
+    });
+  }
+
+  // Onglets dans sourcesModal
+  const sourceTabButtons = document.querySelectorAll(".source-tab-btn");
+  sourceTabButtons.forEach(btn => {
+    btn.addEventListener("click", () => {
+      sourceTabButtons.forEach(b => b.classList.remove("active"));
+      btn.classList.add("active");
+      const targetTab = btn.dataset.tab;
+      document.querySelectorAll(".source-tab-content").forEach(c => {
+        c.style.display = (c.id === targetTab) ? "block" : "none";
+      });
+      if (targetTab === "tab-catalog") {
+        loadSourcesCatalog();
+      }
+    });
+  });
+
+  // Ouverture / Fermeture sourcesModal
+  if (openSourcesModalBtn && sourcesModal && closeSourcesModalBtn) {
+    openSourcesModalBtn.addEventListener("click", () => {
+      sourcesModal.style.display = "flex";
+      loadSources();
+    });
+    closeSourcesModalBtn.addEventListener("click", () => {
+      sourcesModal.style.display = "none";
+    });
+    sourcesModal.addEventListener("click", (e) => {
+      if (e.target === sourcesModal) {
+        sourcesModal.style.display = "none";
+      }
+    });
+  }
+
+  if (quickCatalogBtn) {
+    quickCatalogBtn.addEventListener("click", () => {
+      if (sourcesModal) {
+        sourcesModal.style.display = "flex";
+        // Activer l'onglet catalogue
+        sourceTabButtons.forEach(b => {
+          b.classList.toggle("active", b.dataset.tab === "tab-catalog");
+        });
+        document.querySelectorAll(".source-tab-content").forEach(c => {
+          c.style.display = (c.id === "tab-catalog") ? "block" : "none";
+        });
+        loadSourcesCatalog();
+      }
+    });
+  }
+
+  if (btnSyncAllSources) {
+    btnSyncAllSources.addEventListener("click", async () => {
+      btnSyncAllSources.disabled = true;
+      btnSyncAllSources.innerHTML = "<span>🔄 Collecte lancée...</span>";
+      showToast("Actualisation de tous les flux directs lancée en arrière-plan...", "info");
+      triggerBackgroundSync();
+      setTimeout(() => {
+        btnSyncAllSources.disabled = false;
+        btnSyncAllSources.innerHTML = "<span>🔄 Actualiser tous les flux</span>";
+      }, 3000);
+    });
+  }
+
+  // --------------------------------------------------------------------------
+  // 8. SYNCHRONISATION AUTOMATIQUE AU CHARGEMENT & AU RETOUR SUR L'ONGLET
+  // --------------------------------------------------------------------------
+  let lastTabFocusTime = Date.now();
+  let isAutoSyncing = false;
+
+  async function triggerBackgroundSync() {
+    if (isAutoSyncing) return;
+    isAutoSyncing = true;
+    try {
+      await fetch("/api/sync", { method: "POST" });
+      // Première passe rapide à 3.5s
+      setTimeout(async () => {
+        await Promise.all([loadArticles(true), loadKeywords(), loadSources(), loadStats()]);
+      }, 3500);
+      // Deuxième passe à 8s
+      setTimeout(async () => {
+        await Promise.all([loadArticles(true), loadKeywords(), loadSources(), loadStats()]);
+        isAutoSyncing = false;
+      }, 8000);
+    } catch (e) {
+      isAutoSyncing = false;
+    }
+  }
+
+  // Détection du retour sur l'onglet (Visibilité ou Focus de fenêtre)
+  async function handleTabReturn() {
+    const now = Date.now();
+    // Dès qu'on revient sur l'onglet après au moins 20 secondes d'absence
+    if (now - lastTabFocusTime > 20000) {
+      lastTabFocusTime = now;
+      // Rafraîchir les dépêches silencieusement
+      await Promise.all([loadArticles(true), loadKeywords(), loadSources(), loadFolders(), loadTags(), loadStats()]);
+      // Déclencher une collecte d'arrière-plan
+      triggerBackgroundSync();
+    }
+  }
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") {
+      handleTabReturn();
+    }
+  });
+
+  window.addEventListener("focus", handleTabReturn);
+
+  // Initialisation au chargement de page (F5) : affichage immédiat + synchro d'arrière-plan
+  loadKeywords();
+  loadSources();
+  loadFolders();
+  loadTags();
+  loadRules();
+  loadArticles();
+  loadStats();
+  triggerBackgroundSync();
+});

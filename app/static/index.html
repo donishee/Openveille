@@ -1,0 +1,985 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>OpenVeille — Desk d'Intelligence & Veille Stratégique</title>
+  <meta name="description" content="Plateforme automatisée de veille géopolitique et stratégique.">
+  <!-- Polices Google Fonts : Inter & Outfit -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Outfit:wght@500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body class="dark-theme inoreader-layout-active">
+
+  <!-- =========================================================================
+       1. EN-TÊTE PRINCIPALE ÉPURÉE (HEADER COMPACT)
+       ========================================================================= -->
+  <header class="app-header">
+    <div class="header-left">
+      <!-- Bouton bascule de la barre latérale (Sidebar Toggle) -->
+      <button class="btn-sidebar-toggle" id="sidebarToggleBtn" title="Masquer / Afficher la barre latérale ([)">
+        <svg viewBox="0 0 24 24" width="20" height="20" stroke="currentColor" stroke-width="2" fill="none">
+          <line x1="3" y1="12" x2="21" y2="12"></line>
+          <line x1="3" y1="6" x2="21" y2="6"></line>
+          <line x1="3" y1="18" x2="21" y2="18"></line>
+        </svg>
+      </button>
+
+      <div class="brand">
+        <div class="brand-icon">
+          <svg viewBox="0 0 24 24" width="20" height="20" stroke="currentColor" stroke-width="2" fill="none">
+            <circle cx="12" cy="12" r="9"></circle>
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 3v3m0 12v3M3 12h3m12 0h3"></path>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <span class="brand-title">OPENVEILLE</span>
+          <span class="brand-subtitle">Intelligence Desk</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Barre de Recherche Centrale SQLite FTS5 Booléenne -->
+    <div class="header-center">
+      <div class="search-bar">
+        <svg viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" stroke-width="2" fill="none">
+          <circle cx="11" cy="11" r="8"></circle>
+          <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+        </svg>
+        <input type="text" id="searchInput" placeholder="Recherche booléenne FTS5 (ex: Djibouti AND fibre, &quot;Mer Rouge&quot;, -paris)..." autocomplete="off">
+        <button id="clearSearchBtn" class="clear-search-btn" title="Effacer la recherche" style="display: none;">&times;</button>
+        <span class="fts5-hint-badge" title="Recherche SQLite FTS5 active avec classement par pertinence BM25">FTS5</span>
+      </div>
+
+      <!-- Filtres Temporels Rapides & Personnalisés -->
+      <div class="header-time-filters">
+        <button class="time-btn" data-period="5m" title="Dernières 5 minutes">5m</button>
+        <button class="time-btn" data-period="15m" title="Dernières 15 minutes">15m</button>
+        <button class="time-btn" data-period="30m" title="Dernières 30 minutes">30m</button>
+        <button class="time-btn" data-period="1h" title="Dernière heure">1h</button>
+        <button class="time-btn" data-period="3h" title="Dernières 3 heures">3h</button>
+        <button class="time-btn" data-period="8h" title="Dernières 8 heures">8h</button>
+        <button class="time-btn active" data-period="24h" title="Dernières 24 heures">24h</button>
+        <button class="time-btn" data-period="all" title="Tout le flux conservé (Rétention 48h + Favoris ⭐)">Tout</button>
+        <button class="time-btn custom-toggle-btn" id="customDateToggleBtn" title="Filtrer en minutes, heures ou dates libres">
+          <span id="customPeriodBtnLabel">⏱️ Chrono & Dates</span>
+        </button>
+      </div>
+
+      <!-- Popover de sélection temporelle personnalisée (Minutes, Heures, Calendrier) -->
+      <div class="custom-date-popover" id="customDatePopover" style="display: none;">
+        <div class="popover-tabs">
+          <button type="button" class="popover-tab-btn active" id="tabRelBtn" data-tab="tab-relative">⏱️ Minutes & Heures</button>
+          <button type="button" class="popover-tab-btn" id="tabCalBtn" data-tab="tab-calendar">📅 Dates Libres</button>
+        </div>
+
+        <!-- Onglet 1: Minutes et Heures relatives (Plafonnées à la rétention 48h) -->
+        <div class="popover-tab-content active" id="popoverTabRelative">
+          <div class="relative-presets-block">
+            <span class="popover-section-label">En minutes :</span>
+            <div class="preset-pill-group">
+              <button type="button" class="btn-preset-pill" data-period="5m">5 min</button>
+              <button type="button" class="btn-preset-pill" data-period="10m">10 min</button>
+              <button type="button" class="btn-preset-pill" data-period="15m">15 min</button>
+              <button type="button" class="btn-preset-pill" data-period="30m">30 min</button>
+              <button type="button" class="btn-preset-pill" data-period="45m">45 min</button>
+            </div>
+          </div>
+
+          <div class="relative-presets-block">
+            <span class="popover-section-label">En heures (max 48h) :</span>
+            <div class="preset-pill-group">
+              <button type="button" class="btn-preset-pill" data-period="1h">1h</button>
+              <button type="button" class="btn-preset-pill" data-period="2h">2h</button>
+              <button type="button" class="btn-preset-pill" data-period="3h">3h</button>
+              <button type="button" class="btn-preset-pill" data-period="4h">4h</button>
+              <button type="button" class="btn-preset-pill" data-period="6h">6h</button>
+              <button type="button" class="btn-preset-pill" data-period="8h">8h</button>
+              <button type="button" class="btn-preset-pill" data-period="12h">12h</button>
+              <button type="button" class="btn-preset-pill" data-period="24h">24h</button>
+              <button type="button" class="btn-preset-pill" data-period="36h">36h</button>
+              <button type="button" class="btn-preset-pill" data-period="48h">48h</button>
+            </div>
+          </div>
+
+          <div class="custom-relative-input-row">
+            <span class="popover-section-label">Durée libre :</span>
+            <div class="custom-relative-form">
+              <span class="custom-rel-prefix">Dernières</span>
+              <input type="number" id="customRelativeValue" min="1" max="48" value="15" class="custom-rel-input">
+              <select id="customRelativeUnit" class="custom-rel-select">
+                <option value="m">minutes</option>
+                <option value="h">heures</option>
+              </select>
+              <button type="button" class="btn-apply-date" id="applyCustomRelativeBtn">Appliquer</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Onglet 2: Calendrier dates absolues -->
+        <div class="popover-tab-content" id="popoverTabCalendar" style="display: none;">
+          <div class="date-inputs-row">
+            <div class="date-input-wrap">
+              <label for="startDate">Du :</label>
+              <input type="date" id="startDate">
+            </div>
+            <div class="date-input-wrap">
+              <label for="endDate">Au :</label>
+              <input type="date" id="endDate">
+            </div>
+          </div>
+          <div class="calendar-actions-row">
+            <button type="button" class="btn-apply-date" id="applyCustomDateBtn">Appliquer l'intervalle</button>
+          </div>
+        </div>
+
+        <button type="button" class="btn-cancel-date" id="cancelCustomDateBtn" title="Fermer le menu">&times;</button>
+      </div>
+    </div>
+
+    <!-- Actions Rapides & Modales -->
+    <div class="header-right">
+      <div class="sync-indicator" id="syncStatus">
+        <span class="pulse-dot"></span>
+        <span class="sync-text">En ligne</span>
+      </div>
+
+      <button class="btn-action-icon" id="refreshBtn" title="Actualiser les flux maintenant (R)">
+        <svg viewBox="0 0 24 24" width="17" height="17" stroke="currentColor" stroke-width="2" fill="none">
+          <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.19"></path>
+        </svg>
+      </button>
+
+      <button class="btn-action-icon" id="openRulesModalBtn" title="Règles d'automatisation & Débruitage">
+        <svg viewBox="0 0 24 24" width="17" height="17" stroke="currentColor" stroke-width="2" fill="none">
+          <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
+        </svg>
+      </button>
+
+      <button class="btn-action-icon" id="openKeywordsModalBtn" title="Gérer les Mots-clés de veille">
+        <svg viewBox="0 0 24 24" width="17" height="17" stroke="currentColor" stroke-width="2" fill="none">
+          <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"></path>
+          <line x1="7" y1="7" x2="7.01" y2="7"></line>
+        </svg>
+      </button>
+
+      <button class="btn-action-icon" id="openSourcesModalBtn" title="Gérer les sources directes, catalogue et OPML">
+        <svg viewBox="0 0 24 24" width="17" height="17" stroke="currentColor" stroke-width="2" fill="none">
+          <path d="M4 11a9 9 0 0 1 9 9M4 4a16 16 0 0 1 16 16M5 19a1 1 0 1 1-2 0 1 1 0 0 1 2 0z"></path>
+        </svg>
+        <span class="source-header-count" id="sourcesHeaderBadge">0</span>
+      </button>
+
+      <button class="btn-action-icon" id="shortcutsHelpBtn" title="Raccourcis clavier (?)">
+        <svg viewBox="0 0 24 24" width="17" height="17" stroke="currentColor" stroke-width="2" fill="none">
+          <rect x="2" y="4" width="20" height="16" rx="2"></rect>
+          <path d="M6 8h.001M10 8h.001M14 8h.001M18 8h.001M8 12h.001M12 12h.001M16 12h.001M7 16h10"></path>
+        </svg>
+      </button>
+    </div>
+  </header>
+
+  <!-- =========================================================================
+       2. LAYOUT PRINCIPAL 3 COLONNES INOREADER PRO
+       ========================================================================= -->
+  <div class="inoreader-workspace" id="inoreaderWorkspace">
+    
+    <!-- COLONNE 1 : BARRE LATÉRALE (SIDEBAR) -->
+    <aside class="inoreader-sidebar" id="inoreaderSidebar">
+      <div class="sidebar-scrollable">
+        
+        <!-- Section 1 : Flux Principaux -->
+        <div class="sidebar-section">
+          <div class="sidebar-nav-item active" id="navAllFeeds" data-nav="all">
+            <span class="nav-icon">📥</span>
+            <span class="nav-label">Tous les articles</span>
+            <span class="nav-badge" id="sidebarBadgeAll">0</span>
+          </div>
+          <div class="sidebar-nav-item" id="navUnreadFeeds" data-nav="unread">
+            <span class="nav-icon">📬</span>
+            <span class="nav-label">Non lus</span>
+            <span class="nav-badge unread-badge" id="sidebarBadgeUnread">0</span>
+          </div>
+          <div class="sidebar-nav-item" id="navBookmarks" data-nav="bookmarks">
+            <span class="nav-icon">⭐</span>
+            <span class="nav-label">Revue de presse</span>
+            <span class="nav-badge star-badge" id="bookmarkCount">0</span>
+          </div>
+        </div>
+
+        <div class="sidebar-divider"></div>
+
+        <!-- Section 2 : Dossiers de flux (Folders) -->
+        <div class="sidebar-section">
+          <div class="sidebar-section-header">
+            <span class="section-title">📁 Dossiers</span>
+            <button class="btn-sidebar-add" id="btnOpenNewFolderModal" title="Créer un nouveau dossier">+</button>
+          </div>
+          <div class="sidebar-folders-tree" id="sidebarFoldersTree">
+            <!-- Injecté dynamiquement par JS -->
+          </div>
+        </div>
+
+        <div class="sidebar-divider"></div>
+
+        <!-- Section 3 : Tags d'organisation -->
+        <div class="sidebar-section">
+          <div class="sidebar-section-header">
+            <span class="section-title">🏷️ Tags</span>
+            <button class="btn-sidebar-add" id="btnOpenNewTagModal" title="Créer un nouveau tag">+</button>
+          </div>
+          <div class="sidebar-tags-list" id="sidebarTagsList">
+            <!-- Injecté dynamiquement par JS -->
+          </div>
+        </div>
+
+        <div class="sidebar-divider"></div>
+
+        <!-- Section 4 : Moteurs d'Acquisition Multi-moteurs -->
+        <div class="sidebar-section">
+          <div class="sidebar-section-header">
+            <span class="section-title">🌐 Moteurs</span>
+          </div>
+          <div class="sidebar-engines-list">
+            <div class="sidebar-nav-item" data-engine="">
+              <span class="nav-icon">🌐</span>
+              <span class="nav-label">Tous les moteurs</span>
+              <span class="nav-badge" id="engineCountAll">0</span>
+            </div>
+            <div class="sidebar-nav-item" data-engine="google">
+              <span class="nav-icon">🇬</span>
+              <span class="nav-label">Google News</span>
+              <span class="nav-badge" id="engineCountGoogle">0</span>
+            </div>
+            <div class="sidebar-nav-item" data-engine="bing">
+              <span class="nav-icon">🇧</span>
+              <span class="nav-label">Bing News</span>
+              <span class="nav-badge" id="engineCountBing">0</span>
+            </div>
+            <div class="sidebar-nav-item" data-engine="yahoo">
+              <span class="nav-icon">🇾</span>
+              <span class="nav-label">Yahoo News</span>
+              <span class="nav-badge" id="engineCountYahoo">0</span>
+            </div>
+            <div class="sidebar-nav-item" data-engine="direct">
+              <span class="nav-icon">📡</span>
+              <span class="nav-label">Flux Directs</span>
+              <span class="nav-badge" id="engineCountDirect">0</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="sidebar-divider"></div>
+
+        <!-- Section 5 : Mots-clés de veille -->
+        <div class="sidebar-section">
+          <div class="sidebar-section-header">
+            <span class="section-title">⚡ Sujets Suivis</span>
+            <button class="btn-sidebar-add" id="btnQuickAddKeyword" title="Ajouter un mot-clé">+</button>
+          </div>
+          <div class="sidebar-keywords-list" id="keywordsChipsContainer">
+            <!-- Injecté dynamiquement par JS -->
+          </div>
+        </div>
+
+      </div>
+    </aside>
+
+    <!-- COLONNE 2 : FLUX DE DÉPÊCHES (LISTE CENTRALE) -->
+    <main class="feed-column" id="feedColumn">
+      
+      <!-- Barre d'état du flux (Header de la colonne centrale) -->
+      <div class="feed-status-bar">
+        <div class="status-left">
+          <h1 class="feed-title" id="currentFeedTitle">Tous les articles</h1>
+          <span class="feed-counter" id="feedCounter">Chargement...</span>
+        </div>
+        <div class="status-right">
+          <!-- Pilules des filtres actifs -->
+          <div class="active-filter-tags" id="activeFilterTags"></div>
+
+          <!-- Bascule d'affichage Magazine / Cartes / Liste -->
+          <div class="view-switch-group">
+            <button class="view-btn active" id="viewMagazineBtn" title="Vue Magazine (1)">
+              <svg viewBox="0 0 24 24" width="15" height="15" stroke="currentColor" stroke-width="2" fill="none">
+                <rect x="3" y="3" width="7" height="7"></rect>
+                <rect x="14" y="3" width="7" height="7"></rect>
+                <rect x="14" y="14" width="7" height="7"></rect>
+                <rect x="3" y="14" width="7" height="7"></rect>
+              </svg>
+            </button>
+            <button class="view-btn" id="viewCardsBtn" title="Vue Cartes (2)">
+              <svg viewBox="0 0 24 24" width="15" height="15" stroke="currentColor" stroke-width="2" fill="none">
+                <rect x="3" y="3" width="18" height="8" rx="2"></rect>
+                <rect x="3" y="13" width="18" height="8" rx="2"></rect>
+              </svg>
+            </button>
+            <button class="view-btn" id="viewListBtn" title="Vue Liste (3)">
+              <svg viewBox="0 0 24 24" width="15" height="15" stroke="currentColor" stroke-width="2" fill="none">
+                <line x1="8" y1="6" x2="21" y2="6"></line>
+                <line x1="8" y1="12" x2="21" y2="12"></line>
+                <line x1="8" y1="18" x2="21" y2="18"></line>
+                <line x1="3" y1="6" x2="3.01" y2="6"></line>
+                <line x1="3" y1="12" x2="3.01" y2="12"></line>
+                <line x1="3" y1="18" x2="3.01" y2="18"></line>
+              </svg>
+            </button>
+          </div>
+
+          <!-- Sélecteur de quantité d'affichage / densité -->
+          <div class="limit-switch-group" id="limitSwitchGroup" title="Quantité de dépêches affichées">
+            <span class="limit-switch-label">Afficher :</span>
+            <button type="button" class="limit-btn active" data-limit="48">48</button>
+            <button type="button" class="limit-btn" data-limit="100">100</button>
+            <button type="button" class="limit-btn" data-limit="250">250</button>
+            <button type="button" class="limit-btn" data-limit="all" id="limitAllBtn">Tout</button>
+          </div>
+
+          <button class="btn-mark-all-read" id="markAllReadBtn" title="Tout marquer comme lu (Shift + A)">
+            <span>✓ Tout marquer lu</span>
+          </button>
+
+          <!-- Bouton ergonomique d'affichage/masquage du volet de lecture -->
+          <button class="btn-toggle-pane" id="btnToggleReaderPane" title="Afficher / Masquer le volet de lecture (o)">
+            <span class="pane-icon">📖</span>
+            <span class="pane-label" id="btnToggleReaderPaneLabel">Volet</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Conteneur défilant des articles (pleine largeur quand le volet est fermé) -->
+      <div class="feed-articles-scrollable" id="feedArticlesScrollable">
+        <div class="articles-grid magazine-layout" id="articlesContainer">
+          <!-- Injecté dynamiquement par JS -->
+        </div>
+
+        <!-- Barre de pagination / progression / chargement total -->
+        <div class="stream-pagination-bar" id="streamPaginationBar" style="display: none;">
+          <div class="pagination-info">
+            <span id="paginationCountText">Affichage de 48 sur 506 dépêches</span>
+            <div class="pagination-progress-track">
+              <div class="pagination-progress-fill" id="paginationProgressFill" style="width: 10%;"></div>
+            </div>
+          </div>
+          <div class="pagination-actions">
+            <button type="button" class="btn-load-more" id="btnLoadMoreArticles">
+              <span>📥 Charger les suivantes (+48)</span>
+            </button>
+            <button type="button" class="btn-load-all" id="btnLoadAllArticles">
+              <span>⚡ Tout afficher (<span id="btnLoadAllCount">506</span>)</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- État Vide (Empty State) -->
+        <div class="empty-state" id="emptyState" style="display: none;">
+          <div class="empty-icon">📡</div>
+          <h3 id="emptyStateTitle">Aucune actualité trouvée</h3>
+          <p id="emptyStateDesc">Aucun article ne correspond à vos filtres.</p>
+          <div class="empty-state-actions">
+            <button class="btn btn-primary" id="emptyResetBtn">🔄 Réinitialiser tous les filtres</button>
+          </div>
+        </div>
+
+        <!-- Loader de chargement -->
+        <div class="loading-state" id="loadingState">
+          <div class="spinner"></div>
+          <p>Indexation et chargement des flux en cours...</p>
+        </div>
+      </div>
+    </main>
+
+    <!-- COLONNE 3 : PANNEAU DE LECTURE LATÉRAL ERGONOMIQUE (OUVRABLE ET FERMABLE) -->
+    <aside class="reader-pane" id="readerPane" style="display: none;">
+      <div class="reader-pane-content" id="readerPaneContent">
+        
+        <!-- Barre d'outils du lecteur -->
+        <div class="reader-toolbar">
+          <div class="reader-toolbar-left">
+            <button class="btn-tool" id="readerPaneBookmarkBtn" title="Retenir pour la revue (s)">
+              <span class="tool-icon">⭐</span>
+              <span class="tool-text">Revue</span>
+            </button>
+            <button class="btn-tool" id="readerPaneReadBtn" title="Basculer lu / non lu (m)">
+              <span class="tool-icon">✓</span>
+              <span class="tool-text">Lu</span>
+            </button>
+            <button class="btn-tool" id="readerPaneTagBtn" title="Attribuer un tag (t)">
+              <span class="tool-icon">🏷️</span>
+              <span class="tool-text">Tag</span>
+            </button>
+            <button class="btn-tool" id="readerPaneTtsBtn" title="Synthèse vocale">
+              <span class="tool-icon">🔊</span>
+              <span class="tool-text">Écouter</span>
+            </button>
+          </div>
+
+          <div class="reader-toolbar-right">
+            <!-- Bouton Pro d'ouverture du site original avec libellé explicite -->
+            <a href="#" target="_blank" rel="noopener noreferrer" class="btn-open-source-primary" id="readerPaneTopSourceBtn" title="Ouvrir sur le site officiel de l'éditeur (v)">
+              <span class="source-btn-icon">↗</span>
+              <span class="source-btn-label">Ouvrir source</span>
+            </a>
+            <button class="btn-tool" id="readerPaneZenBtn" title="Plein écran (o / z)">
+              <span class="tool-icon">⛶</span>
+            </button>
+            <button class="btn-tool btn-close-pane-highlight" id="readerPaneCloseBtn" title="Fermer le panneau de lecture (Échap)">
+              <span class="tool-icon">&times;</span>
+              <span class="tool-text">Fermer</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Corps de lecture déroulant -->
+        <div class="reader-scrollable-body" id="readerScrollableBody">
+          <div class="reader-article-header">
+            <div class="reader-meta-line">
+              <img src="" id="readerPaneFavicon" class="reader-meta-favicon" alt="">
+              <span class="reader-meta-source" id="readerPaneSource">Source</span>
+              <span class="reader-meta-dot">•</span>
+              <span class="reader-meta-date" id="readerPaneDate">Date</span>
+              <span class="reader-meta-dot">•</span>
+              <span class="reader-meta-time" id="readerPaneReadingTime">2 min</span>
+              <span class="badge-engine" id="readerPaneEngineBadge">Moteur</span>
+            </div>
+
+            <!-- Tags attribués à l'article -->
+            <div class="reader-article-tags-wrap" id="readerPaneTagsWrap">
+              <!-- Injecté dynamiquement par JS -->
+            </div>
+
+            <!-- Titre cliquable menant directement au site original -->
+            <h2 class="reader-article-title">
+              <a href="#" target="_blank" rel="noopener noreferrer" id="readerPaneTitleLink" title="Cliquer pour ouvrir directement l'article original sur le site du média">
+                <span id="readerPaneTitle">Titre de l'article</span>
+                <span class="title-ext-arrow">↗</span>
+              </a>
+            </h2>
+          </div>
+
+          <div class="reader-hero-wrap" id="readerPaneImageWrap">
+            <a href="#" target="_blank" rel="noopener noreferrer" id="readerPaneImageLink" title="Ouvrir l'article ou l'image">
+              <img src="" id="readerPaneHeroImage" class="reader-hero-img" alt="">
+            </a>
+          </div>
+
+          <!-- Texte complet nettoyé -->
+          <div class="reader-article-body-text" id="readerPaneBodyText">
+            <!-- Paragraphes injectés par JS -->
+          </div>
+
+          <!-- Encart final d'accès direct au site original -->
+          <div class="reader-source-callout" id="readerPaneSourceCallout">
+            <div class="callout-left">
+              <span class="callout-icon">🌐</span>
+              <div>
+                <div class="callout-title">Dépêche complète sur <strong id="readerPaneCalloutSource">Source</strong></div>
+                <div class="callout-desc">Accédez à l'article officiel, médias haute définition et mises à jour en continu.</div>
+              </div>
+            </div>
+            <a href="#" target="_blank" rel="noopener noreferrer" id="readerPaneCalloutBtn" class="btn-callout-open">
+              <span>↗ Ouvrir la page originale</span>
+            </a>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+  </div>
+
+  <!-- =========================================================================
+       3. MODALES SYSTÈME (MOTS-CLÉS, SOURCES, RÈGLES, DOSSIERS, TAGS, RACCOURCIS)
+       ========================================================================= -->
+
+  <!-- MODAL RÈGLES D'AUTOMATISATION & DÉBRUITAGE -->
+  <div class="modal-overlay" id="rulesModal" style="display: none;">
+    <div class="manage-modal-container">
+      <div class="modal-header">
+        <div class="modal-title-wrap">
+          <span style="font-size: 1.3rem;">⚡</span>
+          <h2>Moteur de Règles & Filtres de Débruitage</h2>
+        </div>
+        <button class="modal-close-btn" id="closeRulesModalBtn">&times;</button>
+      </div>
+
+      <div class="manage-modal-body">
+        <div class="add-keyword-card">
+          <h3>+ Créer une règle automatique</h3>
+          <p class="add-kw-hint">Déclenche automatiquement des actions (Taguer, Retenir en favori, Marquer lu ou Exclure le spam) dès qu'un nouvel article est capturé.</p>
+          
+          <form id="createRuleForm" class="add-keyword-form">
+            <div class="form-row">
+              <div class="form-group flex-2">
+                <label for="ruleNameInput">Nom de la règle *</label>
+                <input type="text" id="ruleNameInput" placeholder="Ex: Alerte Piraterie Maritime" required>
+              </div>
+              <div class="form-group flex-2">
+                <label for="ruleKeywordInput">Mot-clé déclencheur (titre ou contenu) *</label>
+                <input type="text" id="ruleKeywordInput" placeholder="Ex: missile, drone, câble sous-marin..." required>
+              </div>
+              <div class="form-group flex-1">
+                <label for="ruleActionSelect">Action automatique</label>
+                <select id="ruleActionSelect">
+                  <option value="tag">🏷️ Attribuer un tag</option>
+                  <option value="bookmark">⭐ Retenir pour la revue</option>
+                  <option value="mark_read">✓ Marquer comme lu</option>
+                  <option value="exclude">🚫 Exclure (Débruitage / Supprimer)</option>
+                </select>
+              </div>
+              <div class="form-group flex-1" id="ruleTagSelectWrap">
+                <label for="ruleTagSelect">Tag à appliquer</label>
+                <select id="ruleTagSelect">
+                  <!-- Injecté par JS -->
+                </select>
+              </div>
+            </div>
+            <div class="form-actions">
+              <button type="submit" class="btn-submit-keyword">
+                <span>✓ Activer la règle</span>
+              </button>
+            </div>
+          </form>
+        </div>
+
+        <div class="existing-keywords-section" style="margin-top: 1.5rem;">
+          <h3>Règles actives configurées</h3>
+          <div class="keywords-table-wrap">
+            <table class="keywords-table">
+              <thead>
+                <tr>
+                  <th>Statut</th>
+                  <th>Nom</th>
+                  <th>Critères</th>
+                  <th>Action</th>
+                  <th>Déclenchements</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="rulesTableBody">
+                <!-- Injecté par JS -->
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL NOUVEAU DOSSIER -->
+  <div class="modal-overlay" id="folderModal" style="display: none;">
+    <div class="small-prompt-modal">
+      <div class="modal-header">
+        <h3>📁 Nouveau Dossier de Flux</h3>
+        <button class="modal-close-btn" id="closeFolderModalBtn">&times;</button>
+      </div>
+      <form id="createFolderForm" style="padding: 1.25rem;">
+        <div class="form-group" style="margin-bottom: 1rem;">
+          <label for="folderNameInput">Nom du dossier *</label>
+          <input type="text" id="folderNameInput" placeholder="Ex: Télécoms & Câbles" required class="full-width-input">
+        </div>
+        <div class="form-group" style="margin-bottom: 1.25rem;">
+          <label for="folderIconSelect">Icône</label>
+          <select id="folderIconSelect" class="full-width-input">
+            <option value="folder">📁 Dossier</option>
+            <option value="compass">🧭 Boussole / Région</option>
+            <option value="shield">🛡️ Sécurité / Défense</option>
+            <option value="anchor">⚓ Ports & Maritime</option>
+            <option value="globe">🌐 International</option>
+            <option value="bolt">⚡ Alertes & Crises</option>
+          </select>
+        </div>
+        <div style="display: flex; justify-content: flex-end; gap: 8px;">
+          <button type="button" class="btn btn-secondary" id="cancelFolderModalBtn">Annuler</button>
+          <button type="submit" class="btn btn-primary">Créer le dossier</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL NOUVEAU TAG -->
+  <div class="modal-overlay" id="tagModal" style="display: none;">
+    <div class="small-prompt-modal">
+      <div class="modal-header">
+        <h3>🏷️ Nouveau Tag d'Investigation</h3>
+        <button class="modal-close-btn" id="closeTagModalBtn">&times;</button>
+      </div>
+      <form id="createTagForm" style="padding: 1.25rem;">
+        <div class="form-group" style="margin-bottom: 1rem;">
+          <label for="tagNameInput">Nom du tag *</label>
+          <input type="text" id="tagNameInput" placeholder="Ex: CÂBLE_SOUS_MARIN" required class="full-width-input">
+        </div>
+        <div class="form-group" style="margin-bottom: 1.25rem;">
+          <label for="tagColorInput">Couleur</label>
+          <input type="color" id="tagColorInput" value="#3b82f6" style="width: 100%; height: 40px; border-radius: 6px; cursor: pointer;">
+        </div>
+        <div style="display: flex; justify-content: flex-end; gap: 8px;">
+          <button type="button" class="btn btn-secondary" id="cancelTagModalBtn">Annuler</button>
+          <button type="submit" class="btn btn-primary">Créer le tag</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL ASSIGNER UN TAG À L'ARTICLE -->
+  <div class="modal-overlay" id="assignTagModal" style="display: none;">
+    <div class="small-prompt-modal">
+      <div class="modal-header">
+        <h3>🏷️ Attribuer un tag à la dépêche</h3>
+        <button class="modal-close-btn" id="closeAssignTagModalBtn">&times;</button>
+      </div>
+      <div style="padding: 1.25rem;">
+        <p style="font-size: 0.85rem; color: var(--text-muted); margin-bottom: 12px;">Sélectionnez le tag à ajouter à cet article :</p>
+        <div class="assign-tags-grid" id="assignTagsGrid">
+          <!-- Injecté par JS -->
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL GESTION DES MOTS-CLÉS DE VEILLE -->
+  <div class="modal-overlay" id="keywordsModal" style="display: none;">
+    <div class="manage-modal-container">
+      <div class="modal-header">
+        <div class="modal-title-wrap">
+          <svg viewBox="0 0 24 24" width="22" height="22" stroke="currentColor" stroke-width="2" fill="none">
+            <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"></path>
+            <line x1="7" y1="7" x2="7.01" y2="7"></line>
+          </svg>
+          <h2>Gestion des Mots-clés de Veille</h2>
+        </div>
+        <button class="modal-close-btn" id="closeKeywordsModalBtn">&times;</button>
+      </div>
+
+      <div class="manage-modal-body">
+        <div class="add-keyword-card">
+          <h3>+ Ajouter un nouveau mot-clé ou zone</h3>
+          <p class="add-kw-hint">L'ajout déclenche l'aspiration multi-moteurs (Google, Bing, Yahoo) sans interruption de service.</p>
+          
+          <form id="addKeywordForm" class="add-keyword-form">
+            <div class="form-row">
+              <div class="form-group flex-2">
+                <label for="kwTermInput">Mot-clé / Requête de veille *</label>
+                <input type="text" id="kwTermInput" placeholder="Ex: Yémen, Bab-el-Mandeb, Somalie..." required autocomplete="off">
+              </div>
+              <div class="form-group flex-1">
+                <label for="kwEditionSelect">Langues</label>
+                <select id="kwEditionSelect">
+                  <option value="all" selected>🌐 Global (Mondial + Régional + FR)</option>
+                  <option value="US:en">🌐 International Anglais (US:en)</option>
+                  <option value="FR:fr">🌍 Francophone (FR:fr)</option>
+                </select>
+              </div>
+              <div class="form-group flex-1">
+                <label for="kwCategorySelect">Catégorie</label>
+                <select id="kwCategorySelect">
+                  <option value="Corne de l'Afrique">Corne de l'Afrique</option>
+                  <option value="Sécurité Maritime">Sécurité Maritime</option>
+                  <option value="Géopolitique" selected>Géopolitique</option>
+                  <option value="Économie / Ports">Économie / Ports</option>
+                </select>
+              </div>
+              <div class="form-group flex-auto">
+                <label for="kwColorInput">Couleur</label>
+                <div class="color-picker-wrap">
+                  <input type="color" id="kwColorInput" value="#3b82f6">
+                </div>
+              </div>
+            </div>
+
+            <div class="form-actions">
+              <button type="submit" class="btn-submit-keyword" id="submitKeywordBtn">
+                <span>✓ Enregistrer & Lancer la veille</span>
+              </button>
+            </div>
+          </form>
+        </div>
+
+        <div class="existing-keywords-section" style="margin-top: 2rem;">
+          <div class="section-header-wrap">
+            <h3>Mots-clés actifs dans la cellule (<span id="activeKeywordsCount">0</span>)</h3>
+          </div>
+          <div class="keywords-table-wrap">
+            <table class="keywords-table">
+              <thead>
+                <tr>
+                  <th>Statut</th>
+                  <th>Mot-clé</th>
+                  <th>Catégorie</th>
+                  <th>Cadence</th>
+                  <th>Dépêches</th>
+                  <th>Dernière synchro</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="keywordsTableBody">
+                <!-- Rempli par JavaScript -->
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL GESTION DES SOURCES ET OPML -->
+  <div class="modal-overlay" id="sourcesModal" style="display: none;">
+    <div class="manage-modal-container">
+      <div class="modal-header">
+        <div class="modal-title-wrap">
+          <svg viewBox="0 0 24 24" width="22" height="22" stroke="currentColor" stroke-width="2" fill="none">
+            <path d="M4 11a9 9 0 0 1 9 9M4 4a16 16 0 0 1 16 16M5 19a1 1 0 1 1-2 0 1 1 0 0 1 2 0z"></path>
+          </svg>
+          <h2>Gestion des Sources & Abonnements</h2>
+        </div>
+        <button class="modal-close-btn" id="closeSourcesModalBtn">&times;</button>
+      </div>
+
+      <div class="sources-modal-tabs">
+        <button class="source-tab-btn active" data-tab="tab-discover">
+          <span>🔍 Découverte de Flux</span>
+        </button>
+        <button class="source-tab-btn" data-tab="tab-catalog">
+          <span>⭐ Catalogue Recommandé</span>
+        </button>
+        <button class="source-tab-btn" data-tab="tab-opml">
+          <span>📥 Import / Export OPML</span>
+        </button>
+      </div>
+
+      <div class="manage-modal-body">
+        <div class="source-tab-content active" id="tab-discover">
+          <div class="add-keyword-card">
+            <h3>+ Découvrir et s'abonner à un site</h3>
+            <p class="add-kw-hint">Collez l'URL de n'importe quel site web. Le moteur détecte automatiquement le flux RSS.</p>
+            <form id="discoverFeedForm" class="add-keyword-form">
+              <div class="form-row">
+                <div class="form-group flex-3">
+                  <label for="discoverUrlInput">URL du site *</label>
+                  <input type="url" id="discoverUrlInput" placeholder="https://addisstandard.com" required autocomplete="off">
+                </div>
+                <div class="form-group flex-1">
+                  <label>&nbsp;</label>
+                  <button type="submit" class="btn-preview-keyword" id="btnRunDiscovery" style="width: 100%; height: 42px;">
+                    <span>🔍 Détecter</span>
+                  </button>
+                </div>
+              </div>
+            </form>
+            <div class="feed-discovery-result" id="feedDiscoveryResult" style="display: none;"></div>
+          </div>
+        </div>
+
+        <div class="source-tab-content" id="tab-catalog" style="display: none;">
+          <div class="catalog-header-bar">
+            <div>
+              <h3 style="margin-bottom: 4px;">Catalogue Recommandé</h3>
+              <p class="add-kw-hint" style="margin: 0;">Sélection de sources régionales et internationales pré-qualifiées.</p>
+            </div>
+            <button class="btn-install-all-catalog" id="btnInstallAllCatalog">
+              <span>⚡ Tout installer</span>
+            </button>
+          </div>
+          <div class="catalog-grid" id="catalogGrid"></div>
+        </div>
+
+        <div class="source-tab-content" id="tab-opml" style="display: none;">
+          <div class="opml-panels-wrap">
+            <div class="opml-panel-card">
+              <h3>📥 Importer un fichier OPML</h3>
+              <p class="add-kw-hint">Restaurez vos flux Inoreader / Feedly en un instant.</p>
+              <div class="opml-dropzone" id="opmlDropzone">
+                <input type="file" id="opmlFileInput" accept=".opml,.xml" style="display: none;">
+                <div class="dropzone-inner" id="dropzonePrompt">
+                  <span class="dropzone-icon">📁</span>
+                  <p>Cliquez ou glissez votre fichier <strong>.opml</strong></p>
+                  <span class="file-name-chosen" id="opmlFileName"></span>
+                </div>
+              </div>
+              <button class="btn-submit-opml" id="btnSubmitOpml" disabled>
+                <span>Importer les flux</span>
+              </button>
+            </div>
+
+            <div class="opml-panel-card">
+              <h3>📤 Exporter en OPML</h3>
+              <p class="add-kw-hint">Téléchargez vos flux enregistrés au format standard OPML 2.0.</p>
+              <a href="/api/sources/opml-export" download="openveille_subscriptions.opml" class="btn-export-opml">
+                <svg viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" stroke-width="2" fill="none">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"></path>
+                </svg>
+                <span>Télécharger l'export OPML</span>
+              </a>
+            </div>
+          </div>
+        </div>
+
+        <div class="existing-keywords-section" style="margin-top: 2rem;">
+          <div class="sources-list-header">
+            <h3>Sources et Médias Abonnés (<span id="sourcesTableCount">0</span>)</h3>
+            <button class="btn-sync-all-sources" id="btnSyncAllSources">
+              <span>🔄 Actualiser tous les flux</span>
+            </button>
+          </div>
+          <div class="keywords-table-wrap">
+            <table class="keywords-table">
+              <thead>
+                <tr>
+                  <th>Santé</th>
+                  <th>Source</th>
+                  <th>Catégorie</th>
+                  <th>Dépêches (24h / Tout)</th>
+                  <th>Dernier relevé</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="sourcesTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL GUIDE DES RACCOURCIS CLAVIER -->
+  <div class="modal-overlay" id="shortcutsModal" style="display: none;">
+    <div class="shortcuts-modal-container">
+      <div class="modal-header">
+        <div class="modal-title-wrap">
+          <span>⌨️</span>
+          <h2>Raccourcis Clavier d'Analyste (Inoreader Standard)</h2>
+        </div>
+        <button class="modal-close-btn" id="closeShortcutsModalBtn">&times;</button>
+      </div>
+      <div class="shortcuts-grid">
+        <div class="shortcut-item"><kbd>j</kbd> / <kbd>k</kbd><span>Article suivant / précédent (ouvre le volet)</span></div>
+        <div class="shortcut-item"><kbd>o</kbd> ou <kbd>z</kbd><span>Agrandir / Plein Écran Zen</span></div>
+        <div class="shortcut-item"><kbd>s</kbd><span>⭐ Marquer pour la revue</span></div>
+        <div class="shortcut-item"><kbd>m</kbd><span>Basculer Lu / Non lu</span></div>
+        <div class="shortcut-item"><kbd>t</kbd><span>🏷️ Attribuer un tag</span></div>
+        <div class="shortcut-item"><kbd>v</kbd><span>Ouvrir l'article original</span></div>
+        <div class="shortcut-item"><kbd>/</kbd><span>Focaliser la barre de recherche FTS5</span></div>
+        <div class="shortcut-item"><kbd>[</kbd><span>Masquer / Afficher la barre latérale</span></div>
+        <div class="shortcut-item"><kbd>Shift</kbd> + <kbd>A</kbd><span>Tout marquer comme lu</span></div>
+        <div class="shortcut-item"><kbd>1</kbd> / <kbd>2</kbd> / <kbd>3</kbd><span>Vue (1: Magazine, 2: Cartes, 3: Liste)</span></div>
+        <div class="shortcut-item"><kbd>?</kbd><span>Aide raccourcis</span></div>
+        <div class="shortcut-item"><kbd>Échap</kbd><span>Fermer le volet / les modales</span></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL DE CONFIRMATION D'ACTION UNIVERSELLE (TACTILE & DESKTOP) -->
+  <div class="modal-overlay" id="confirmModal" style="display: none; z-index: 2500;">
+    <div class="confirm-modal-box">
+      <div class="confirm-modal-header">
+        <div class="confirm-modal-icon-badge" id="confirmModalIcon">🗑️</div>
+        <h3 id="confirmModalTitle">Confirmer la suppression</h3>
+        <button type="button" class="modal-close-btn" id="closeConfirmModalBtn">&times;</button>
+      </div>
+      <div class="confirm-modal-body">
+        <p id="confirmModalMessage" class="confirm-modal-text">Êtes-vous sûr de vouloir effectuer cette suppression ?</p>
+        <div id="confirmModalDetails" class="confirm-modal-details" style="display: none;"></div>
+      </div>
+      <div class="confirm-modal-actions">
+        <button type="button" class="btn btn-secondary" id="confirmModalCancelBtn">Annuler</button>
+        <button type="button" class="btn btn-danger-action" id="confirmModalSubmitBtn">Supprimer définitivement</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL SUPPRESSION & PURGE DE SOURCE AVEC OPTIONS AVANCÉES -->
+  <div class="modal-overlay" id="sourceDeleteModal" style="display: none; z-index: 2500;">
+    <div class="source-delete-modal-box">
+      <div class="source-delete-modal-header">
+        <div class="confirm-modal-icon-badge">🗑️</div>
+        <div class="source-delete-title-wrap">
+          <h3 id="sourceDeleteModalTitle">Supprimer ou purger le flux</h3>
+          <p id="sourceDeleteModalSubtitle" class="source-delete-subtitle">Sélectionnez l'action souhaitée pour ce flux et ses articles</p>
+        </div>
+        <button type="button" class="modal-close-btn" id="closeSourceDeleteModalBtn">&times;</button>
+      </div>
+
+      <div class="source-delete-modal-body">
+        <!-- Carte info source -->
+        <div class="source-delete-info-card" id="sourceDeleteInfoCard">
+          <div class="source-info-top">
+            <span class="source-info-icon" id="sourceDeleteIcon">📡</span>
+            <div class="source-info-text">
+              <span class="source-info-name" id="sourceDeleteName">Nom du flux</span>
+              <span class="source-info-url" id="sourceDeleteUrl">https://...</span>
+            </div>
+          </div>
+          <div class="source-info-badges">
+            <span class="source-stat-pill" id="sourceDeleteArticlesBadge">0 dépêches archivées</span>
+            <span class="source-stat-pill source-stat-bookmark" id="sourceDeleteBookmarksBadge" style="display: none;">⭐ 0 favoris</span>
+          </div>
+        </div>
+
+        <!-- Options de suppression (Radio Cards) -->
+        <div class="source-delete-options" id="sourceDeleteOptionsGroup">
+          <label class="source-delete-opt-card active" for="optDeleteFeedOnly">
+            <input type="radio" name="sourceDeleteAction" id="optDeleteFeedOnly" value="feed_only" checked>
+            <div class="opt-card-content">
+              <div class="opt-card-title">
+                <span class="opt-radio-circle"></span>
+                <strong>Supprimer le flux uniquement</strong>
+                <span class="opt-badge-safe">Dépêches conservées</span>
+              </div>
+              <p class="opt-card-desc">Le flux ne sera plus interrogé. Les <span class="dyn-art-count">0</span> dépêches déjà archivées resteront consultables dans votre desk.</p>
+            </div>
+          </label>
+
+          <label class="source-delete-opt-card danger" for="optDeleteFeedAndArticles">
+            <input type="radio" name="sourceDeleteAction" id="optDeleteFeedAndArticles" value="feed_and_articles">
+            <div class="opt-card-content">
+              <div class="opt-card-title">
+                <span class="opt-radio-circle"></span>
+                <strong>Supprimer le flux ET ses articles recueillis</strong>
+                <span class="opt-badge-danger">Purge intégrale</span>
+              </div>
+              <p class="opt-card-desc">Supprime définitivement le flux et efface ses <span class="dyn-art-count">0</span> dépêches associées de la base de données.</p>
+            </div>
+          </label>
+
+          <label class="source-delete-opt-card warning" for="optDeleteArticlesOnly">
+            <input type="radio" name="sourceDeleteAction" id="optDeleteArticlesOnly" value="articles_only">
+            <div class="opt-card-content">
+              <div class="opt-card-title">
+                <span class="opt-radio-circle"></span>
+                <strong>Purger uniquement les dépêches (Conserver le flux)</strong>
+                <span class="opt-badge-warning">Remise à zéro</span>
+              </div>
+              <p class="opt-card-desc">Supprime les <span class="dyn-art-count">0</span> dépêches pour repartir de zéro. Le flux reste actif pour collecter les futures publications.</p>
+            </div>
+          </label>
+        </div>
+
+        <!-- Protection des favoris -->
+        <div class="source-delete-guard-box" id="sourceDeleteGuardBox" style="display: none;">
+          <label class="guard-checkbox-label" for="sourceDeleteKeepBookmarks">
+            <input type="checkbox" id="sourceDeleteKeepBookmarks" checked>
+            <div class="guard-label-text">
+              <strong>Conserver les articles en Favoris (⭐)</strong>
+              <span>Préserve vos dépêches épinglées ou qualifiées dans votre revue contre la suppression.</span>
+            </div>
+          </label>
+        </div>
+      </div>
+
+      <div class="source-delete-modal-actions">
+        <button type="button" class="btn btn-secondary" id="sourceDeleteCancelBtn">Annuler</button>
+        <button type="button" class="btn btn-danger-action" id="sourceDeleteSubmitBtn">
+          <span>🗑️ Supprimer la source</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast de notification discret -->
+  <div class="toast-container" id="toastContainer"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

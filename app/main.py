@@ -1,0 +1,1401 @@
+"""
+Application principale FastAPI pour OpenVeille Strategic Intelligence Desk.
+Expose l'API REST, gère les filtres temporels combinables, l'ordonnanceur APScheduler,
+la purge automatique 48h et les sauvegardes quotidiennes.
+"""
+
+import asyncio
+import logging
+import os
+import re
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone, timedelta
+from typing import Optional, List, Dict, Any
+
+from apscheduler.schedulers.asyncio import AsyncIOScheduler
+from fastapi import FastAPI, HTTPException, Query, BackgroundTasks, status, UploadFile, File
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field, field_validator
+
+from app.database import (
+    init_db,
+    get_db_connection,
+    purge_old_articles,
+    backup_database,
+    sanitize_fts_query
+)
+from app.collector import (
+    sync_keyword,
+    run_sync_all_active_keywords,
+    preview_keyword_stream,
+    sanitize_existing_articles_in_db,
+    poll_direct_source,
+    poll_all_active_sources
+)
+from app.feed_engine import (
+    discover_feeds,
+    parse_opml_content,
+    generate_opml_content,
+    CURATED_SOURCES_CATALOG
+)
+
+# Configuration des logs
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s"
+)
+logger = logging.getLogger("openveille.main")
+
+scheduler = AsyncIOScheduler()
+
+
+# Cycle de vie de l'application (Lifespan)
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # 1. Démarrage : Initialiser la base et les 6 mots-clés initiaux
+    logger.info("Démarrage du Desk de Veille...")
+    init_db()
+
+    # Assainissement automatique immédiat des articles pollués par le bandeau Google Consent
+    sanitize_existing_articles_in_db()
+
+    # Purge automatique 48h immédiate au démarrage pour garantir la rétention stricte
+    purged_init = purge_old_articles(hours=48)
+    logger.info(f"Purge automatique 48h au démarrage : {purged_init} anciens articles expirés supprimés.")
+
+    # 2. Sauvegarde de sécurité initiale
+    backup_database()
+
+    # 3. Configuration du planificateur de tâches périodiques
+    # - Purge automatique 48h (Spécification 1) toutes les 6 heures
+    scheduler.add_job(
+        purge_old_articles,
+        trigger="interval",
+        hours=6,
+        kwargs={"hours": 48},
+        id="purge_48h_job",
+        replace_existing=True
+    )
+    # - Sauvegarde SQLite quotidienne (Spécification 4) toutes les 24 heures
+    scheduler.add_job(
+        backup_database,
+        trigger="interval",
+        hours=24,
+        id="daily_backup_job",
+        replace_existing=True
+    )
+    # - Collecte automatique d'actualités toutes les 45 minutes
+    scheduler.add_job(
+        run_sync_all_active_keywords,
+        trigger="interval",
+        minutes=45,
+        id="news_sync_job",
+        replace_existing=True
+    )
+
+    scheduler.start()
+    logger.info("Planificateur APScheduler actif (Collecte 45min, Purge 6h, Backup 24h).")
+
+    # Lancement d'une première collecte en tâche de fond au démarrage si la base est vide
+    asyncio.create_task(run_sync_all_active_keywords())
+
+    yield
+
+    # Arrêt propre
+    scheduler.shutdown(wait=False)
+    logger.info("Arrêt du Desk de Veille.")
+
+
+app = FastAPI(
+    title="OpenVeille — Strategic Intelligence Desk",
+    description="Plateforme souveraine de veille géopolitique et stratégique automatisée.",
+    version="1.0.0",
+    lifespan=lifespan
+)
+
+# Sécurité & CORS : autorise les requêtes réseau privé Tailscale
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["*"],
+)
+
+# Montage du dossier static pour l'interface web
+STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
+os.makedirs(STATIC_DIR, exist_ok=True)
+app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+
+# Modèles de validation des données entrantes (Sécurité OWASP)
+class KeywordCreate(BaseModel):
+    term: str = Field(..., min_length=2, max_length=100)
+    category: Optional[str] = Field("Géopolitique", max_length=50)
+    color: Optional[str] = Field("#3b82f6", max_length=10)
+    language: Optional[str] = Field("all", max_length=20)
+
+    @field_validator("term")
+    @classmethod
+    def clean_term(cls, v: str) -> str:
+        cleaned = re.sub(r"[<>\"\'%;]", "", v).strip()
+        if len(cleaned) < 2:
+            raise ValueError("Le terme doit comporter au moins 2 caractères valides.")
+        return cleaned
+
+
+class CreateSourcePayload(BaseModel):
+    name: str = Field(..., min_length=2, max_length=100)
+    feed_url: str = Field(..., min_length=5)
+    site_url: Optional[str] = None
+    favicon_url: Optional[str] = None
+    category: Optional[str] = Field("Général", max_length=50)
+    color: Optional[str] = Field("#3b82f6", max_length=10)
+
+
+class DiscoverFeedPayload(BaseModel):
+    url: str = Field(..., min_length=3)
+
+
+class InstallCatalogPayload(BaseModel):
+    feed_urls: Optional[List[str]] = None
+
+
+# Modèles Inoreader : Dossiers, Tags et Règles
+class FolderCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=100)
+    icon: Optional[str] = Field("folder", max_length=30)
+    position: Optional[int] = Field(0)
+
+
+class FolderUpdate(BaseModel):
+    name: Optional[str] = Field(None, min_length=1, max_length=100)
+    icon: Optional[str] = Field(None, max_length=30)
+    position: Optional[int] = Field(None)
+
+
+class FolderSourcesPayload(BaseModel):
+    source_ids: List[int]
+
+
+class TagCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=50)
+    color: Optional[str] = Field("#3b82f6", max_length=10)
+
+
+class ArticleTagPayload(BaseModel):
+    tag_id: int
+
+
+class RuleCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=100)
+    conditions_json: str
+    actions_json: str
+    is_active: Optional[int] = Field(1)
+
+
+class RuleUpdate(BaseModel):
+    name: Optional[str] = None
+    conditions_json: Optional[str] = None
+    actions_json: Optional[str] = None
+    is_active: Optional[int] = None
+
+
+def format_relative_date(iso_date_str: str) -> str:
+    """Transforme une date ISO UTC en chaîne relative française ('il y a 2h', 'hier')."""
+    try:
+        dt = datetime.fromisoformat(iso_date_str.replace("Z", "+00:00"))
+        now = datetime.now(timezone.utc)
+        diff = now - dt
+
+        seconds = int(diff.total_seconds())
+        if seconds < 60:
+            return "À l'instant"
+        elif seconds < 3600:
+            m = seconds // 60
+            return f"Il y a {m} min"
+        elif seconds < 86400:
+            h = seconds // 3600
+            return f"Il y a {h} h"
+        elif seconds < 172800:
+            return "Hier"
+        else:
+            days = seconds // 86400
+            if days < 30:
+                return f"Il y a {days} jours"
+            return dt.strftime("%d/%m/%Y")
+    except Exception:
+        return iso_date_str[:10] if iso_date_str else "Date inconnue"
+
+
+# -------------------------------------------------------------
+# ROUTES API REST
+# -------------------------------------------------------------
+
+@app.get("/")
+async def serve_index():
+    """Sert l'interface web principale (Vue Magazine)."""
+    index_path = os.path.join(STATIC_DIR, "index.html")
+    if os.path.exists(index_path):
+        return FileResponse(index_path)
+    return {"message": "OpenVeille API active. Placez index.html dans app/static/"}
+
+
+@app.get("/api/health")
+async def health_check():
+    """Bilan de santé du service."""
+    return {"status": "healthy", "service": "openveille-desk", "timestamp": datetime.now(timezone.utc).isoformat()}
+
+
+@app.get("/api/debug/ping")
+async def debug_ping():
+    return {"pong": "version_test_1"}
+
+
+@app.get("/api/stats")
+async def get_stats():
+    """Statistiques rapides pour le tableau de bord de l'analyste."""
+    conn = get_db_connection()
+    try:
+        now_utc = datetime.now(timezone.utc)
+        t_5m = (now_utc - timedelta(minutes=5)).isoformat()
+        t_15m = (now_utc - timedelta(minutes=15)).isoformat()
+        t_30m = (now_utc - timedelta(minutes=30)).isoformat()
+        t_1h = (now_utc - timedelta(hours=1)).isoformat()
+        t_3h = (now_utc - timedelta(hours=3)).isoformat()
+        t_8h = (now_utc - timedelta(hours=8)).isoformat()
+        t_24h = (now_utc - timedelta(hours=24)).isoformat()
+        t_48h = (now_utc - timedelta(hours=48)).isoformat()
+
+        art_5m = conn.execute("SELECT COUNT(*) FROM articles WHERE published_at >= ?", (t_5m,)).fetchone()[0]
+        art_15m = conn.execute("SELECT COUNT(*) FROM articles WHERE published_at >= ?", (t_15m,)).fetchone()[0]
+        art_30m = conn.execute("SELECT COUNT(*) FROM articles WHERE published_at >= ?", (t_30m,)).fetchone()[0]
+        art_1h = conn.execute("SELECT COUNT(*) FROM articles WHERE published_at >= ?", (t_1h,)).fetchone()[0]
+        art_3h = conn.execute("SELECT COUNT(*) FROM articles WHERE published_at >= ?", (t_3h,)).fetchone()[0]
+        art_8h = conn.execute("SELECT COUNT(*) FROM articles WHERE published_at >= ?", (t_8h,)).fetchone()[0]
+        art_24h = conn.execute("SELECT COUNT(*) FROM articles WHERE published_at >= ?", (t_24h,)).fetchone()[0]
+        art_48h = conn.execute("SELECT COUNT(*) FROM articles WHERE published_at >= ?", (t_48h,)).fetchone()[0]
+        art_total = conn.execute("SELECT COUNT(*) FROM articles").fetchone()[0]
+        kw_active = conn.execute("SELECT COUNT(*) FROM keywords WHERE is_active = 1").fetchone()[0]
+        sources_total = conn.execute("SELECT COUNT(*) FROM sources").fetchone()[0]
+        sources_active = conn.execute("SELECT COUNT(*) FROM sources WHERE is_active = 1").fetchone()[0]
+        bookmarked = conn.execute("SELECT COUNT(*) FROM articles WHERE is_bookmarked = 1").fetchone()[0]
+        unread_total = conn.execute("SELECT COUNT(*) FROM articles WHERE is_read = 0").fetchone()[0]
+        folders_count = conn.execute("SELECT COUNT(*) FROM folders").fetchone()[0]
+        tags_count = conn.execute("SELECT COUNT(*) FROM tags").fetchone()[0]
+        rules_count = conn.execute("SELECT COUNT(*) FROM rules WHERE is_active = 1").fetchone()[0]
+        last_sync = conn.execute("SELECT MAX(last_synced_at) FROM keywords").fetchone()[0]
+
+        # Répartition des dépêches par moteur d'acquisition
+        engine_rows = conn.execute(
+            "SELECT COALESCE(engine, 'google'), COUNT(*) FROM articles GROUP BY COALESCE(engine, 'google')"
+        ).fetchall()
+        by_engine = {r[0]: r[1] for r in engine_rows}
+
+        return {
+            "articles_5m": art_5m,
+            "articles_15m": art_15m,
+            "articles_30m": art_30m,
+            "articles_1h": art_1h,
+            "articles_3h": art_3h,
+            "articles_8h": art_8h,
+            "articles_24h": art_24h,
+            "articles_48h": art_48h,
+            "articles_total": art_total,
+            "unread_total": unread_total,
+            "keywords_active": kw_active,
+            "sources_total": sources_total,
+            "sources_active": sources_active,
+            "folders_count": folders_count,
+            "tags_count": tags_count,
+            "rules_count": rules_count,
+            "bookmarked_count": bookmarked,
+            "last_sync": last_sync,
+            "by_engine": by_engine
+        }
+    finally:
+        conn.close()
+
+
+@app.get("/api/keywords")
+async def list_keywords():
+    """
+    Liste tous les mots-clés avec compteurs par période (5m, 15m, 30m, 1h, 3h, 8h, 24h, 48h, total)
+    pour que les badges de l'interface reflètent toujours fidèlement la période active.
+    """
+    conn = get_db_connection()
+    try:
+        now_utc = datetime.now(timezone.utc)
+        t_5m = (now_utc - timedelta(minutes=5)).isoformat()
+        t_15m = (now_utc - timedelta(minutes=15)).isoformat()
+        t_30m = (now_utc - timedelta(minutes=30)).isoformat()
+        t_1h = (now_utc - timedelta(hours=1)).isoformat()
+        t_3h = (now_utc - timedelta(hours=3)).isoformat()
+        t_8h = (now_utc - timedelta(hours=8)).isoformat()
+        t_24h = (now_utc - timedelta(hours=24)).isoformat()
+        t_48h = (now_utc - timedelta(hours=48)).isoformat()
+
+        rows = conn.execute("""
+            SELECT 
+                k.id, k.term, k.category, k.color, k.language, k.is_active, 
+                k.created_at, k.last_synced_at,
+                COUNT(a.id) as articles_count,
+                SUM(CASE WHEN a.published_at >= ? THEN 1 ELSE 0 END) as articles_5m,
+                SUM(CASE WHEN a.published_at >= ? THEN 1 ELSE 0 END) as articles_15m,
+                SUM(CASE WHEN a.published_at >= ? THEN 1 ELSE 0 END) as articles_30m,
+                SUM(CASE WHEN a.published_at >= ? THEN 1 ELSE 0 END) as articles_1h,
+                SUM(CASE WHEN a.published_at >= ? THEN 1 ELSE 0 END) as articles_3h,
+                SUM(CASE WHEN a.published_at >= ? THEN 1 ELSE 0 END) as articles_8h,
+                SUM(CASE WHEN a.published_at >= ? THEN 1 ELSE 0 END) as articles_24h,
+                SUM(CASE WHEN a.published_at >= ? THEN 1 ELSE 0 END) as articles_48h,
+                MAX(a.published_at) as last_article_at
+            FROM keywords k
+            LEFT JOIN articles a ON (a.keyword_id = k.id OR a.title LIKE ('%' || k.term || '%'))
+            GROUP BY k.id
+            ORDER BY k.is_active DESC, k.term ASC
+        """, (t_5m, t_15m, t_30m, t_1h, t_3h, t_8h, t_24h, t_48h)).fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+@app.get("/api/keywords/preview")
+async def preview_keyword(
+    term: str = Query(..., min_length=2),
+    language: str = Query("all"),
+    limit: int = Query(25, ge=1, le=50)
+):
+    """
+    Rétroconception d'Inoreader Live Feed Preview :
+    Interroge le flux en direct et renvoie un échantillon riche (jusqu'à 25 dépêches)
+    avec le volume total d'articles disponibles pour valider la requête avant ajout.
+    """
+    result = await preview_keyword_stream(term, language=language, limit=limit)
+    return {
+        "term": term,
+        "language": language,
+        "count": result.get("count", 0),
+        "total_available": result.get("total_available", 0),
+        "items": result.get("items", [])
+    }
+
+
+
+@app.get("/api/publishers")
+async def list_article_publishers():
+    """
+    Liste les principales agences et journaux extraits des dépêches
+    avec leur volume d'articles.
+    """
+    conn = get_db_connection()
+    try:
+        rows = conn.execute("""
+            SELECT source_name, COUNT(*) as count, MAX(source_favicon) as favicon, MAX(published_at) as last_published_at
+            FROM articles
+            WHERE source_name IS NOT NULL AND source_name != ''
+            GROUP BY source_name
+            ORDER BY count DESC
+            LIMIT 40
+        """).fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+@app.post("/api/keywords", status_code=status.HTTP_201_CREATED)
+async def create_keyword(payload: KeywordCreate, background_tasks: BackgroundTasks):
+    """
+    Ajoute un nouveau mot-clé dans la cellule de veille.
+    Déclenche immédiatement une synchronisation en tâche de fond pour rapatrier
+    les actualités sans nécessiter de redémarrage.
+    """
+    conn = get_db_connection()
+    try:
+        # Vérification d'unicité
+        existing = conn.execute("SELECT id FROM keywords WHERE lower(term) = lower(?)", (payload.term,)).fetchone()
+        if existing:
+            raise HTTPException(status_code=400, detail="Ce mot-clé fait déjà partie de votre cellule de veille.")
+
+        cursor = conn.cursor()
+        cursor.execute("""
+            INSERT INTO keywords (term, category, color, language, is_active)
+            VALUES (?, ?, ?, ?, 1)
+        """, (payload.term, payload.category, payload.color, payload.language))
+        new_id = cursor.lastrowid
+        conn.commit()
+
+        # Déclenchement de la collecte immédiate pour ce mot-clé en arrière-plan
+        background_tasks.add_task(sync_keyword, new_id, payload.term, payload.category, payload.language)
+
+        return {
+            "id": new_id,
+            "term": payload.term,
+            "category": payload.category,
+            "color": payload.color,
+            "language": payload.language,
+            "is_active": True,
+            "message": f"Mot-clé '{payload.term}' ajouté avec succès. Ingestion des actualités initiée en arrière-plan."
+        }
+    finally:
+        conn.close()
+
+
+@app.patch("/api/keywords/{keyword_id}/toggle")
+async def toggle_keyword(keyword_id: int):
+    """Active ou désactive temporairement un mot-clé."""
+    conn = get_db_connection()
+    try:
+        kw = conn.execute("SELECT id, is_active FROM keywords WHERE id = ?", (keyword_id,)).fetchone()
+        if not kw:
+            raise HTTPException(status_code=404, detail="Mot-clé introuvable.")
+        
+        new_state = 0 if kw["is_active"] else 1
+        conn.execute("UPDATE keywords SET is_active = ? WHERE id = ?", (new_state, keyword_id))
+        conn.commit()
+        return {"id": keyword_id, "is_active": bool(new_state)}
+    finally:
+        conn.close()
+
+
+@app.delete("/api/keywords/{keyword_id}")
+async def delete_keyword(keyword_id: int):
+    """Supprime un mot-clé de la cellule de veille."""
+    conn = get_db_connection()
+    try:
+        kw = conn.execute("SELECT id, term FROM keywords WHERE id = ?", (keyword_id,)).fetchone()
+        if not kw:
+            raise HTTPException(status_code=404, detail="Mot-clé introuvable.")
+        
+        # Détacher les articles ou supprimer le mot-clé
+        conn.execute("DELETE FROM keywords WHERE id = ?", (keyword_id,))
+        conn.commit()
+        return {"message": f"Mot-clé '{kw['term']}' supprimé avec succès."}
+    finally:
+        conn.close()
+
+
+@app.post("/api/keywords/{keyword_id}/sync")
+async def sync_single_keyword(keyword_id: int, background_tasks: BackgroundTasks):
+    """Déclenche la synchronisation multi-sources immédiate d'un mot-clé spécifique."""
+    conn = get_db_connection()
+    try:
+        kw = conn.execute("SELECT id, term, category, language FROM keywords WHERE id = ?", (keyword_id,)).fetchone()
+        if not kw:
+            raise HTTPException(status_code=404, detail="Mot-clé introuvable.")
+        background_tasks.add_task(sync_keyword, kw["id"], kw["term"], kw["category"], kw["language"])
+        return {"message": f"Collecte multi-sources lancée pour '{kw['term']}'.", "status": "processing"}
+    finally:
+        conn.close()
+
+
+# -------------------------------------------------------------
+# ROUTES SOURCES DIRECTES & OPML (CHANTIER 1)
+# -------------------------------------------------------------
+
+@app.get("/api/sources")
+async def list_sources():
+    """
+    Retourne la liste de toutes les sources directes abonnées
+    avec leurs métadonnées, état d'activité, statut de santé et nombre d'articles par période.
+    """
+    conn = get_db_connection()
+    try:
+        now_utc = datetime.now(timezone.utc)
+        t_1h = (now_utc - timedelta(hours=1)).isoformat()
+        t_3h = (now_utc - timedelta(hours=3)).isoformat()
+        t_8h = (now_utc - timedelta(hours=8)).isoformat()
+        t_24h = (now_utc - timedelta(hours=24)).isoformat()
+        t_48h = (now_utc - timedelta(hours=48)).isoformat()
+        t_7d = (now_utc - timedelta(days=7)).isoformat()
+        t_30d = (now_utc - timedelta(days=30)).isoformat()
+
+        rows = conn.execute("""
+            SELECT 
+                s.id, s.name, s.feed_url, s.site_url, s.favicon_url, s.category, s.color,
+                s.is_active, s.last_polled_at, s.last_error, s.consecutive_errors, s.created_at,
+                COUNT(a.id) as articles_count,
+                SUM(CASE WHEN a.is_bookmarked = 1 THEN 1 ELSE 0 END) as bookmarks_count,
+                SUM(CASE WHEN a.published_at >= ? THEN 1 ELSE 0 END) as articles_1h,
+                SUM(CASE WHEN a.published_at >= ? THEN 1 ELSE 0 END) as articles_3h,
+                SUM(CASE WHEN a.published_at >= ? THEN 1 ELSE 0 END) as articles_8h,
+                SUM(CASE WHEN a.published_at >= ? THEN 1 ELSE 0 END) as articles_24h,
+                SUM(CASE WHEN a.published_at >= ? THEN 1 ELSE 0 END) as articles_48h,
+                SUM(CASE WHEN a.published_at >= ? THEN 1 ELSE 0 END) as articles_7d,
+                SUM(CASE WHEN a.published_at >= ? THEN 1 ELSE 0 END) as articles_30d
+            FROM sources s
+            LEFT JOIN articles a ON a.source_id = s.id
+            GROUP BY s.id
+            ORDER BY s.is_active DESC, s.name ASC
+        """, (t_1h, t_3h, t_8h, t_24h, t_48h, t_7d, t_30d)).fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+@app.post("/api/sources/discover")
+async def api_discover_feeds(payload: DiscoverFeedPayload):
+    """
+    Découvre automatiquement les flux RSS/Atom à partir d'une URL de site quelconque
+    et extrait un échantillon des 5 derniers articles pour prévisualisation immédiate.
+    """
+    res = await discover_feeds(payload.url)
+    return res
+
+
+@app.post("/api/sources")
+async def create_source(payload: CreateSourcePayload, background_tasks: BackgroundTasks):
+    """
+    Abonne le desk à un flux média direct.
+    Déclenche immédiatement une synchronisation initiale en arrière-plan.
+    """
+    conn = get_db_connection()
+    try:
+        existing = conn.execute("SELECT id FROM sources WHERE feed_url = ?", (payload.feed_url,)).fetchone()
+        if existing:
+            raise HTTPException(status_code=400, detail="Ce flux RSS est déjà enregistré.")
+
+        cursor = conn.cursor()
+        cursor.execute("""
+            INSERT INTO sources (name, feed_url, site_url, favicon_url, category, color, is_active)
+            VALUES (?, ?, ?, ?, ?, ?, 1)
+        """, (payload.name, payload.feed_url, payload.site_url, payload.favicon_url, payload.category, payload.color))
+        new_id = cursor.lastrowid
+        conn.commit()
+
+        background_tasks.add_task(poll_direct_source, new_id)
+        return {
+            "id": new_id,
+            "name": payload.name,
+            "feed_url": payload.feed_url,
+            "message": f"Source '{payload.name}' enregistrée avec succès. Première collecte lancée."
+        }
+    finally:
+        conn.close()
+
+
+@app.patch("/api/sources/{source_id}/toggle")
+async def toggle_source(source_id: int):
+    """Active ou désactive temporairement une source."""
+    conn = get_db_connection()
+    try:
+        s = conn.execute("SELECT id, is_active FROM sources WHERE id = ?", (source_id,)).fetchone()
+        if not s:
+            raise HTTPException(status_code=404, detail="Source introuvable.")
+        new_state = 0 if s["is_active"] else 1
+        conn.execute("UPDATE sources SET is_active = ? WHERE id = ?", (new_state, source_id))
+        conn.commit()
+        return {"id": source_id, "is_active": bool(new_state)}
+    finally:
+        conn.close()
+
+
+@app.delete("/api/sources/{source_id}")
+async def delete_source(
+    source_id: int,
+    delete_articles: bool = Query(False, description="Supprimer également tous les articles associés"),
+    keep_bookmarked: bool = Query(True, description="Conserver les articles en favoris lors de la suppression")
+):
+    """
+    Supprime une source directe.
+    - Si delete_articles est False : la source est supprimée, les articles archivés restent conservés.
+    - Si delete_articles est True : les articles associés sont également supprimés (avec option de préserver les favoris).
+    """
+    conn = get_db_connection()
+    try:
+        s = conn.execute("SELECT id, name FROM sources WHERE id = ?", (source_id,)).fetchone()
+        if not s:
+            raise HTTPException(status_code=404, detail="Source introuvable.")
+
+        deleted_articles_count = 0
+        if delete_articles:
+            if keep_bookmarked:
+                cur = conn.execute(
+                    "DELETE FROM articles WHERE (source_id = ? OR (source_name = ? AND source_id IS NULL)) AND is_bookmarked = 0",
+                    (source_id, s["name"])
+                )
+            else:
+                cur = conn.execute(
+                    "DELETE FROM articles WHERE source_id = ? OR (source_name = ? AND source_id IS NULL)",
+                    (source_id, s["name"])
+                )
+            deleted_articles_count = cur.rowcount
+
+        # Nettoyage des dossiers associés
+        conn.execute("DELETE FROM source_folders WHERE source_id = ?", (source_id,))
+        # Suppression de la source
+        conn.execute("DELETE FROM sources WHERE id = ?", (source_id,))
+        conn.commit()
+
+        return {
+            "message": f"Source '{s['name']}' supprimée avec succès.",
+            "source_id": source_id,
+            "source_name": s["name"],
+            "deleted_articles": deleted_articles_count
+        }
+    finally:
+        conn.close()
+
+
+@app.delete("/api/sources/{source_id}/articles")
+async def delete_source_articles(
+    source_id: int,
+    keep_bookmarked: bool = Query(True, description="Conserver les articles en favoris")
+):
+    """
+    Purge les articles recueillis d'une source sans supprimer le flux lui-même.
+    """
+    conn = get_db_connection()
+    try:
+        s = conn.execute("SELECT id, name FROM sources WHERE id = ?", (source_id,)).fetchone()
+        if not s:
+            raise HTTPException(status_code=404, detail="Source introuvable.")
+
+        if keep_bookmarked:
+            cur = conn.execute(
+                "DELETE FROM articles WHERE (source_id = ? OR (source_name = ? AND source_id IS NULL)) AND is_bookmarked = 0",
+                (source_id, s["name"])
+            )
+        else:
+            cur = conn.execute(
+                "DELETE FROM articles WHERE source_id = ? OR (source_name = ? AND source_id IS NULL)",
+                (source_id, s["name"])
+            )
+        deleted_articles_count = cur.rowcount
+
+        # Mettre à jour le compteur d'articles sur la source
+        conn.execute(
+            "UPDATE sources SET articles_count = (SELECT COUNT(*) FROM articles WHERE source_id = sources.id) WHERE id = ?",
+            (source_id,)
+        )
+        conn.commit()
+
+        return {
+            "message": f"{deleted_articles_count} dépêche(s) de '{s['name']}' purgée(s) avec succès.",
+            "source_id": source_id,
+            "source_name": s["name"],
+            "deleted_articles": deleted_articles_count
+        }
+    finally:
+        conn.close()
+
+
+@app.post("/api/sources/{source_id}/sync")
+async def sync_single_source(source_id: int, background_tasks: BackgroundTasks):
+    """Force la synchronisation immédiate d'une source directe."""
+    conn = get_db_connection()
+    try:
+        s = conn.execute("SELECT id, name FROM sources WHERE id = ?", (source_id,)).fetchone()
+        if not s:
+            raise HTTPException(status_code=404, detail="Source introuvable.")
+        background_tasks.add_task(poll_direct_source, source_id)
+        return {"message": f"Synchronisation lancée pour la source '{s['name']}'.", "status": "processing"}
+    finally:
+        conn.close()
+
+
+@app.get("/api/sources/catalog")
+async def get_sources_catalog():
+    """
+    Retourne le catalogue officiel des sources stratégiques de la Corne & Mer Rouge
+    avec indication si chaque source est déjà abonnée ou non.
+    """
+    conn = get_db_connection()
+    try:
+        existing_urls = {r[0] for r in conn.execute("SELECT feed_url FROM sources").fetchall()}
+        result = []
+        for item in CURATED_SOURCES_CATALOG:
+            copy_item = dict(item)
+            copy_item["is_installed"] = item["feed_url"] in existing_urls
+            result.append(copy_item)
+        return result
+    finally:
+        conn.close()
+
+
+@app.post("/api/sources/catalog/install")
+async def install_catalog_sources(payload: InstallCatalogPayload, background_tasks: BackgroundTasks):
+    """Installe les sources du catalogue sélectionnées ou toutes les sources recommandées."""
+    conn = get_db_connection()
+    try:
+        installed = 0
+        target_urls = set(payload.feed_urls) if payload.feed_urls else {item["feed_url"] for item in CURATED_SOURCES_CATALOG}
+        for item in CURATED_SOURCES_CATALOG:
+            if item["feed_url"] in target_urls:
+                cursor = conn.cursor()
+                cursor.execute("""
+                    INSERT OR IGNORE INTO sources (name, feed_url, site_url, category, color, is_active)
+                    VALUES (?, ?, ?, ?, ?, 1)
+                """, (item["name"], item["feed_url"], item["site_url"], item["category"], item["color"]))
+                if cursor.rowcount > 0:
+                    installed += 1
+
+        conn.commit()
+        if installed > 0:
+            background_tasks.add_task(poll_all_active_sources)
+        return {
+            "installed_count": installed,
+            "message": f"{installed} source(s) installée(s) depuis le catalogue officiel."
+        }
+    finally:
+        conn.close()
+
+
+@app.post("/api/sources/opml-import")
+async def import_opml(file: UploadFile = File(...), background_tasks: BackgroundTasks = BackgroundTasks()):
+    """Importe une liste d'abonnements depuis un fichier OPML 2.0 (Inoreader, Feedly)."""
+    content = await file.read()
+    xml_text = content.decode("utf-8", errors="replace")
+    feeds = parse_opml_content(xml_text)
+    if not feeds:
+        raise HTTPException(status_code=400, detail="Aucun flux valide trouvé dans ce fichier OPML.")
+
+    conn = get_db_connection()
+    try:
+        imported = 0
+        for f in feeds:
+            cursor = conn.cursor()
+            cursor.execute("""
+                INSERT OR IGNORE INTO sources (name, feed_url, site_url, category, is_active)
+                VALUES (?, ?, ?, ?, 1)
+            """, (f["name"], f["feed_url"], f.get("site_url"), f.get("category", "Général")))
+            if cursor.rowcount > 0:
+                imported += 1
+        conn.commit()
+        if imported > 0:
+            background_tasks.add_task(poll_all_active_sources)
+        return {
+            "total_found": len(feeds),
+            "imported_count": imported,
+            "message": f"{imported} nouveau(x) flux importé(s) avec succès depuis le fichier OPML."
+        }
+    finally:
+        conn.close()
+
+
+@app.get("/api/sources/opml-export")
+async def export_opml():
+    """Exporte l'ensemble des sources enregistrées au format standard XML OPML 2.0."""
+    conn = get_db_connection()
+    try:
+        rows = conn.execute("SELECT name, feed_url, site_url, category FROM sources").fetchall()
+        sources = [dict(r) for r in rows]
+        xml_opml = generate_opml_content(sources)
+        return Response(
+            content=xml_opml,
+            media_type="application/xml",
+            headers={"Content-Disposition": 'attachment; filename="openveille_subscriptions.opml"'}
+        )
+    finally:
+        conn.close()
+
+
+# -------------------------------------------------------------
+# ROUTES DOSSIERS (FOLDERS INOREADER)
+# -------------------------------------------------------------
+
+@app.get("/api/folders")
+async def list_folders():
+    """
+    Retourne la liste des dossiers avec leurs sources associées
+    et les compteurs temps réel (total d'articles, non lus).
+    """
+    conn = get_db_connection()
+    try:
+        folders_rows = conn.execute("SELECT id, name, icon, position, created_at FROM folders ORDER BY position ASC, name ASC").fetchall()
+        result = []
+        for f in folders_rows:
+            f_dict = dict(f)
+            # Sources rattachées
+            sources_rows = conn.execute("""
+                SELECT s.id, s.name, s.favicon_url, s.is_active
+                FROM sources s
+                JOIN source_folders sf ON sf.source_id = s.id
+                WHERE sf.folder_id = ?
+                ORDER BY s.name ASC
+            """, (f["id"],)).fetchall()
+            f_dict["sources"] = [dict(s) for s in sources_rows]
+            f_dict["sources_count"] = len(sources_rows)
+
+            # Compteurs d'articles pour ce dossier
+            counts = conn.execute("""
+                SELECT 
+                    COUNT(a.id) as total_articles,
+                    SUM(CASE WHEN a.is_read = 0 THEN 1 ELSE 0 END) as unread_articles
+                FROM articles a
+                JOIN source_folders sf ON sf.source_id = a.source_id
+                WHERE sf.folder_id = ?
+            """, (f["id"],)).fetchone()
+
+            f_dict["articles_count"] = counts["total_articles"] or 0
+            f_dict["unread_count"] = counts["unread_articles"] or 0
+            result.append(f_dict)
+        return result
+    finally:
+        conn.close()
+
+
+@app.post("/api/folders", status_code=status.HTTP_201_CREATED)
+async def create_folder(payload: FolderCreate):
+    """Crée un nouveau dossier de flux."""
+    conn = get_db_connection()
+    try:
+        existing = conn.execute("SELECT id FROM folders WHERE lower(name) = lower(?)", (payload.name.strip(),)).fetchone()
+        if existing:
+            raise HTTPException(status_code=400, detail="Un dossier portant ce nom existe déjà.")
+        
+        cursor = conn.cursor()
+        cursor.execute("INSERT INTO folders (name, icon, position) VALUES (?, ?, ?)",
+                       (payload.name.strip(), payload.icon or "folder", payload.position or 0))
+        folder_id = cursor.lastrowid
+        conn.commit()
+        return {"id": folder_id, "name": payload.name.strip(), "icon": payload.icon, "position": payload.position}
+    finally:
+        conn.close()
+
+
+@app.patch("/api/folders/{folder_id}")
+async def update_folder(folder_id: int, payload: FolderUpdate):
+    """Met à jour le nom, l'icône ou la position d'un dossier."""
+    conn = get_db_connection()
+    try:
+        folder = conn.execute("SELECT id FROM folders WHERE id = ?", (folder_id,)).fetchone()
+        if not folder:
+            raise HTTPException(status_code=404, detail="Dossier introuvable.")
+        
+        updates = []
+        params = []
+        if payload.name is not None:
+            updates.append("name = ?")
+            params.append(payload.name.strip())
+        if payload.icon is not None:
+            updates.append("icon = ?")
+            params.append(payload.icon.strip())
+        if payload.position is not None:
+            updates.append("position = ?")
+            params.append(payload.position)
+        
+        if updates:
+            params.append(folder_id)
+            conn.execute(f"UPDATE folders SET {', '.join(updates)} WHERE id = ?", params)
+            conn.commit()
+        return {"id": folder_id, "status": "updated"}
+    finally:
+        conn.close()
+
+
+@app.delete("/api/folders/{folder_id}")
+async def delete_folder(folder_id: int):
+    """Supprime un dossier (détache les sources sans les supprimer)."""
+    conn = get_db_connection()
+    try:
+        conn.execute("DELETE FROM folders WHERE id = ?", (folder_id,))
+        conn.commit()
+        return {"message": "Dossier supprimé avec succès."}
+    finally:
+        conn.close()
+
+
+@app.post("/api/folders/{folder_id}/sources")
+async def add_sources_to_folder(folder_id: int, payload: FolderSourcesPayload):
+    """Associe une ou plusieurs sources à un dossier."""
+    conn = get_db_connection()
+    try:
+        for sid in payload.source_ids:
+            conn.execute("INSERT OR IGNORE INTO source_folders (source_id, folder_id) VALUES (?, ?)", (sid, folder_id))
+        conn.commit()
+        return {"folder_id": folder_id, "added_sources": payload.source_ids}
+    finally:
+        conn.close()
+
+
+@app.delete("/api/folders/{folder_id}/sources/{source_id}")
+async def remove_source_from_folder(folder_id: int, source_id: int):
+    """Retire une source d'un dossier."""
+    conn = get_db_connection()
+    try:
+        conn.execute("DELETE FROM source_folders WHERE folder_id = ? AND source_id = ?", (folder_id, source_id))
+        conn.commit()
+        return {"message": "Source détachée du dossier avec succès."}
+    finally:
+        conn.close()
+
+
+# -------------------------------------------------------------
+# ROUTES TAGS (LABELS INOREADER)
+# -------------------------------------------------------------
+
+@app.get("/api/tags")
+async def list_tags():
+    """Liste tous les tags avec le volume d'articles associés."""
+    conn = get_db_connection()
+    try:
+        rows = conn.execute("""
+            SELECT t.id, t.name, t.color, t.created_at, COUNT(at.article_id) as articles_count
+            FROM tags t
+            LEFT JOIN article_tags at ON at.tag_id = t.id
+            GROUP BY t.id
+            ORDER BY t.name ASC
+        """).fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+@app.post("/api/tags", status_code=status.HTTP_201_CREATED)
+async def create_tag(payload: TagCreate):
+    """Crée un nouveau tag."""
+    conn = get_db_connection()
+    try:
+        existing = conn.execute("SELECT id FROM tags WHERE lower(name) = lower(?)", (payload.name.strip(),)).fetchone()
+        if existing:
+            raise HTTPException(status_code=400, detail="Ce tag existe déjà.")
+        cursor = conn.cursor()
+        cursor.execute("INSERT INTO tags (name, color) VALUES (?, ?)", (payload.name.strip(), payload.color or "#3b82f6"))
+        tag_id = cursor.lastrowid
+        conn.commit()
+        return {"id": tag_id, "name": payload.name.strip(), "color": payload.color}
+    finally:
+        conn.close()
+
+
+@app.delete("/api/tags/{tag_id}")
+async def delete_tag(tag_id: int):
+    """Supprime un tag."""
+    conn = get_db_connection()
+    try:
+        conn.execute("DELETE FROM tags WHERE id = ?", (tag_id,))
+        conn.commit()
+        return {"message": "Tag supprimé avec succès."}
+    finally:
+        conn.close()
+
+
+@app.post("/api/articles/{article_id}/tags")
+async def add_tag_to_article(article_id: int, payload: ArticleTagPayload):
+    """Associe un tag à un article."""
+    conn = get_db_connection()
+    try:
+        conn.execute("INSERT OR IGNORE INTO article_tags (article_id, tag_id) VALUES (?, ?)", (article_id, payload.tag_id))
+        conn.commit()
+        tag = conn.execute("SELECT id, name, color FROM tags WHERE id = ?", (payload.tag_id,)).fetchone()
+        return {"status": "tagged", "article_id": article_id, "tag": dict(tag) if tag else None}
+    finally:
+        conn.close()
+
+
+@app.delete("/api/articles/{article_id}/tags/{tag_id}")
+async def remove_tag_from_article(article_id: int, tag_id: int):
+    """Retire un tag d'un article."""
+    conn = get_db_connection()
+    try:
+        conn.execute("DELETE FROM article_tags WHERE article_id = ? AND tag_id = ?", (article_id, tag_id))
+        conn.commit()
+        return {"status": "untagged", "article_id": article_id, "tag_id": tag_id}
+    finally:
+        conn.close()
+
+
+# -------------------------------------------------------------
+# ROUTES RÈGLES D'AUTOMATISATION (RULES INOREADER)
+# -------------------------------------------------------------
+
+@app.get("/api/rules")
+async def list_rules():
+    """Liste toutes les règles d'automatisation."""
+    conn = get_db_connection()
+    try:
+        rows = conn.execute("SELECT id, name, is_active, conditions_json, actions_json, hit_count, created_at FROM rules ORDER BY id DESC").fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+@app.post("/api/rules", status_code=status.HTTP_201_CREATED)
+async def create_rule(payload: RuleCreate):
+    """Crée une nouvelle règle d'automatisation."""
+    conn = get_db_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute("""
+            INSERT INTO rules (name, is_active, conditions_json, actions_json, hit_count)
+            VALUES (?, ?, ?, ?, 0)
+        """, (payload.name.strip(), payload.is_active if payload.is_active is not None else 1, payload.conditions_json, payload.actions_json))
+        rule_id = cursor.lastrowid
+        conn.commit()
+        return {"id": rule_id, "name": payload.name, "is_active": payload.is_active}
+    finally:
+        conn.close()
+
+
+@app.patch("/api/rules/{rule_id}/toggle")
+async def toggle_rule(rule_id: int):
+    """Active ou désactive une règle."""
+    conn = get_db_connection()
+    try:
+        row = conn.execute("SELECT id, is_active FROM rules WHERE id = ?", (rule_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Règle introuvable.")
+        new_state = 0 if row["is_active"] else 1
+        conn.execute("UPDATE rules SET is_active = ? WHERE id = ?", (new_state, rule_id))
+        conn.commit()
+        return {"id": rule_id, "is_active": new_state}
+    finally:
+        conn.close()
+
+
+@app.delete("/api/rules/{rule_id}")
+async def delete_rule(rule_id: int):
+    """Supprime une règle."""
+    conn = get_db_connection()
+    try:
+        conn.execute("DELETE FROM rules WHERE id = ?", (rule_id,))
+        conn.commit()
+        return {"message": "Règle supprimée avec succès."}
+    finally:
+        conn.close()
+
+
+@app.post("/api/admin/purge-retention")
+async def trigger_purge_retention(hours: int = Query(48, ge=1, le=168)):
+    """Purge immédiatement tous les articles antérieurs à 'hours' heures (hors favoris ⭐ protégés)."""
+    purged_count = purge_old_articles(hours=hours)
+    return {
+        "status": "success",
+        "retention_hours": hours,
+        "purged_count": purged_count,
+        "message": f"Purge effectuée : {purged_count} dépêche(s) expirée(s) supprimée(s)."
+    }
+
+
+# -------------------------------------------------------------
+# ROUTES ARTICLES (FTS5 & FILTRAGE AVANCÉ)
+# -------------------------------------------------------------
+
+@app.get("/api/articles")
+async def get_articles(
+    period: str = Query("24h", description="Période : 24h, 48h, all, custom, ou durée relative (ex: 30m, 1h, 8h)"),
+    start_date: Optional[str] = Query(None, description="Date de début ISO (si period=custom)"),
+    end_date: Optional[str] = Query(None, description="Date de fin ISO (si period=custom)"),
+    keyword_id: Optional[int] = Query(None, description="Filtrer par mot-clé ID"),
+    source_id: Optional[int] = Query(None, description="Filtrer par source directe ID"),
+    folder_id: Optional[int] = Query(None, description="Filtrer par dossier ID"),
+    tag_id: Optional[int] = Query(None, description="Filtrer par tag ID"),
+    search: Optional[str] = Query(None, description="Recherche booléenne FTS5 (AND, OR, NOT, guillemets)"),
+    source: Optional[str] = Query(None, description="Filtrer par agence ou journal source"),
+    engine: Optional[str] = Query(None, description="Filtrer par moteur d'acquisition : google, bing, yahoo, direct"),
+    bookmarked_only: bool = Query(False, description="Afficher uniquement les articles retenus pour la revue"),
+    unread_only: bool = Query(False, description="Afficher uniquement les articles non lus"),
+    page: int = Query(1, ge=1),
+    limit: int = Query(48, ge=1, le=2000)
+):
+    """
+    Endpoint principal : Moteur de filtrage temporel et booléen croisé ultra-performant.
+    Supporte FTS5 SQLite, dossiers de flux, tags d'investigation et ranking BM25.
+    """
+    conn = get_db_connection()
+    try:
+        where_clauses = ["1=1"]
+        params = []
+        now_utc = datetime.now(timezone.utc)
+
+        # 1. Filtre temporel (supporte 5m, 10m, 15m, 30m, 45m, 1h, 2h, 3h, 4h, 6h, 8h, 12h, 24h, 48h, 7d, 30d, all, custom)
+        if period == "custom":
+            if start_date:
+                where_clauses.append("a.published_at >= ?")
+                params.append(f"{start_date}T00:00:00Z")
+            if end_date:
+                where_clauses.append("a.published_at <= ?")
+                params.append(f"{end_date}T23:59:59Z")
+        elif period and period.strip().lower() != "all":
+            clean_period = period.strip().lower()
+            m = re.match(r"^(\d+)\s*(m|min|mins|minute|minutes|h|hr|hrs|hour|hours|heure|heures|d|j|day|days|jour|jours)$", clean_period)
+            if m:
+                val = int(m.group(1))
+                unit = m.group(2)
+                if unit in ("m", "min", "mins", "minute", "minutes"):
+                    delta = timedelta(minutes=val)
+                elif unit in ("h", "hr", "hrs", "hour", "hours", "heure", "heures"):
+                    delta = timedelta(hours=val)
+                elif unit in ("d", "j", "day", "days", "jour", "jours"):
+                    delta = timedelta(days=val)
+                else:
+                    delta = timedelta(hours=24)
+                cutoff = (now_utc - delta).isoformat()
+                where_clauses.append("a.published_at >= ?")
+                params.append(cutoff)
+            elif clean_period == "24h":
+                cutoff = (now_utc - timedelta(hours=24)).isoformat()
+                where_clauses.append("a.published_at >= ?")
+                params.append(cutoff)
+            elif clean_period == "48h":
+                cutoff = (now_utc - timedelta(hours=48)).isoformat()
+                where_clauses.append("a.published_at >= ?")
+                params.append(cutoff)
+            elif clean_period in ("7d", "7j"):
+                cutoff = (now_utc - timedelta(days=7)).isoformat()
+                where_clauses.append("a.published_at >= ?")
+                params.append(cutoff)
+            elif clean_period in ("30d", "30j"):
+                cutoff = (now_utc - timedelta(days=30)).isoformat()
+                where_clauses.append("a.published_at >= ?")
+                params.append(cutoff)
+
+        # 2. Filtre par mot-clé (inclut les dépêches assignées et celles mentionnant le terme dans le titre)
+        if keyword_id:
+            kw_row = conn.execute("SELECT term FROM keywords WHERE id = ?", (keyword_id,)).fetchone()
+            if kw_row:
+                kw_term = kw_row["term"].strip()
+                where_clauses.append("(a.keyword_id = ? OR a.title LIKE ?)")
+                params.extend([keyword_id, f"%{kw_term}%"])
+            else:
+                where_clauses.append("a.keyword_id = ?")
+                params.append(keyword_id)
+
+        # 3. Filtre par source directe ID
+        if source_id and (not engine or engine == "direct"):
+            where_clauses.append("a.source_id = ?")
+            params.append(source_id)
+
+        # 4. Filtre par Dossier (Inoreader Folders)
+        if folder_id and (not engine or engine == "direct"):
+            where_clauses.append("a.source_id IN (SELECT source_id FROM source_folders WHERE folder_id = ?)")
+            params.append(folder_id)
+
+        # 5. Filtre par Tag (Inoreader Tags)
+        if tag_id:
+            where_clauses.append("a.id IN (SELECT article_id FROM article_tags WHERE tag_id = ?)")
+            params.append(tag_id)
+
+        # 6. Filtre par sélection revue de presse
+        if bookmarked_only:
+            where_clauses.append("a.is_bookmarked = 1")
+
+        # 7. Filtre par statut non-lu
+        if unread_only:
+            where_clauses.append("a.is_read = 0")
+
+        # 8. Filtre par source / journal
+        if source and source.strip():
+            where_clauses.append("a.source_name = ?")
+            params.append(source.strip())
+
+        # 9. Filtre par moteur d'acquisition (Google News, Bing News, Yahoo News, Direct)
+        if engine and engine.strip():
+            where_clauses.append("a.engine = ?")
+            params.append(engine.strip())
+
+        # 10. Recherche Plein Texte SQLite FTS5 booléenne
+        fts_query_str = None
+        if search and search.strip():
+            fts_query_str = sanitize_fts_query(search.strip())
+            if fts_query_str:
+                where_clauses.append("a.id IN (SELECT rowid FROM articles_fts WHERE articles_fts MATCH ?)")
+                params.append(fts_query_str)
+            else:
+                clean_search = f"%{search.strip()}%"
+                where_clauses.append("(a.title LIKE ? OR a.summary LIKE ? OR a.content_clean LIKE ?)")
+                params.extend([clean_search, clean_search, clean_search])
+
+        where_sql = " AND ".join(where_clauses)
+
+        # Comptage total pour la pagination
+        count_query = f"SELECT COUNT(*) FROM articles a WHERE {where_sql}"
+        total_items = conn.execute(count_query, params).fetchone()[0]
+
+        # Tri : par pertinence FTS5 BM25 si recherche active, sinon par date décroissante
+        if fts_query_str:
+            order_sql = "ORDER BY (SELECT rank FROM articles_fts WHERE rowid = a.id) ASC, a.published_at DESC"
+        else:
+            order_sql = "ORDER BY a.published_at DESC"
+
+        # Récupération paginée des résultats
+        offset = (page - 1) * limit
+        articles_query = f"""
+            SELECT 
+                a.id, a.guid_hash, a.title, a.url, a.source_name, a.source_favicon,
+                a.published_at, a.summary, a.image_url, a.reading_time_min,
+                a.keyword_id, a.keyword_term, a.source_id, a.is_read, a.is_bookmarked,
+                COALESCE(a.engine, 'google') as engine,
+                k.color as keyword_color, k.category as keyword_category,
+                s.color as source_color
+            FROM articles a
+            LEFT JOIN keywords k ON a.keyword_id = k.id
+            LEFT JOIN sources s ON a.source_id = s.id
+            WHERE {where_sql}
+            {order_sql}
+            LIMIT ? OFFSET ?
+        """
+        articles_params = list(params) + [limit, offset]
+        rows = conn.execute(articles_query, articles_params).fetchall()
+
+        items = []
+        for r in rows:
+            item = dict(r)
+            item["published_relative"] = format_relative_date(item.get("published_at", ""))
+            items.append(item)
+
+        # Enrichissement avec les tags attribués à chaque article
+        article_ids = [it["id"] for it in items]
+        if article_ids:
+            placeholders = ",".join("?" for _ in article_ids)
+            tag_rows = conn.execute(f"""
+                SELECT at.article_id, t.id, t.name, t.color
+                FROM article_tags at
+                JOIN tags t ON t.id = at.tag_id
+                WHERE at.article_id IN ({placeholders})
+                ORDER BY t.name ASC
+            """, article_ids).fetchall()
+            tags_map = {}
+            for tr in tag_rows:
+                tags_map.setdefault(tr["article_id"], []).append({
+                    "id": tr["id"],
+                    "name": tr["name"],
+                    "color": tr["color"]
+                })
+            for it in items:
+                it["tags"] = tags_map.get(it["id"], [])
+        else:
+            for it in items:
+                it["tags"] = []
+
+        total_pages = max(1, (total_items + limit - 1) // limit)
+
+        return {
+            "total": total_items,
+            "page": page,
+            "limit": limit,
+            "total_pages": total_pages,
+            "period": period,
+            "items": items
+        }
+    finally:
+        conn.close()
+
+
+@app.get("/api/articles/{article_id}")
+async def get_article_detail(article_id: int):
+    """Retourne l'article complet avec son texte propre et ses tags pour le lecteur immersif."""
+    conn = get_db_connection()
+    try:
+        row = conn.execute("""
+            SELECT 
+                a.*, k.color as keyword_color, k.category as keyword_category
+            FROM articles a
+            LEFT JOIN keywords k ON a.keyword_id = k.id
+            WHERE a.id = ?
+        """, (article_id,)).fetchone()
+
+        if not row:
+            raise HTTPException(status_code=404, detail="Article introuvable.")
+
+        # Marquer comme lu
+        conn.execute("UPDATE articles SET is_read = 1 WHERE id = ?", (article_id,))
+        conn.commit()
+
+        article = dict(row)
+        article["published_relative"] = format_relative_date(article.get("published_at", ""))
+
+        # Tags de l'article
+        tags_rows = conn.execute("""
+            SELECT t.id, t.name, t.color
+            FROM tags t
+            JOIN article_tags at ON at.tag_id = t.id
+            WHERE at.article_id = ?
+            ORDER BY t.name ASC
+        """, (article_id,)).fetchall()
+        article["tags"] = [dict(t) for t in tags_rows]
+
+        return article
+    finally:
+        conn.close()
+
+
+@app.post("/api/articles/{article_id}/bookmark")
+async def toggle_article_bookmark(article_id: int):
+    """Bascule le statut favori / sélection pour la revue de presse (⭐)."""
+    conn = get_db_connection()
+    try:
+        row = conn.execute("SELECT id, is_bookmarked FROM articles WHERE id = ?", (article_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Article introuvable.")
+        
+        new_val = 0 if row["is_bookmarked"] else 1
+        conn.execute("UPDATE articles SET is_bookmarked = ? WHERE id = ?", (new_val, article_id))
+        conn.commit()
+        return {
+            "id": article_id,
+            "is_bookmarked": bool(new_val),
+            "message": "Article retenu pour la revue de presse" if new_val else "Article retiré de la revue"
+        }
+    finally:
+        conn.close()
+
+
+@app.post("/api/articles/mark-all-read")
+async def mark_all_articles_read(keyword_id: Optional[int] = None):
+    """Marque tous les articles (ou ceux d'un mot-clé) comme lus (raccourci Shift+A)."""
+    conn = get_db_connection()
+    try:
+        if keyword_id:
+            conn.execute("UPDATE articles SET is_read = 1 WHERE keyword_id = ?", (keyword_id,))
+        else:
+            conn.execute("UPDATE articles SET is_read = 1")
+        conn.commit()
+        return {"message": "Tous les articles ont été marqués comme lus."}
+    finally:
+        conn.close()
+
+
+@app.post("/api/sync")
+async def trigger_sync(background_tasks: BackgroundTasks):
+    """Déclenche manuellement une synchronisation globale de tous les mots-clés actifs."""
+    background_tasks.add_task(run_sync_all_active_keywords)
+    return {"message": "Synchronisation globale lancée en arrière-plan.", "status": "processing"}
+
+
+@app.post("/api/backup")
+async def trigger_backup():
+    """Déclenche une sauvegarde SQLite immédiate."""
+    backup_path = backup_database()
+    return {"message": "Sauvegarde SQLite réussie.", "backup_file": os.path.basename(backup_path)}
+
+
+@app.post("/api/purge")
+async def trigger_purge(hours: int = 48):
+    """Déclenche manuellement la purge 48h (protège les favoris)."""
+    count = purge_old_articles(hours)
+    return {"message": f"Purge effectuée : {count} article(s) supprimé(s).", "deleted_count": count}
+
+
+@app.post("/api/maintenance/clean-garbage")
+async def clean_garbage_articles():
+    """Élimine tous les faux articles et segments vidéo tronqués (TF1+, tirets)."""
+    conn = get_db_connection()
+    try:
+        res = conn.execute("""
+            DELETE FROM articles
+            WHERE title LIKE '%- - TF1%'
+               OR title LIKE '%TF1+%'
+               OR title LIKE '%tf1.fr%'
+               OR trim(title) = '-'
+               OR trim(title) = '- -'
+               OR length(trim(title)) < 10
+        """)
+        deleted = res.rowcount
+        conn.commit()
+        return {"message": f"{deleted} faux article(s) ou déchet(s) supprimé(s).", "deleted": deleted}
+    finally:
+        conn.close()
+
+
+@app.post("/api/maintenance/sanitize-consent")
+async def trigger_sanitize_consent():
+    """Assainit rétroactivement tous les articles pollués par le bandeau RGPD Google Consent."""
+    cleaned = sanitize_existing_articles_in_db()
+    return {
+        "message": f"{cleaned} article(s) assaini(s) avec succès. Bandeau Google Consent éliminé.",
+        "cleaned_count": cleaned
+    }
+

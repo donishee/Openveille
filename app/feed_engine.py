@@ -1,0 +1,389 @@
+"""
+Module d'ingénierie des flux RSS pour OpenVeille Desk.
+Fournit :
+1. Découverte automatique universelle de flux (RSS Auto-Discovery) inspirée de Miniflux & FreshRSS
+2. Extraction de métadonnées et favicons haute fidélité
+3. Parser et Générateur de listes OPML 2.0 (compatible Inoreader, Feedly)
+4. Catalogue officiel des sources stratégiques de la Corne de l'Afrique & Mer Rouge
+"""
+
+import logging
+import re
+import urllib.parse
+import xml.etree.ElementTree as ET
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional, Tuple
+
+import feedparser
+import httpx
+from bs4 import BeautifulSoup
+
+logger = logging.getLogger("openveille.feed_engine")
+
+USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36 OpenVeille/1.2"
+
+# Catalogue d'élite régional et géopolitique pré-qualifié
+CURATED_SOURCES_CATALOG = [
+    {
+        "name": "La Nation Djibouti",
+        "category": "Presse Nationale",
+        "region": "Djibouti",
+        "color": "#2563eb",
+        "feed_url": "https://www.lanation.dj/feed/",
+        "site_url": "https://www.lanation.dj",
+        "description": "Quotidien national officiel de la République de Djibouti."
+    },
+    {
+        "name": "Addis Standard",
+        "category": "Presse Régionale",
+        "region": "Éthiopie",
+        "color": "#f59e0b",
+        "feed_url": "https://addisstandard.com/feed/",
+        "site_url": "https://addisstandard.com",
+        "description": "Média de référence indépendant couvrant la politique, les conflits et l'économie en Éthiopie."
+    },
+    {
+        "name": "Garowe Online",
+        "category": "Presse Régionale",
+        "region": "Somalie",
+        "color": "#10b981",
+        "feed_url": "https://garoweonline.com/en/feed",
+        "site_url": "https://garoweonline.com",
+        "description": "Portail d'actualité somalienne et du Puntland, analyses politiques et sécuritaires."
+    },
+    {
+        "name": "Somaliland Chronicle",
+        "category": "Presse Régionale",
+        "region": "Somaliland",
+        "color": "#ec4899",
+        "feed_url": "https://somalilandchronicle.com/feed/",
+        "site_url": "https://somalilandchronicle.com",
+        "description": "Journalisme d'investigation et actualités diplomatiques et portuaires du Somaliland (Berbera)."
+    },
+    {
+        "name": "Borkena",
+        "category": "Presse Régionale",
+        "region": "Éthiopie",
+        "color": "#d97706",
+        "feed_url": "https://borkena.com/feed/",
+        "site_url": "https://borkena.com",
+        "description": "Actualités politiques et de sécurité sur l'Éthiopie et la diaspora."
+    },
+    {
+        "name": "gCaptain Maritime News",
+        "category": "Sécurité Maritime",
+        "region": "Mer Rouge",
+        "color": "#ef4444",
+        "feed_url": "https://gcaptain.com/feed/",
+        "site_url": "https://gcaptain.com",
+        "description": "Leader mondial du renseignement maritime, attaques Houthis en Mer Rouge et détroit de Bab-el-Mandeb."
+    },
+    {
+        "name": "RFI Afrique",
+        "category": "International",
+        "region": "Afrique",
+        "color": "#dc2626",
+        "feed_url": "https://www.rfi.fr/fr/afrique/rss",
+        "site_url": "https://www.rfi.fr/fr/afrique/",
+        "description": "Dépêches et correspondants permanents de Radio France Internationale sur le continent."
+    },
+    {
+        "name": "France 24 Afrique",
+        "category": "International",
+        "region": "Afrique",
+        "color": "#0284c7",
+        "feed_url": "https://www.france24.com/fr/afrique/rss",
+        "site_url": "https://www.france24.com/fr/afrique/",
+        "description": "Fil d'actualité continue Afrique de France 24."
+    },
+    {
+        "name": "BBC News Africa",
+        "category": "International",
+        "region": "Afrique",
+        "color": "#b91c1c",
+        "feed_url": "https://feeds.bbci.co.uk/news/world/africa/rss.xml",
+        "site_url": "https://www.bbc.com/news/world/africa",
+        "description": "Desk Afrique du service mondial de la BBC en langue anglaise."
+    },
+    {
+        "name": "The EastAfrican",
+        "category": "Presse Régionale",
+        "region": "Afrique de l'Est",
+        "color": "#059669",
+        "feed_url": "https://www.theeastafrican.co.ke/rss.xml",
+        "site_url": "https://www.theeastafrican.co.ke",
+        "description": "Hebdomadaire économique et géopolitique majeur d'Afrique de l'Est (Kenya, Éthiopie, Somalie)."
+    },
+    {
+        "name": "Al Jazeera English",
+        "category": "International",
+        "region": "Moyen-Orient & Corne",
+        "color": "#ea580c",
+        "feed_url": "https://www.aljazeera.com/xml/rss/all.xml",
+        "site_url": "https://www.aljazeera.com",
+        "description": "Couverture mondiale et approfondie du Moyen-Orient, Yémen et Corne de l'Afrique."
+    },
+    {
+        "name": "Arab News",
+        "category": "Presse Régionale",
+        "region": "Moyen-Orient",
+        "color": "#16a34a",
+        "feed_url": "https://www.arabnews.com/rss.xml",
+        "site_url": "https://www.arabnews.com",
+        "description": "Quotidien de référence saoudien anglophone couvrant la mer Rouge, le Yémen et la région."
+    }
+]
+
+
+def extract_favicon_url(soup: BeautifulSoup, base_url: str) -> str:
+    """Extrait l'URL du favicon depuis le HTML ou utilise le service haute résolution Google S2."""
+    domain = urllib.parse.urlparse(base_url).netloc
+    default_favicon = f"https://www.google.com/s2/favicons?domain={domain}&sz=64"
+    if not soup:
+        return default_favicon
+
+    icon_link = soup.find("link", rel=lambda x: x and any(r in x.lower() for r in ["icon", "shortcut icon", "apple-touch-icon"]))
+    if icon_link and icon_link.get("href"):
+        href = icon_link.get("href").strip()
+        return urllib.parse.urljoin(base_url, href)
+
+    return default_favicon
+
+
+async def discover_feeds(raw_url: str) -> Dict[str, Any]:
+    """
+    Découvre automatiquement les flux RSS/Atom à partir de n'importe quelle adresse web.
+    Inspiré de Miniflux POST /v1/discover :
+    1. Teste si l'URL est directement un flux
+    2. Sinon parse le HTML pour trouver les balises <link rel="alternate">
+    3. Si absentes, teste les chemins heuristiques (/feed, /rss, /rss.xml, /atom.xml)
+    4. Récupère un échantillon des 5 derniers articles pour prévisualisation immédiate
+    """
+    target_url = raw_url.strip()
+    if not target_url.startswith(("http://", "https://")):
+        target_url = "https://" + target_url
+
+    headers = {
+        "User-Agent": USER_AGENT,
+        "Accept": "text/html,application/xhtml+xml,application/xml,application/rss+xml,application/atom+xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7",
+    }
+
+    try:
+        async with httpx.AsyncClient(headers=headers, timeout=12.0, follow_redirects=True, verify=False) as client:
+            resp = await client.get(target_url)
+            final_url = str(resp.url)
+            content_type = resp.headers.get("content-type", "").lower()
+            body_text = resp.text
+
+            # CAS 1 : L'URL pointait déjà directement vers un flux XML/RSS
+            is_direct_feed = any(t in content_type for t in ["rss", "atom", "xml"]) or body_text.strip().startswith(("<?xml", "<rss", "<feed"))
+            if is_direct_feed:
+                parsed = feedparser.parse(body_text)
+                if parsed.entries or parsed.feed.get("title"):
+                    feed_title = parsed.feed.get("title", urllib.parse.urlparse(final_url).netloc)
+                    feed_desc = parsed.feed.get("description", "")
+                    site_link = parsed.feed.get("link", final_url)
+                    sample = _extract_sample_articles(parsed, limit=5)
+                    domain = urllib.parse.urlparse(site_link).netloc
+                    return {
+                        "success": True,
+                        "site_url": site_link,
+                        "site_title": feed_title,
+                        "favicon_url": f"https://www.google.com/s2/favicons?domain={domain}&sz=64",
+                        "discovered_feeds": [
+                            {
+                                "name": feed_title,
+                                "feed_url": final_url,
+                                "type": "rss",
+                                "description": feed_desc,
+                                "entries_count": len(parsed.entries),
+                                "sample_articles": sample
+                            }
+                        ]
+                    }
+
+            # CAS 2 : C'est une page HTML -> Découverte via balises <link rel="alternate">
+            soup = BeautifulSoup(body_text, "html.parser")
+            site_title = ""
+            if soup.title and soup.title.string:
+                site_title = soup.title.string.strip()
+            if not site_title:
+                og_name = soup.find("meta", property="og:site_name")
+                if og_name and og_name.get("content"):
+                    site_title = og_name.get("content").strip()
+            if not site_title:
+                site_title = urllib.parse.urlparse(final_url).netloc
+
+            favicon_url = extract_favicon_url(soup, final_url)
+
+            # Recherche des liens de flux dans le DOM
+            candidate_links: List[Tuple[str, str, str]] = []
+            for link_tag in soup.find_all("link", rel=lambda r: r and "alternate" in r.lower()):
+                mime = link_tag.get("type", "").lower()
+                href = link_tag.get("href", "").strip()
+                title = link_tag.get("title", "").strip() or site_title
+                if any(m in mime for m in ["rss", "atom", "xml", "json"]):
+                    full_href = urllib.parse.urljoin(final_url, href)
+                    candidate_links.append((title, full_href, mime))
+
+            # CAS 3 : Fallback heuristique si aucune balise <link> n'est déclarée
+            if not candidate_links:
+                heuristic_paths = ["/feed", "/feed/", "/rss", "/rss.xml", "/atom.xml", "/?feed=rss2"]
+                base_root = f"{urllib.parse.urlparse(final_url).scheme}://{urllib.parse.urlparse(final_url).netloc}"
+                for path in heuristic_paths:
+                    test_feed_url = urllib.parse.urljoin(base_root, path)
+                    try:
+                        probe_resp = await client.get(test_feed_url)
+                        if probe_resp.status_code == 200:
+                            probe_parsed = feedparser.parse(probe_resp.text)
+                            if probe_parsed.entries or probe_parsed.feed.get("title"):
+                                title = probe_parsed.feed.get("title", site_title)
+                                candidate_links.append((title, test_feed_url, "rss"))
+                                break
+                    except Exception:
+                        continue
+
+            # Validation de chaque flux trouvé et extraction des échantillons
+            discovered_feeds = []
+            seen_feed_urls = set()
+
+            for title, f_url, mime in candidate_links:
+                if f_url in seen_feed_urls:
+                    continue
+                seen_feed_urls.add(f_url)
+
+                try:
+                    f_resp = await client.get(f_url)
+                    if f_resp.status_code == 200:
+                        parsed = feedparser.parse(f_resp.text)
+                        if parsed.entries or parsed.feed.get("title"):
+                            actual_title = parsed.feed.get("title") or title or site_title
+                            sample = _extract_sample_articles(parsed, limit=5)
+                            discovered_feeds.append({
+                                "name": actual_title,
+                                "feed_url": f_url,
+                                "type": "atom" if "atom" in mime else "rss",
+                                "description": parsed.feed.get("description", ""),
+                                "entries_count": len(parsed.entries),
+                                "sample_articles": sample
+                            })
+                except Exception as e:
+                    logger.debug(f"Erreur validation flux {f_url} : {e}")
+
+            if discovered_feeds:
+                return {
+                    "success": True,
+                    "site_url": final_url,
+                    "site_title": site_title,
+                    "favicon_url": favicon_url,
+                    "discovered_feeds": discovered_feeds
+                }
+            else:
+                return {
+                    "success": False,
+                    "site_url": final_url,
+                    "site_title": site_title,
+                    "message": "Aucun flux RSS ou Atom détecté sur cette adresse web."
+                }
+
+    except Exception as e:
+        logger.error(f"Échec auto-discovery sur {target_url} : {e}")
+        return {
+            "success": False,
+            "site_url": target_url,
+            "message": f"Impossible d'interroger le site web : {str(e)}"
+        }
+
+
+def _extract_sample_articles(parsed_feed: Any, limit: int = 5) -> List[Dict[str, str]]:
+    """Extrait les derniers articles pour alimenter la vue de prévisualisation instantanée."""
+    samples = []
+    for entry in parsed_feed.entries[:limit]:
+        title = entry.get("title", "Sans titre")
+        link = entry.get("link", "")
+        published = entry.get("published", "")
+        summary = entry.get("summary", "")
+        if summary:
+            # Nettoyer un peu le HTML sommaire
+            summary = re.sub(r"<[^>]+>", "", summary).strip()[:180]
+        samples.append({
+            "title": title,
+            "link": link,
+            "published": published,
+            "summary": summary
+        })
+    return samples
+
+
+def parse_opml_content(xml_text: str) -> List[Dict[str, Any]]:
+    """
+    Parse un fichier OPML 2.0 (exporté d'Inoreader ou Feedly).
+    Extrait tous les flux <outline type="rss" xmlUrl="..."> en conservant les dossiers/catégories.
+    """
+    feeds = []
+    try:
+        root = ET.fromstring(xml_text)
+        body = root.find("body")
+        if body is None:
+            body = root
+
+        def walk_outlines(parent_element, current_category: str):
+            for outline in parent_element.findall("outline"):
+                xml_url = outline.get("xmlUrl") or outline.get("xmlurl")
+                text = outline.get("text") or outline.get("title") or "Source inconnue"
+                html_url = outline.get("htmlUrl") or outline.get("htmlurl")
+
+                if xml_url:
+                    feeds.append({
+                        "name": text,
+                        "feed_url": xml_url.strip(),
+                        "site_url": html_url.strip() if html_url else None,
+                        "category": current_category
+                    })
+                else:
+                    # C'est un dossier / une catégorie parente
+                    cat_name = text or current_category
+                    walk_outlines(outline, cat_name)
+
+        walk_outlines(body, "Général")
+    except Exception as e:
+        logger.error(f"Erreur lors du parsing OPML : {e}")
+        raise ValueError(f"Fichier OPML invalide ou corrompu : {str(e)}")
+
+    return feeds
+
+
+def generate_opml_content(sources: List[Dict[str, Any]]) -> str:
+    """Génère un export standard OPML 2.0 à partir des sources configurées dans OpenVeille."""
+    now_str = datetime.now(timezone.utc).strftime("%a, %d %b %Y %H:%M:%S GMT")
+    
+    # Regrouper par catégorie
+    categorized: Dict[str, List[Dict[str, Any]]] = {}
+    for s in sources:
+        cat = s.get("category") or "Général"
+        categorized.setdefault(cat, []).append(s)
+
+    lines = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<opml version="2.0">',
+        '  <head>',
+        '    <title>OpenVeille — Export des Abonnements et Flux de Renseignement</title>',
+        f'    <dateCreated>{now_str}</dateCreated>',
+        '    <docs>http://opml.org/spec2.opml</docs>',
+        '  </head>',
+        '  <body>'
+    ]
+
+    for cat_name, items in categorized.items():
+        lines.append(f'    <outline text="{ET.canonicalize(cat_name) if hasattr(ET, "canonicalize") else cat_name}" title="{cat_name}">')
+        for it in items:
+            title = it.get("name", "Source").replace('"', '&quot;')
+            xml_url = (it.get("feed_url") or "").replace('"', '&quot;')
+            html_url = (it.get("site_url") or "").replace('"', '&quot;')
+            lines.append(f'      <outline type="rss" text="{title}" title="{title}" xmlUrl="{xml_url}" htmlUrl="{html_url}"/>')
+        lines.append('    </outline>')
+
+    lines.append('  </body>')
+    lines.append('</opml>')
+    return "\n".join(lines)

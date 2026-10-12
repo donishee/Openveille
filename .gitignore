@@ -1,0 +1,21 @@
+# SQLite database files and runtime data
+data/
+veille.db
+*.db
+*.db-shm
+*.db-wal
+backups/
+
+# Python virtual environment and cache
+venv/
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Development, scratch and log files
+scratch/
+*.log
+.DS_Store
+.env
