@@ -28,6 +28,8 @@ document.addEventListener("DOMContentLoaded", () => {
     folders: [], // Liste des dossiers
     tags: [], // Liste des tags
     rules: [], // Liste des règles d'automatisation
+    savedViews: [], // Liste des vues personnalisées sauvegardées (Inoreader Pro)
+    activeSavedViewId: null, // ID de la vue sauvegardée active
     stats: null,
     articles: [],
     totalCount: 0,
@@ -58,6 +60,30 @@ document.addEventListener("DOMContentLoaded", () => {
   const btnOpenNewFolderModal = document.getElementById("btnOpenNewFolderModal");
   const btnOpenNewTagModal = document.getElementById("btnOpenNewTagModal");
   const btnOpenRulesModal = document.getElementById("openRulesModalBtn");
+
+  // Vues Sauvegardées (Saved Views)
+  const sidebarSavedViewsList = document.getElementById("sidebarSavedViewsList");
+  const btnOpenSaveViewModal = document.getElementById("btnOpenSaveViewModal");
+  const btnSaveCurrentViewBar = document.getElementById("btnSaveCurrentViewBar");
+  const modalSaveView = document.getElementById("modalSaveView");
+  const closeSaveViewModalBtn = document.getElementById("closeSaveViewModalBtn");
+  const cancelSaveViewBtn = document.getElementById("cancelSaveViewBtn");
+  const saveViewForm = document.getElementById("saveViewForm");
+  const saveViewName = document.getElementById("saveViewName");
+  const viewIconPicker = document.getElementById("viewIconPicker");
+  const viewFiltersPreview = document.getElementById("viewFiltersPreview");
+
+  // Modal Édition de Source
+  const modalEditSource = document.getElementById("modalEditSource");
+  const closeSourceEditModalBtn = document.getElementById("closeSourceEditModalBtn");
+  const cancelSourceEditBtn = document.getElementById("cancelSourceEditBtn");
+  const editSourceForm = document.getElementById("editSourceForm");
+  const editSourceId = document.getElementById("editSourceId");
+  const editSourceName = document.getElementById("editSourceName");
+  const editSourceFeedUrl = document.getElementById("editSourceFeedUrl");
+  const editSourceSiteUrl = document.getElementById("editSourceSiteUrl");
+  const editSourceCategory = document.getElementById("editSourceCategory");
+  const editSourceFolder = document.getElementById("editSourceFolder");
 
   // Panneau de lecture immédiat et ergonomique (Volet latéral / 3e colonne)
   const readerPane = document.getElementById("readerPane");
@@ -2230,6 +2256,8 @@ document.addEventListener("DOMContentLoaded", () => {
     document.querySelectorAll(".sidebar-tag-item").forEach(el => el.classList.remove("active"));
     document.querySelectorAll(".sidebar-nav-item[data-engine]").forEach(el => el.classList.remove("active"));
     document.querySelectorAll(".sidebar-folders-tree .sidebar-nav-item").forEach(el => el.classList.remove("active"));
+    document.querySelectorAll(".sidebar-saved-view-item").forEach(el => el.classList.remove("active"));
+    state.activeSavedViewId = null;
   }
 
   function renderSidebarFolders() {
@@ -2382,6 +2410,355 @@ document.addEventListener("DOMContentLoaded", () => {
       } catch (e) {
         showToast("Erreur réseau", "error");
       }
+    });
+  }
+
+  // --------------------------------------------------------------------------
+  // CHARGEMENT & GESTION DES VUES SAUVEGARDÉES (SAVED VIEWS / INOREADER PRO)
+  // --------------------------------------------------------------------------
+  let selectedSavedViewIcon = "🔖";
+
+  async function loadSavedViews() {
+    try {
+      const resp = await fetch("/api/saved-views");
+      if (!resp.ok) return;
+      state.savedViews = await resp.json();
+      renderSavedViews();
+    } catch (e) {
+      console.error("Erreur chargement des vues sauvegardées:", e);
+    }
+  }
+
+  function renderSavedViews() {
+    if (!sidebarSavedViewsList) return;
+    sidebarSavedViewsList.replaceChildren();
+
+    if (!state.savedViews || state.savedViews.length === 0) {
+      const empty = document.createElement("div");
+      empty.style.cssText = "padding: 6px 12px; font-size: 0.78rem; color: var(--text-muted); font-style: italic;";
+      empty.textContent = "Aucune vue enregistrée.";
+      sidebarSavedViewsList.appendChild(empty);
+      return;
+    }
+
+    state.savedViews.forEach(view => {
+      const item = document.createElement("div");
+      item.className = `sidebar-saved-view-item ${state.activeSavedViewId === view.id ? "active" : ""}`;
+      item.title = `Charger la vue « ${view.name} »`;
+
+      const iconSpan = document.createElement("span");
+      iconSpan.className = "saved-view-icon";
+      iconSpan.textContent = view.icon || "🔖";
+
+      const labelSpan = document.createElement("span");
+      labelSpan.className = "saved-view-label";
+      labelSpan.textContent = view.name;
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "btn-del-saved-view";
+      delBtn.title = `Supprimer la vue « ${view.name} »`;
+      delBtn.textContent = "✕";
+      delBtn.addEventListener("click", async (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (confirm(`Supprimer la vue sauvegardée « ${view.name} » ?`)) {
+          try {
+            const delRes = await fetch(`/api/saved-views/${view.id}`, { method: "DELETE" });
+            if (delRes.ok) {
+              showToast(`Vue « ${view.name} » supprimée.`, "info");
+              if (state.activeSavedViewId === view.id) state.activeSavedViewId = null;
+              loadSavedViews();
+            }
+          } catch (err) {
+            showToast("Erreur lors de la suppression de la vue.", "error");
+          }
+        }
+      });
+
+      item.appendChild(iconSpan);
+      item.appendChild(labelSpan);
+      item.appendChild(delBtn);
+
+      item.addEventListener("click", (e) => {
+        e.preventDefault();
+        applySavedView(view);
+      });
+
+      sidebarSavedViewsList.appendChild(item);
+    });
+  }
+
+  function applySavedView(view) {
+    try {
+      const filters = typeof view.filters_json === "string" ? JSON.parse(view.filters_json) : (view.filters_json || {});
+      
+      resetNavActiveStates();
+      state.activeSavedViewId = view.id;
+
+      if (filters.period) state.period = filters.period;
+      if (filters.timeFilter) state.period = filters.timeFilter;
+      state.engine = filters.engine || "";
+      state.folderId = filters.folderId || null;
+      state.sourceId = filters.sourceId || "";
+      state.tagId = filters.tagId || null;
+      state.keywordId = filters.keywordId || "";
+      state.search = filters.search || filters.searchQuery || "";
+      state.bookmarkedOnly = Boolean(filters.bookmarkedOnly);
+      state.unreadOnly = Boolean(filters.unreadOnly);
+      state.page = 1;
+
+      // Actualiser les pilules de temps
+      document.querySelectorAll(".time-pill").forEach(pill => {
+        pill.classList.toggle("active", pill.dataset.period === state.period);
+      });
+
+      // Mettre à jour la barre de recherche
+      if (searchInput) searchInput.value = state.search;
+      if (clearSearchBtn) clearSearchBtn.style.display = state.search ? "block" : "none";
+
+      // Titre dynamique
+      if (currentFeedTitle) {
+        currentFeedTitle.textContent = `${view.icon || "🔖"} ${view.name}`;
+      }
+
+      renderSavedViews();
+      showToast(`Vue « ${view.name} » activée.`, "info");
+      loadArticles(true);
+    } catch (err) {
+      console.error("Erreur lors de l'application de la vue:", err);
+      showToast("Impossible d'appliquer cette vue.", "error");
+    }
+  }
+
+  function openSaveViewModal() {
+    if (!modalSaveView) return;
+    
+    // Génération automatique d'un libellé clair
+    const parts = [];
+    if (state.engine) {
+      const engMap = { google: "Google News", bing: "Bing News", yahoo: "Yahoo News", direct: "Direct RSS" };
+      parts.push(engMap[state.engine] || state.engine);
+    }
+    if (state.folderId) {
+      const folder = (state.folders || []).find(f => String(f.id) === String(state.folderId));
+      if (folder) parts.push(folder.name);
+    }
+    if (state.sourceId) {
+      const src = (state.sources || []).find(s => String(s.id) === String(state.sourceId));
+      if (src) parts.push(src.name);
+    }
+    if (state.search) {
+      parts.push(`"${state.search}"`);
+    }
+    if (state.period && state.period !== "all") {
+      parts.push(state.period);
+    }
+    if (state.bookmarkedOnly) parts.push("Favoris");
+    if (state.unreadOnly) parts.push("Non lus");
+
+    if (saveViewName) {
+      saveViewName.value = parts.length > 0 ? parts.join(" • ") : "Ma vue personnalisée";
+    }
+
+    if (viewFiltersPreview) {
+      viewFiltersPreview.replaceChildren();
+      const tags = [];
+      tags.push(`Période : ${state.period || "24h"}`);
+      if (state.engine) tags.push(`Moteur : ${state.engine.toUpperCase()}`);
+      if (state.folderId) {
+        const folder = (state.folders || []).find(f => String(f.id) === String(state.folderId));
+        tags.push(`Dossier : ${folder ? folder.name : state.folderId}`);
+      }
+      if (state.sourceId) {
+        const src = (state.sources || []).find(s => String(s.id) === String(state.sourceId));
+        tags.push(`Source : ${src ? src.name : state.sourceId}`);
+      }
+      if (state.search) tags.push(`Recherche : ${state.search}`);
+      if (state.unreadOnly) tags.push("Filtre : Non lus");
+      if (state.bookmarkedOnly) tags.push("Filtre : Revue / Favoris");
+
+      tags.forEach(t => {
+        const span = document.createElement("span");
+        span.className = "filter-preview-tag";
+        span.textContent = t;
+        viewFiltersPreview.appendChild(span);
+      });
+    }
+
+    modalSaveView.style.display = "flex";
+  }
+
+  function closeSaveViewModal() {
+    if (modalSaveView) modalSaveView.style.display = "none";
+  }
+
+  if (viewIconPicker) {
+    viewIconPicker.querySelectorAll(".icon-chip").forEach(chip => {
+      chip.addEventListener("click", () => {
+        viewIconPicker.querySelectorAll(".icon-chip").forEach(c => c.classList.remove("active"));
+        chip.classList.add("active");
+        selectedSavedViewIcon = chip.dataset.icon || "🔖";
+      });
+    });
+  }
+
+  if (saveViewForm) {
+    saveViewForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const name = saveViewName.value.trim();
+      if (!name) return;
+
+      const filters = {
+        period: state.period,
+        engine: state.engine,
+        folderId: state.folderId,
+        sourceId: state.sourceId,
+        tagId: state.tagId,
+        keywordId: state.keywordId,
+        search: state.search,
+        unreadOnly: state.unreadOnly,
+        bookmarkedOnly: state.bookmarkedOnly
+      };
+
+      const payload = {
+        name: name,
+        icon: selectedSavedViewIcon,
+        filters_json: JSON.stringify(filters),
+        position: (state.savedViews || []).length
+      };
+
+      const btn = document.getElementById("confirmSaveViewBtn");
+      const origText = btn ? btn.innerHTML : "";
+      if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = "<span>Enregistrement...</span>";
+      }
+
+      try {
+        const res = await fetch("/api/saved-views", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload)
+        });
+        if (res.ok) {
+          const newView = await res.json();
+          showToast(`Vue « ${name} » mémorisée dans la barre latérale !`, "info");
+          closeSaveViewModal();
+          await loadSavedViews();
+          state.activeSavedViewId = newView.id;
+          renderSavedViews();
+        } else {
+          showToast("Erreur lors de l'enregistrement de la vue.", "error");
+        }
+      } catch (err) {
+        showToast("Erreur réseau.", "error");
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.innerHTML = origText;
+        }
+      }
+    });
+  }
+
+  if (closeSaveViewModalBtn) closeSaveViewModalBtn.addEventListener("click", closeSaveViewModal);
+  if (cancelSaveViewBtn) cancelSaveViewBtn.addEventListener("click", closeSaveViewModal);
+  if (modalSaveView) {
+    modalSaveView.addEventListener("click", (e) => {
+      if (e.target === modalSaveView) closeSaveViewModal();
+    });
+  }
+  if (btnOpenSaveViewModal) btnOpenSaveViewModal.addEventListener("click", openSaveViewModal);
+  if (btnSaveCurrentViewBar) btnSaveCurrentViewBar.addEventListener("click", openSaveViewModal);
+
+  // --------------------------------------------------------------------------
+  // MODAL ÉDITION EN DIRECT D'UNE SOURCE (INOREADER PRO)
+  // --------------------------------------------------------------------------
+  function openSourceEditModal(src) {
+    if (!modalEditSource) return;
+    editSourceId.value = src.id;
+    editSourceName.value = src.name || "";
+    editSourceFeedUrl.value = src.feed_url || "";
+    editSourceSiteUrl.value = src.site_url || "";
+    editSourceCategory.value = src.category || "Général";
+
+    if (editSourceFolder) {
+      editSourceFolder.replaceChildren();
+      const optNone = document.createElement("option");
+      optNone.value = "";
+      optNone.textContent = "(Aucun dossier / Hors dossier)";
+      editSourceFolder.appendChild(optNone);
+
+      (state.folders || []).forEach(f => {
+        const opt = document.createElement("option");
+        opt.value = f.id;
+        opt.textContent = `📁 ${f.name}`;
+        if (src.folder_id && String(src.folder_id) === String(f.id)) {
+          opt.selected = true;
+        }
+        editSourceFolder.appendChild(opt);
+      });
+    }
+
+    modalEditSource.style.display = "flex";
+  }
+
+  function closeSourceEditModal() {
+    if (modalEditSource) modalEditSource.style.display = "none";
+  }
+
+  if (editSourceForm) {
+    editSourceForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const sId = editSourceId.value;
+      if (!sId) return;
+
+      const payload = {
+        name: editSourceName.value.trim(),
+        feed_url: editSourceFeedUrl.value.trim(),
+        site_url: editSourceSiteUrl.value.trim() || null,
+        category: editSourceCategory.value,
+        folder_id: editSourceFolder.value ? parseInt(editSourceFolder.value, 10) : 0
+      };
+
+      const btn = document.getElementById("saveSourceEditBtn");
+      const origText = btn ? btn.innerHTML : "";
+      if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = "<span>Enregistrement...</span>";
+      }
+
+      try {
+        const res = await fetch(`/api/sources/${sId}`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+        if (res.ok) {
+          showToast(`Source « ${payload.name} » mise à jour avec succès.`, "info");
+          closeSourceEditModal();
+          await Promise.all([loadSources(), loadFolders(), loadArticles(true)]);
+        } else {
+          showToast(data.detail || "Erreur lors de la mise à jour de la source.", "error");
+        }
+      } catch (err) {
+        showToast("Erreur réseau lors de la mise à jour.", "error");
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.innerHTML = origText;
+        }
+      }
+    });
+  }
+
+  if (closeSourceEditModalBtn) closeSourceEditModalBtn.addEventListener("click", closeSourceEditModal);
+  if (cancelSourceEditBtn) cancelSourceEditBtn.addEventListener("click", closeSourceEditModal);
+  if (modalEditSource) {
+    modalEditSource.addEventListener("click", (e) => {
+      if (e.target === modalEditSource) closeSourceEditModal();
     });
   }
 
@@ -3402,6 +3779,12 @@ document.addEventListener("DOMContentLoaded", () => {
       titleLink.style.cssText = "color: #fff; font-weight: 600; text-decoration: none;";
       titleLink.title = src.feed_url;
       nameWrap.appendChild(titleLink);
+      if (src.folder_name) {
+        const folderBadge = document.createElement("span");
+        folderBadge.style.cssText = "display: inline-block; margin-left: 6px; font-size: 0.7rem; padding: 1px 6px; border-radius: 3px; background: rgba(59,130,246,0.15); color: #93c5fd; border: 1px solid rgba(59,130,246,0.25);";
+        folderBadge.textContent = "📁 " + src.folder_name;
+        nameWrap.appendChild(folderBadge);
+      }
       tdName.appendChild(nameWrap);
 
       // Colonne Catégorie
@@ -3467,6 +3850,18 @@ document.addEventListener("DOMContentLoaded", () => {
         }
       });
       tdActions.appendChild(btnToggle);
+
+      const btnEdit = document.createElement("button");
+      btnEdit.type = "button";
+      btnEdit.className = "btn-table-action";
+      btnEdit.title = `Modifier « ${src.name} » (Nom, URL, Dossier)`;
+      btnEdit.textContent = "✏️";
+      btnEdit.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        openSourceEditModal(src);
+      });
+      tdActions.appendChild(btnEdit);
 
       const btnDel = document.createElement("button");
       btnDel.type = "button";
@@ -3897,7 +4292,7 @@ document.addEventListener("DOMContentLoaded", () => {
     if (now - lastTabFocusTime > 20000) {
       lastTabFocusTime = now;
       // Rafraîchir les dépêches silencieusement
-      await Promise.all([loadArticles(true), loadKeywords(), loadSources(), loadFolders(), loadTags(), loadStats()]);
+      await Promise.all([loadArticles(true), loadKeywords(), loadSources(), loadFolders(), loadTags(), loadStats(), loadSavedViews()]);
       // Déclencher une collecte d'arrière-plan
       triggerBackgroundSync();
     }
@@ -3917,6 +4312,7 @@ document.addEventListener("DOMContentLoaded", () => {
   loadFolders();
   loadTags();
   loadRules();
+  loadSavedViews();
   loadArticles();
   loadStats();
   triggerBackgroundSync();

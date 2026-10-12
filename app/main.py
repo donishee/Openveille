@@ -203,6 +203,31 @@ class RuleUpdate(BaseModel):
     is_active: Optional[int] = None
 
 
+class UpdateSourcePayload(BaseModel):
+    name: Optional[str] = Field(None, min_length=1, max_length=100)
+    feed_url: Optional[str] = Field(None, min_length=5)
+    site_url: Optional[str] = None
+    favicon_url: Optional[str] = None
+    category: Optional[str] = Field(None, max_length=50)
+    color: Optional[str] = Field(None, max_length=10)
+    folder_id: Optional[int] = None
+    is_active: Optional[int] = None
+
+
+class SavedViewCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=100)
+    icon: Optional[str] = Field("🔖", max_length=30)
+    filters_json: str
+    position: Optional[int] = Field(0)
+
+
+class SavedViewUpdate(BaseModel):
+    name: Optional[str] = None
+    icon: Optional[str] = None
+    filters_json: Optional[str] = None
+    position: Optional[int] = None
+
+
 def format_relative_date(iso_date_str: str) -> str:
     """Transforme une date ISO UTC en chaîne relative française ('il y a 2h', 'hier')."""
     try:
@@ -515,6 +540,8 @@ async def list_sources():
             SELECT 
                 s.id, s.name, s.feed_url, s.site_url, s.favicon_url, s.category, s.color,
                 s.is_active, s.last_polled_at, s.last_error, s.consecutive_errors, s.created_at,
+                sf.folder_id as folder_id,
+                f.name as folder_name,
                 COUNT(a.id) as articles_count,
                 SUM(CASE WHEN a.is_bookmarked = 1 THEN 1 ELSE 0 END) as bookmarks_count,
                 SUM(CASE WHEN a.published_at >= ? THEN 1 ELSE 0 END) as articles_1h,
@@ -525,6 +552,8 @@ async def list_sources():
                 SUM(CASE WHEN a.published_at >= ? THEN 1 ELSE 0 END) as articles_7d,
                 SUM(CASE WHEN a.published_at >= ? THEN 1 ELSE 0 END) as articles_30d
             FROM sources s
+            LEFT JOIN source_folders sf ON sf.source_id = s.id
+            LEFT JOIN folders f ON f.id = sf.folder_id
             LEFT JOIN articles a ON a.source_id = s.id
             GROUP BY s.id
             ORDER BY s.is_active DESC, s.name ASC
@@ -570,6 +599,68 @@ async def create_source(payload: CreateSourcePayload, background_tasks: Backgrou
             "name": payload.name,
             "feed_url": payload.feed_url,
             "message": f"Source '{payload.name}' enregistrée avec succès. Première collecte lancée."
+        }
+    finally:
+        conn.close()
+
+
+@app.put("/api/sources/{source_id}")
+async def update_source(source_id: int, payload: UpdateSourcePayload):
+    """
+    Modifie en direct une source existante :
+    - Nom affiché
+    - URL du flux RSS / Atom
+    - URL du site web
+    - Catégorie
+    - Couleur
+    - Affectation de dossier (folder_id)
+    - Statut d'activation
+    """
+    conn = get_db_connection()
+    try:
+        source = conn.execute("SELECT id, name, feed_url FROM sources WHERE id = ?", (source_id,)).fetchone()
+        if not source:
+            raise HTTPException(status_code=404, detail="Source introuvable.")
+
+        updates = []
+        params = []
+        if payload.name is not None:
+            updates.append("name = ?")
+            params.append(payload.name.strip())
+        if payload.feed_url is not None:
+            updates.append("feed_url = ?")
+            params.append(payload.feed_url.strip())
+        if payload.site_url is not None:
+            updates.append("site_url = ?")
+            params.append(payload.site_url.strip() if payload.site_url else None)
+        if payload.favicon_url is not None:
+            updates.append("favicon_url = ?")
+            params.append(payload.favicon_url.strip() if payload.favicon_url else None)
+        if payload.category is not None:
+            updates.append("category = ?")
+            params.append(payload.category.strip())
+        if payload.color is not None:
+            updates.append("color = ?")
+            params.append(payload.color.strip())
+        if payload.is_active is not None:
+            updates.append("is_active = ?")
+            params.append(payload.is_active)
+
+        if updates:
+            params.append(source_id)
+            conn.execute(f"UPDATE sources SET {', '.join(updates)} WHERE id = ?", params)
+
+        # Gestion de l'affectation au dossier
+        if payload.folder_id is not None:
+            conn.execute("DELETE FROM source_folders WHERE source_id = ?", (source_id,))
+            if payload.folder_id > 0:
+                conn.execute("INSERT OR IGNORE INTO source_folders (source_id, folder_id) VALUES (?, ?)", (source_id, payload.folder_id))
+
+        conn.commit()
+        return {
+            "id": source_id,
+            "status": "updated",
+            "message": f"Source '{payload.name or source['name']}' mise à jour avec succès."
         }
     finally:
         conn.close()
@@ -920,6 +1011,44 @@ async def remove_source_from_folder(folder_id: int, source_id: int):
         return {"message": "Source détachée du dossier avec succès."}
     finally:
         conn.close()
+
+
+# -------------------------------------------------------------
+# ROUTES VUES SAUVEGARDÉES (SAVED VIEWS / INOREADER PRO)
+# -------------------------------------------------------------
+
+@app.get("/api/saved-views")
+async def api_list_saved_views():
+    """Retourne toutes les vues personnalisées sauvegardées."""
+    from app.database import get_saved_views
+    return get_saved_views()
+
+
+@app.post("/api/saved-views", status_code=status.HTTP_201_CREATED)
+async def api_create_saved_view(payload: SavedViewCreate):
+    """Enregistre une nouvelle vue personnalisée avec sa configuration de filtres."""
+    from app.database import create_saved_view
+    return create_saved_view(payload.name, payload.icon or "🔖", payload.filters_json, payload.position or 0)
+
+
+@app.patch("/api/saved-views/{view_id}")
+async def api_update_saved_view(view_id: int, payload: SavedViewUpdate):
+    """Modifie une vue sauvegardée existante."""
+    from app.database import update_saved_view
+    success = update_saved_view(view_id, payload.name, payload.icon, payload.filters_json, payload.position)
+    if not success:
+        raise HTTPException(status_code=404, detail="Vue sauvegardée introuvable.")
+    return {"id": view_id, "status": "updated"}
+
+
+@app.delete("/api/saved-views/{view_id}")
+async def api_delete_saved_view(view_id: int):
+    """Supprime une vue sauvegardée."""
+    from app.database import delete_saved_view
+    success = delete_saved_view(view_id)
+    if not success:
+        raise HTTPException(status_code=404, detail="Vue sauvegardée introuvable.")
+    return {"message": "Vue sauvegardée supprimée avec succès."}
 
 
 # -------------------------------------------------------------

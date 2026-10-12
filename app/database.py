@@ -209,6 +209,18 @@ def init_db():
             );
         """)
 
+        # 8. Table Vues Sauvegardées (Saved Views / Vues Personnalisées)
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS saved_views (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                icon TEXT DEFAULT '🔖',
+                filters_json TEXT NOT NULL,
+                position INTEGER DEFAULT 0,
+                created_at TEXT DEFAULT (datetime('now'))
+            );
+        """)
+
         # 8. Nettoyage préventif des faux articles et résidus de capture (AVANT indexation FTS5)
         cursor.execute("""
             DELETE FROM articles
@@ -418,3 +430,75 @@ def backup_database() -> str:
         logger.warning(f"Erreur mineure lors de la rotation des sauvegardes : {e}")
 
     return backup_file_path
+
+
+# -------------------------------------------------------------
+# FONCTIONS UTILITAIRES : VUES SAUVEGARDÉES (SAVED VIEWS)
+# -------------------------------------------------------------
+
+def get_saved_views() -> list:
+    """Retourne la liste ordonnée des vues personnalisées sauvegardées."""
+    with get_db_connection() as conn:
+        rows = conn.execute("""
+            SELECT id, name, icon, filters_json, position, created_at
+            FROM saved_views
+            ORDER BY position ASC, id ASC
+        """).fetchall()
+        return [dict(r) for r in rows]
+
+
+def create_saved_view(name: str, icon: str = "🔖", filters_json: str = "{}", position: int = 0) -> dict:
+    """Enregistre une nouvelle vue de recherche / filtrage personnalisée."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+            INSERT INTO saved_views (name, icon, filters_json, position)
+            VALUES (?, ?, ?, ?)
+        """, (name.strip(), icon or "🔖", filters_json, position))
+        new_id = cursor.lastrowid
+        conn.commit()
+        return {
+            "id": new_id,
+            "name": name.strip(),
+            "icon": icon or "🔖",
+            "filters_json": filters_json,
+            "position": position
+        }
+
+
+def update_saved_view(view_id: int, name: str = None, icon: str = None, filters_json: str = None, position: int = None) -> bool:
+    """Met à jour une vue sauvegardée existante."""
+    updates = []
+    params = []
+    if name is not None:
+        updates.append("name = ?")
+        params.append(name.strip())
+    if icon is not None:
+        updates.append("icon = ?")
+        params.append(icon)
+    if filters_json is not None:
+        updates.append("filters_json = ?")
+        params.append(filters_json)
+    if position is not None:
+        updates.append("position = ?")
+        params.append(position)
+    
+    if not updates:
+        return False
+    
+    params.append(view_id)
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(f"UPDATE saved_views SET {', '.join(updates)} WHERE id = ?", params)
+        conn.commit()
+        return cursor.rowcount > 0
+
+
+def delete_saved_view(view_id: int) -> bool:
+    """Supprime une vue sauvegardée."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("DELETE FROM saved_views WHERE id = ?", (view_id,))
+        conn.commit()
+        return cursor.rowcount > 0
+

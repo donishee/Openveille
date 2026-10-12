@@ -212,6 +212,19 @@
 
         <div class="sidebar-divider"></div>
 
+        <!-- Section Vues Sauvegardées (Saved Views / Inoreader Pro) -->
+        <div class="sidebar-section" id="sidebarSavedViewsSection">
+          <div class="sidebar-section-header">
+            <span class="section-title">🔖 Vues Sauvegardées</span>
+            <button class="btn-sidebar-add" id="btnOpenSaveViewModal" title="Sauvegarder la vue active">+</button>
+          </div>
+          <div class="sidebar-saved-views-list" id="sidebarSavedViewsList">
+            <!-- Injecté dynamiquement par JS -->
+          </div>
+        </div>
+
+        <div class="sidebar-divider"></div>
+
         <!-- Section 2 : Dossiers de flux (Folders) -->
         <div class="sidebar-section">
           <div class="sidebar-section-header">
@@ -300,6 +313,11 @@
         <div class="status-right">
           <!-- Pilules des filtres actifs -->
           <div class="active-filter-tags" id="activeFilterTags"></div>
+
+          <!-- Bouton Sauvegarder la vue active -->
+          <button type="button" class="btn-save-current-view" id="btnSaveCurrentViewBar" title="Enregistrer cette configuration de filtres comme vue sauvegardée">
+            <span>💾 Mémoriser la vue</span>
+          </button>
 
           <!-- Bascule d'affichage Magazine / Cartes / Liste -->
           <div class="view-switch-group">
@@ -974,6 +992,113 @@
           <span>🗑️ Supprimer la source</span>
         </button>
       </div>
+    </div>
+  </div>
+
+  <!-- MODAL ÉDITION DE SOURCE -->
+  <div class="modal-overlay" id="modalEditSource" style="display: none;">
+    <div class="source-edit-modal-container">
+      <div class="modal-header">
+        <div class="modal-title-wrap">
+          <span style="font-size: 1.25rem;">✏️</span>
+          <h2>Modifier la source</h2>
+        </div>
+        <button class="modal-close-btn" id="closeSourceEditModalBtn">&times;</button>
+      </div>
+      <form id="editSourceForm" class="edit-source-form">
+        <input type="hidden" id="editSourceId" />
+        
+        <div class="form-group" style="margin-bottom: 14px;">
+          <label for="editSourceName" style="display: block; font-size: 0.82rem; font-weight: 600; color: #cbd5e1; margin-bottom: 6px;">Nom affiché de la source</label>
+          <input type="text" id="editSourceName" class="form-control" style="width: 100%; box-sizing: border-box;" required />
+        </div>
+
+        <div class="form-group" style="margin-bottom: 14px;">
+          <label for="editSourceFeedUrl" style="display: block; font-size: 0.82rem; font-weight: 600; color: #cbd5e1; margin-bottom: 6px;">URL du flux RSS / Atom</label>
+          <input type="url" id="editSourceFeedUrl" class="form-control" style="width: 100%; box-sizing: border-box;" required />
+        </div>
+
+        <div class="form-row" style="display: flex; gap: 12px; margin-bottom: 14px;">
+          <div class="form-group" style="flex: 1;">
+            <label for="editSourceSiteUrl" style="display: block; font-size: 0.82rem; font-weight: 600; color: #cbd5e1; margin-bottom: 6px;">Site web officiel</label>
+            <input type="url" id="editSourceSiteUrl" class="form-control" style="width: 100%; box-sizing: border-box;" />
+          </div>
+          <div class="form-group" style="flex: 1;">
+            <label for="editSourceCategory" style="display: block; font-size: 0.82rem; font-weight: 600; color: #cbd5e1; margin-bottom: 6px;">Catégorie</label>
+            <select id="editSourceCategory" class="form-control" style="width: 100%; box-sizing: border-box;">
+              <option value="Presse Régionale">Presse Régionale</option>
+              <option value="Presse Internationale">Presse Internationale</option>
+              <option value="Maritime & Ports">Maritime & Ports</option>
+              <option value="Institutionnel">Institutionnel</option>
+              <option value="Sécurité & Défense">Sécurité & Défense</option>
+              <option value="Économie">Économie</option>
+              <option value="Général">Général</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-group" style="margin-bottom: 20px;">
+          <label for="editSourceFolder" style="display: block; font-size: 0.82rem; font-weight: 600; color: #cbd5e1; margin-bottom: 6px;">Dossier de classement</label>
+          <select id="editSourceFolder" class="form-control" style="width: 100%; box-sizing: border-box;">
+            <option value="">(Aucun dossier / Hors dossier)</option>
+            <!-- Alimenté dynamiquement par JS -->
+          </select>
+        </div>
+
+        <div class="source-edit-actions" style="display: flex; justify-content: flex-end; gap: 10px;">
+          <button type="button" class="btn btn-secondary" id="cancelSourceEditBtn">Annuler</button>
+          <button type="submit" class="btn btn-primary" id="saveSourceEditBtn">
+            <span>💾 Enregistrer les modifications</span>
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL SAUVEGARDE DE VUE (SAVED VIEW) -->
+  <div class="modal-overlay" id="modalSaveView" style="display: none;">
+    <div class="save-view-modal-container">
+      <div class="modal-header">
+        <div class="modal-title-wrap">
+          <span style="font-size: 1.25rem;">🔖</span>
+          <h2>Sauvegarder la vue active</h2>
+        </div>
+        <button class="modal-close-btn" id="closeSaveViewModalBtn">&times;</button>
+      </div>
+      <form id="saveViewForm" class="save-view-form">
+        <div class="form-group" style="margin-bottom: 14px;">
+          <label for="saveViewName" style="display: block; font-size: 0.82rem; font-weight: 600; color: #cbd5e1; margin-bottom: 6px;">Nom de la vue personnalisée</label>
+          <input type="text" id="saveViewName" class="form-control" style="width: 100%; box-sizing: border-box;" placeholder="Ex: Mer Rouge • 8h • Bing" required />
+        </div>
+
+        <div class="form-group" style="margin-bottom: 14px;">
+          <label style="display: block; font-size: 0.82rem; font-weight: 600; color: #cbd5e1; margin-bottom: 6px;">Icône de l'onglet</label>
+          <div class="view-icon-picker" id="viewIconPicker" style="display: flex; gap: 8px; flex-wrap: wrap;">
+            <button type="button" class="icon-chip active" data-icon="🔖">🔖</button>
+            <button type="button" class="icon-chip" data-icon="📌">📌</button>
+            <button type="button" class="icon-chip" data-icon="⚡">⚡</button>
+            <button type="button" class="icon-chip" data-icon="🚢">🚢</button>
+            <button type="button" class="icon-chip" data-icon="🚨">🚨</button>
+            <button type="button" class="icon-chip" data-icon="🎯">🎯</button>
+            <button type="button" class="icon-chip" data-icon="🌐">🌐</button>
+            <button type="button" class="icon-chip" data-icon="📡">📡</button>
+          </div>
+        </div>
+
+        <div class="form-group" style="margin-bottom: 20px;">
+          <label style="display: block; font-size: 0.82rem; font-weight: 600; color: #cbd5e1; margin-bottom: 6px;">Filtres actifs qui seront mémorisés :</label>
+          <div class="view-filters-preview" id="viewFiltersPreview" style="background: rgba(15,23,42,0.6); border: 1px solid rgba(255,255,255,0.08); border-radius: 6px; padding: 10px; display: flex; flex-wrap: wrap; gap: 6px;">
+            <!-- Aperçu des filtres actuels généré par JS -->
+          </div>
+        </div>
+
+        <div class="save-view-actions" style="display: flex; justify-content: flex-end; gap: 10px;">
+          <button type="button" class="btn btn-secondary" id="cancelSaveViewBtn">Annuler</button>
+          <button type="submit" class="btn btn-primary" id="confirmSaveViewBtn">
+            <span>Enregistrer dans la barre latérale</span>
+          </button>
+        </div>
+      </form>
     </div>
   </div>
 
