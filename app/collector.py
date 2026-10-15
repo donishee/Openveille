@@ -528,6 +528,35 @@ def is_valid_article(title: str, url: str, source_name: str) -> bool:
     return True
 
 
+def is_relevant_to_keyword(title: str, summary: str, content: str, term: str) -> bool:
+    """
+    Vérifie rigoureusement que le titre, le résumé ou le contenu contient bien
+    le mot-clé recherché ou ses racines directes.
+    Empêche formellement l'ingestion d'articles hors-sujet renvoyés comme 'trending' ou 'fallback'.
+    """
+    if not term:
+        return True
+
+    term_clean = term.strip().lower()
+    full_text = f"{title or ''} {summary or ''} {content or ''}".lower()
+
+    # 1. Correspondance exacte du mot-clé
+    if term_clean in full_text:
+        return True
+
+    # 2. Décomposition si mot-clé composé (ex: "Houthis / Mer Rouge", "Bab-el-Mandeb", "Corne de l'Afrique")
+    subterms = [p.strip() for p in re.split(r'[/,|+]', term_clean) if len(p.strip()) >= 3]
+    for st in subterms:
+        if st in full_text:
+            return True
+        # Mots significatifs individuels de 4 lettres ou plus (ex: 'houthi', 'rouge', 'mandeb', 'djibouti')
+        words = [w for w in re.findall(r'\b[a-z\u00c0-\u017f]{4,}\b', st)]
+        if words and any(w in full_text for w in words):
+            return True
+
+    return False
+
+
 def apply_rules_to_article(
     conn: Any,
     article_id: int,
@@ -692,6 +721,12 @@ async def parse_and_insert_feed_entries(
         if not is_valid_article(title, raw_url, source_name):
             continue
 
+        raw_summary = getattr(entry, "summary", "")
+
+        # Filtre de pertinence sémantique stricte sur le mot-clé (protection anti-hors-sujet)
+        if term and not is_relevant_to_keyword(title, raw_summary, "", term):
+            continue
+
         engine = getattr(entry, "_openveille_engine", "google")
 
         # 1. Dédoublonnage par empreinte SHA-256 de l'URL brute
@@ -739,6 +774,10 @@ async def parse_and_insert_feed_entries(
                 continue
 
         clean_sum = clean_html_summary(raw_summary)
+
+        # Validation finale de pertinence sur le texte nettoyé
+        if term and not is_relevant_to_keyword(title, clean_sum, content_clean, term):
+            continue
         cursor = conn.execute("""
             INSERT OR IGNORE INTO articles (
                 guid_hash, title, url, source_name, source_favicon,
@@ -947,47 +986,45 @@ async def fetch_yahoo_news(term: str, language: str = "all") -> List[Any]:
 
 async def fetch_all_engines_news(term: str, language: str = "all") -> List[Any]:
     """
-    Orchestrateur multi-moteurs tripartite résilient (Google News + Bing News + Yahoo News).
-    Utilise impérativement asyncio.gather(..., return_exceptions=True) pour garantir qu'un
-    échec ou timeout sur un moteur n'empêche jamais les autres moteurs de collecter et d'insérer.
-    Alterne équitablement (Round-Robin) les dépêches des 3 moteurs pour assurer une parité
-    parfaite et empêcher la préemption des quotas d'insertion par un seul moteur.
+    Orchestrateur multi-moteurs résilient (Google News + Bing News).
+    Yahoo News est désactivé car son moteur de recherche injecte des actualités
+    générales 'trending' hors-sujet non filtrables.
     """
     tasks = [
         fetch_google_news_entries(term, language),
         fetch_bing_news(term, language),
-        fetch_yahoo_news(term, language),
     ]
 
     results = await asyncio.gather(*tasks, return_exceptions=True)
 
     engine_results = {
         "google": [],
-        "bing": [],
-        "yahoo": []
+        "bing": []
     }
 
-    engine_names = ["google", "bing", "yahoo"]
+    engine_names = ["google", "bing"]
     for i, res in enumerate(results):
         eng = engine_names[i]
         if isinstance(res, Exception):
             logger.warning(f"Moteur '{eng}' temporairement indisponible pour '{term}' : {res}")
         elif isinstance(res, list):
-            logger.info(f"Moteur '{eng}' : +{len(res)} entrées brutes récupérées pour '{term}'.")
-            engine_results[eng] = res
+            # Filtrage de pertinence dès l'extraction
+            relevant_entries = [
+                e for e in res
+                if is_relevant_to_keyword(getattr(e, "title", ""), getattr(e, "summary", "") or getattr(e, "description", ""), "", term)
+            ]
+            logger.info(f"Moteur '{eng}' : +{len(relevant_entries)}/{len(res)} entrées pertinentes pour '{term}'.")
+            engine_results[eng] = relevant_entries
 
-    # Alternance équitable (Round-Robin) : 1 Bing, 1 Yahoo, 1 Google, 2e Bing, 2e Yahoo, 2e Google...
+    # Alternance équitable (Round-Robin) : 1 Bing, 1 Google, 2e Bing, 2e Google...
     all_entries = []
     b_list = engine_results["bing"]
-    y_list = engine_results["yahoo"]
     g_list = engine_results["google"]
 
-    max_len = max(len(b_list), len(y_list), len(g_list), 0)
+    max_len = max(len(b_list), len(g_list), 0)
     for idx in range(max_len):
         if idx < len(b_list):
             all_entries.append(b_list[idx])
-        if idx < len(y_list):
-            all_entries.append(y_list[idx])
         if idx < len(g_list):
             all_entries.append(g_list[idx])
 
@@ -996,8 +1033,8 @@ async def fetch_all_engines_news(term: str, language: str = "all") -> List[Any]:
 
 async def sync_keyword(keyword_id: int, term: str, category: str, language: str = "all") -> int:
     """
-    Collecte multi-moteurs massive pour un mot-clé (Google News + Bing News + Yahoo News).
-    Interroge simultanément les 3 moteurs en parallèle et applique le dédoublonnage composite.
+    Collecte multi-moteurs ciblée pour un mot-clé (Google News + Bing News).
+    Interroge les moteurs avec filtrage strict de pertinence et applique le dédoublonnage composite.
     """
     logger.info(f"Synchronisation multi-moteurs pour : '{term}' (ID: {keyword_id}, Lang: {language})")
     conn = get_db_connection()
@@ -1279,12 +1316,14 @@ async def poll_direct_source(source_id: int) -> Tuple[int, Optional[str]]:
                                 INSERT OR IGNORE INTO articles (
                                     guid_hash, title, url, source_name, source_favicon,
                                     published_at, summary, content_clean, image_url,
-                                    reading_time_min, keyword_id, keyword_term, source_id, is_read, is_bookmarked
-                                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0)
+                                    reading_time_min, keyword_id, keyword_term, source_id, is_read, is_bookmarked,
+                                    engine, canonical_hash
+                                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 'direct', ?)
                             """, (
                                 res["guid_hash"], res["title"], res["final_url"], source_name, favicon,
                                 res["published_at"], raw_sum, res["content_clean"],
-                                res["image_url"], res["reading_time"], res["matched_kw_id"], res["matched_kw_term"], source_id
+                                res["image_url"], res["reading_time"], res["matched_kw_id"], res["matched_kw_term"], source_id,
+                                normalize_text_fingerprint(res["title"], source_name)
                             ))
                             if cursor.rowcount > 0:
                                 inserted += 1

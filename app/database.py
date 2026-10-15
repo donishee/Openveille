@@ -151,7 +151,7 @@ def init_db():
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_articles_canonical_hash ON articles(canonical_hash);")
 
         # Rétro-compatibilité : tagger 'direct' pour les sources directes et 'google' pour l'existant
-        cursor.execute("UPDATE articles SET engine = 'direct' WHERE source_id IS NOT NULL AND (engine IS NULL OR engine = 'google')")
+        cursor.execute("UPDATE articles SET engine = 'direct' WHERE source_id IS NOT NULL AND (engine IS NULL OR engine != 'direct')")
         cursor.execute("UPDATE articles SET engine = 'google' WHERE engine IS NULL OR engine = ''")
 
         # 5. Tables Dossiers & Associations (Organisation Inoreader)
@@ -230,6 +230,12 @@ def init_db():
                OR trim(title) = '-'
                OR trim(title) = '- -'
                OR length(trim(title)) < 10;
+        """)
+
+        # Purge immédiate des dépêches polluées Yahoo hors-sujet (Zelensky, Canada, trending parasites)
+        cursor.execute("""
+            DELETE FROM articles
+            WHERE engine = 'yahoo' AND is_bookmarked = 0;
         """)
 
         # 9. Moteur de Recherche Plein Texte SQLite FTS5
