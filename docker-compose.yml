@@ -7,13 +7,13 @@ services:
     restart: unless-stopped
     command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8080", "--reload"]
     ports:
-      # Isolation PSSI stricte : écoute uniquement sur l'IP Tailscale et localhost
-      - "100.123.96.105:8080:8080"
+      # Écoute locale sécurisée par défaut sur le poste
       - "127.0.0.1:8080:8080"
     volumes:
-      - /root/veille/app:/app/app
-      - /root/veille/data:/root/veille/data
-      - /root/veille/backups:/root/veille/backups
+      # Montages relatifs universels (compatibles Windows, macOS et Linux)
+      - ./app:/app/app
+      - ./data:/root/veille/data
+      - ./backups:/root/veille/backups
     environment:
       - DATABASE_PATH=/root/veille/data/veille.db
       - BACKUP_DIR=/root/veille/backups
