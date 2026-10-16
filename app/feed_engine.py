@@ -131,6 +131,262 @@ CURATED_SOURCES_CATALOG = [
         "feed_url": "https://www.arabnews.com/rss.xml",
         "site_url": "https://www.arabnews.com",
         "description": "Quotidien de référence saoudien anglophone couvrant la mer Rouge, le Yémen et la région."
+    },
+    # --- PÔLE ÉTHIOPIE ---
+    {
+        "name": "The Reporter Ethiopia (English)",
+        "category": "Presse Régionale",
+        "region": "Éthiopie",
+        "color": "#f59e0b",
+        "feed_url": "https://www.thereporterethiopia.com/feed/",
+        "site_url": "https://www.thereporterethiopia.com/",
+        "description": "Hebdomadaire indépendant éthiopien de premier plan en langue anglaise."
+    },
+    {
+        "name": "The Reporter Ethiopia (Amharic)",
+        "category": "Presse Régionale",
+        "region": "Éthiopie",
+        "color": "#f59e0b",
+        "feed_url": "https://ethiopianreporter.com/feed/",
+        "site_url": "https://ethiopianreporter.com/",
+        "description": "Édition amharique du journal de référence The Reporter Ethiopia."
+    },
+    {
+        "name": "Capital Ethiopia",
+        "category": "Presse Régionale",
+        "region": "Éthiopie",
+        "color": "#d97706",
+        "feed_url": "https://www.capitalethiopia.com/feed/",
+        "site_url": "https://www.capitalethiopia.com/",
+        "description": "Journal économique, financier et politique de référence à Addis-Abeba."
+    },
+    {
+        "name": "Addis Fortune",
+        "category": "Presse Régionale",
+        "region": "Éthiopie",
+        "color": "#b45309",
+        "feed_url": "https://addisfortune.news/feed/",
+        "site_url": "https://addisfortune.news/",
+        "description": "Premier hebdomadaire économique et d'affaires en Éthiopie."
+    },
+    {
+        "name": "Ethiopia Insight",
+        "category": "Presse Régionale",
+        "region": "Éthiopie",
+        "color": "#78350f",
+        "feed_url": "https://www.ethiopia-insight.com/feed/",
+        "site_url": "https://www.ethiopia-insight.com/",
+        "description": "Plateforme indépendante d'analyses approfondies sur la politique et les conflits éthiopiens."
+    },
+    # --- PÔLE YÉMEN & MER ROUGE ---
+    {
+        "name": "Saba Net Sanaa (FR)",
+        "category": "Presse Régionale",
+        "region": "Yémen",
+        "color": "#ef4444",
+        "feed_url": "https://www.saba.ye/fr/rss.xml",
+        "site_url": "https://www.saba.ye/fr/",
+        "description": "Agence de presse yéménite officielle (Sanaa) en langue française."
+    },
+    {
+        "name": "Saba Net Sanaa (EN)",
+        "category": "Presse Régionale",
+        "region": "Yémen",
+        "color": "#ef4444",
+        "feed_url": "https://www.saba.ye/en/rss.xml",
+        "site_url": "https://www.saba.ye/en/",
+        "description": "Agence de presse yéménite officielle (Sanaa) en langue anglaise."
+    },
+    {
+        "name": "South24 Center for News and Studies",
+        "category": "Presse Régionale",
+        "region": "Yémen",
+        "color": "#dc2626",
+        "feed_url": "https://south24.net/news/rss.php",
+        "site_url": "https://south24.net/",
+        "description": "Centre d'analyse stratégique et d'information indépendant basé à Aden (Sud-Yémen)."
+    },
+    {
+        "name": "Sana'a Center for Strategic Studies",
+        "category": "Presse Régionale",
+        "region": "Yémen",
+        "color": "#b91c1c",
+        "feed_url": "https://sanaacenter.org/feed",
+        "site_url": "https://sanaacenter.org/",
+        "description": "Think tank international indépendant de premier rang sur le Yémen et la mer Rouge."
+    },
+    {
+        "name": "Al-Masirah News",
+        "category": "Presse Régionale",
+        "region": "Yémen",
+        "color": "#991b1b",
+        "feed_url": "https://www.almasirah.net/rss/",
+        "site_url": "https://www.almasirah.net/",
+        "description": "Chaîne d'information du mouvement Ansar Allah (Houthis)."
+    },
+    {
+        "name": "Al-Mashhad Al-Yemeni",
+        "category": "Presse Régionale",
+        "region": "Yémen",
+        "color": "#ef4444",
+        "feed_url": "https://almashhad-alyemeni.com/feed",
+        "site_url": "https://almashhad-alyemeni.com/",
+        "description": "Grand portail d'actualité continue sur les évolutions politiques et militaires au Yémen."
+    },
+    {
+        "name": "Mareb Press",
+        "category": "Presse Régionale",
+        "region": "Yémen",
+        "color": "#f87171",
+        "feed_url": "https://marebpress.net/rss.php",
+        "site_url": "https://marebpress.net/",
+        "description": "Journal d'investigation et d'actualités sur le gouvernorat stratégique de Marib et le Yémen."
+    },
+    # --- PÔLE SOMALIE & CORNE ---
+    {
+        "name": "SONNA (English)",
+        "category": "Presse Régionale",
+        "region": "Somalie",
+        "color": "#10b981",
+        "feed_url": "https://sonna.so/en/feed/",
+        "site_url": "https://sonna.so/en/",
+        "description": "Agence nationale de presse somalienne officielle (Mogadiscio) en langue anglaise."
+    },
+    {
+        "name": "SONNA (Somali)",
+        "category": "Presse Régionale",
+        "region": "Somalie",
+        "color": "#10b981",
+        "feed_url": "https://sonna.so/so/feed/",
+        "site_url": "https://sonna.so/so/",
+        "description": "Agence nationale de presse somalienne officielle en langue somalie."
+    },
+    {
+        "name": "Garowe Online (Somali)",
+        "category": "Presse Régionale",
+        "region": "Somalie",
+        "color": "#059669",
+        "feed_url": "https://garoweonline.com/so/rss/feeds",
+        "site_url": "https://garoweonline.com/so/",
+        "description": "Édition en langue somalie du média d'actualité Garowe Online (Puntland)."
+    },
+    {
+        "name": "Horseed Media",
+        "category": "Presse Régionale",
+        "region": "Somalie",
+        "color": "#047857",
+        "feed_url": "https://horseedmedia.net/feed/",
+        "site_url": "https://horseedmedia.net/",
+        "description": "Réseau d'information indépendant somalien (Puntland, Bosaso)."
+    },
+    {
+        "name": "Dawan Africa",
+        "category": "Presse Régionale",
+        "region": "Somalie",
+        "color": "#065f46",
+        "feed_url": "https://dawan.africa/feed/",
+        "site_url": "https://dawan.africa/",
+        "description": "Média francophone d'information et d'analyses sur la Corne de l'Afrique et la Somalie."
+    },
+    {
+        "name": "The Eastleigh Voice",
+        "category": "Presse Régionale",
+        "region": "Somalie",
+        "color": "#10b981",
+        "feed_url": "https://eastleighvoice.ke/feed/",
+        "site_url": "https://eastleighvoice.ke/",
+        "description": "Voix de la communauté somalienne d'Afrique de l'Est et du hub économique d'Eastleigh."
+    },
+    {
+        "name": "Radio Dalsan",
+        "category": "Presse Régionale",
+        "region": "Somalie",
+        "color": "#34d399",
+        "feed_url": "https://www.radiodalsan.com/feed/",
+        "site_url": "https://www.radiodalsan.com/",
+        "description": "Radio d'information et dépêches en direct depuis Mogadiscio."
+    },
+    {
+        "name": "The Somali Digest",
+        "category": "Presse Régionale",
+        "region": "Somalie",
+        "color": "#059669",
+        "feed_url": "https://thesomalidigest.com/feed/",
+        "site_url": "https://thesomalidigest.com/",
+        "description": "Analyses politiques, sécurité et géopolitique de la Somalie et de la région."
+    },
+    # --- PÔLE TERRORISME & SÉCURITÉ ---
+    {
+        "name": "FDD's Long War Journal",
+        "category": "Sécurité Maritime",
+        "region": "Global",
+        "color": "#dc2626",
+        "feed_url": "https://www.longwarjournal.org/feed",
+        "site_url": "https://www.longwarjournal.org/",
+        "description": "Suivi des mouvements djihadistes mondiaux, Al-Shabaab, Al-Qaïda dans la péninsule arabique (AQPA)."
+    },
+    {
+        "name": "The Soufan Center (IntelBrief)",
+        "category": "Sécurité Maritime",
+        "region": "Global",
+        "color": "#b91c1c",
+        "feed_url": "https://thesoufancenter.org/feed/",
+        "site_url": "https://thesoufancenter.org/",
+        "description": "Briefings quotidiens de renseignement et d'analyse géopolitique et antiterroriste."
+    },
+    {
+        "name": "Militant Wire",
+        "category": "Sécurité Maritime",
+        "region": "Global",
+        "color": "#991b1b",
+        "feed_url": "https://www.militantwire.com/feed",
+        "site_url": "https://www.militantwire.com/",
+        "description": "Analyses OSINT et suivi des groupes armés, milices et organisations non-étatiques."
+    },
+    {
+        "name": "CTC Sentinel (West Point)",
+        "category": "Sécurité Maritime",
+        "region": "Global",
+        "color": "#7f1d1d",
+        "feed_url": "https://ctc.westpoint.edu/feed/",
+        "site_url": "https://ctc.westpoint.edu/",
+        "description": "Publication mensuelle de référence du Combating Terrorism Center de West Point."
+    },
+    {
+        "name": "Centre d'Analyse du Terrorisme (CAT)",
+        "category": "Sécurité Maritime",
+        "region": "Global",
+        "color": "#dc2626",
+        "feed_url": "https://cat-int.org/feed/",
+        "site_url": "https://cat-int.org/",
+        "description": "Think tank indépendant français d'analyse et de recherche sur la menace terroriste."
+    },
+    {
+        "name": "Counter Extremism Project (CEP)",
+        "category": "Sécurité Maritime",
+        "region": "Global",
+        "color": "#b91c1c",
+        "feed_url": "https://www.counterextremism.com/rss.xml",
+        "site_url": "https://www.counterextremism.com/",
+        "description": "Organisation politique internationale de lutte contre les réseaux extrémistes."
+    },
+    {
+        "name": "International Centre for Counter-Terrorism (ICCT)",
+        "category": "Sécurité Maritime",
+        "region": "Global",
+        "color": "#991b1b",
+        "feed_url": "https://icct.nl/feed/",
+        "site_url": "https://icct.nl/",
+        "description": "Centre d'expertise international basé à La Haye sur la lutte antiterroriste."
+    },
+    {
+        "name": "European Eye on Radicalization",
+        "category": "Sécurité Maritime",
+        "region": "Global",
+        "color": "#ef4444",
+        "feed_url": "https://eeradicalization.com/feed/",
+        "site_url": "https://eeradicalization.com/",
+        "description": "Analyses européennes indépendantes sur les dynamiques de radicalisation et de sécurité."
     }
 ]
 
