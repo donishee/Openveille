@@ -1287,10 +1287,50 @@ async def get_articles(
             where_clauses.append("a.source_id = ?")
             params.append(source_id)
 
-        # 4. Filtre par Dossier (Inoreader Folders)
-        if folder_id and (not engine or engine == "direct"):
-            where_clauses.append("a.source_id IN (SELECT source_id FROM source_folders WHERE folder_id = ?)")
-            params.append(folder_id)
+        # 4. Filtre par Catégorie Géopolitique (Théâtres d'opérations souverains & Vue Corne)
+        if folder_id:
+            folder_row = conn.execute("SELECT name FROM folders WHERE id = ?", (folder_id,)).fetchone()
+            if folder_row:
+                f_name = folder_row["name"]
+                if f_name == "Corne de l'Afrique":
+                    where_clauses.append("""(
+                        a.source_id IN (SELECT source_id FROM source_folders WHERE folder_id = ?)
+                        OR a.keyword_term IN ('Djibouti', 'Éthiopie', 'Somalie', 'Somaliland', "Corne de l'Afrique")
+                    )""")
+                    params.append(folder_id)
+                elif f_name == "Djibouti":
+                    where_clauses.append("""(
+                        a.source_id IN (SELECT source_id FROM source_folders WHERE folder_id = ?)
+                        OR a.keyword_term = 'Djibouti'
+                    )""")
+                    params.append(folder_id)
+                elif f_name == "Éthiopie":
+                    where_clauses.append("""(
+                        a.source_id IN (SELECT source_id FROM source_folders WHERE folder_id = ?)
+                        OR a.keyword_term IN ('Éthiopie', 'Tigré', 'Amhara')
+                    )""")
+                    params.append(folder_id)
+                elif f_name == "Somalie":
+                    where_clauses.append("""(
+                        a.source_id IN (SELECT source_id FROM source_folders WHERE folder_id = ?)
+                        OR a.keyword_term IN ('Somalie', 'Somaliland')
+                    )""")
+                    params.append(folder_id)
+                elif f_name == "Yémen":
+                    where_clauses.append("""(
+                        a.source_id IN (SELECT source_id FROM source_folders WHERE folder_id = ?)
+                        OR a.keyword_term IN ('Yémen', 'Houthis / Mer Rouge')
+                    )""")
+                    params.append(folder_id)
+                elif f_name == "Terrorisme":
+                    where_clauses.append("""(
+                        a.source_id IN (SELECT source_id FROM source_folders WHERE folder_id = ?)
+                        OR a.keyword_term IN ('Terrorisme', 'Al-Shabaab / Terrorisme')
+                    )""")
+                    params.append(folder_id)
+                else:
+                    where_clauses.append("a.source_id IN (SELECT source_id FROM source_folders WHERE folder_id = ?)")
+                    params.append(folder_id)
 
         # 5. Filtre par Tag (Inoreader Tags)
         if tag_id:

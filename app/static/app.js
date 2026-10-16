@@ -1445,15 +1445,31 @@ document.addEventListener("DOMContentLoaded", () => {
     };
 
     // Badge thématique sur l'image
+    // Badge de Souveraineté & Théâtre Géopolitique sur l'image
     const badgeOverlay = document.createElement("div");
     badgeOverlay.className = "card-badge-overlay";
 
+    const theaterMeta = {
+      "Djibouti": { flag: "🇩🇯", label: "Djibouti", color: "#1d4ed8" },
+      "Éthiopie": { flag: "🇪🇹", label: "Éthiopie", color: "#d97706" },
+      "Somalie": { flag: "🇸🇴", label: "Somalie", color: "#059669" },
+      "Somaliland": { flag: "🇸🇴", label: "Somaliland", color: "#ec4899" },
+      "Yémen": { flag: "🇾🇪", label: "Yémen", color: "#dc2626" },
+      "Houthis / Mer Rouge": { flag: "🇾🇪", label: "Mer Rouge", color: "#b91c1c" },
+      "Terrorisme": { flag: "🚨", label: "Terrorisme", color: "#991b1b" },
+      "Al-Shabaab / Terrorisme": { flag: "🚨", label: "Al-Shabaab", color: "#991b1b" },
+      "Corne de l'Afrique": { flag: "🧭", label: "Corne de l'Afrique", color: "#7c3aed" }
+    };
+
+    const termKey = art.keyword_term || "";
+    const meta = theaterMeta[termKey] || { flag: "📍", label: termKey || "Général", color: art.keyword_color || "#3b82f6" };
+
     const dot = document.createElement("span");
     dot.className = "chip-color-dot";
-    dot.style.backgroundColor = art.keyword_color || "#3b82f6";
+    dot.style.backgroundColor = meta.color;
 
     const badgeText = document.createElement("span");
-    badgeText.textContent = art.keyword_term || "Général";
+    badgeText.textContent = `${meta.flag} ${meta.label}`;
 
     badgeOverlay.appendChild(dot);
     badgeOverlay.appendChild(badgeText);
@@ -2285,6 +2301,15 @@ document.addEventListener("DOMContentLoaded", () => {
       arrow.textContent = "▶";
 
       const icon = document.createElement("span");
+      const folderFlagByName = {
+        "Djibouti": "🇩🇯",
+        "Éthiopie": "🇪🇹",
+        "Somalie": "🇸🇴",
+        "Yémen": "🇾🇪",
+        "Terrorisme": "🚨",
+        "Corne de l'Afrique": "🧭",
+        "International": "🌐"
+      };
       const iconMap = { 
         compass: "🧭", 
         shield: "🛡️", 
@@ -2292,12 +2317,13 @@ document.addEventListener("DOMContentLoaded", () => {
         globe: "🌐", 
         bolt: "⚡", 
         folder: "📁",
-        flag: "🇪🇹",
+        flag: "🇩🇯",
+        layers: "🇪🇹",
         "alert-triangle": "🚨",
         target: "🎯",
         fire: "🔥"
       };
-      icon.textContent = iconMap[folder.icon] || "📁";
+      icon.textContent = folderFlagByName[folder.name] || iconMap[folder.icon] || "📁";
 
       const name = document.createElement("span");
       name.className = "nav-label";

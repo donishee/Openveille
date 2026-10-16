@@ -24,6 +24,7 @@ USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTM
 
 # Catalogue d'élite régional et géopolitique pré-qualifié
 CURATED_SOURCES_CATALOG = [
+    # --- PÔLE DJIBOUTI (Presse Nationale & Officielle) ---
     {
         "name": "La Nation Djibouti",
         "category": "Presse Nationale",
@@ -34,14 +35,24 @@ CURATED_SOURCES_CATALOG = [
         "description": "Quotidien national officiel de la République de Djibouti."
     },
     {
-        "name": "Addis Standard",
-        "category": "Presse Régionale",
-        "region": "Éthiopie",
-        "color": "#f59e0b",
-        "feed_url": "https://addisstandard.com/feed/",
-        "site_url": "https://addisstandard.com",
-        "description": "Média de référence indépendant couvrant la politique, les conflits et l'économie en Éthiopie."
+        "name": "Agence Djiboutienne d'Information (ADI)",
+        "category": "Presse Nationale",
+        "region": "Djibouti",
+        "color": "#1d4ed8",
+        "feed_url": "https://www.adi.dj/rss",
+        "site_url": "https://www.adi.dj",
+        "description": "Agence de presse gouvernementale officielle de la République de Djibouti (dépêches d'État, décrets, diplomatie)."
     },
+    {
+        "name": "RTD (Radio Télévision de Djibouti)",
+        "category": "Presse Nationale",
+        "region": "Djibouti",
+        "color": "#3b82f6",
+        "feed_url": "https://www.rtd.dj/feed/",
+        "site_url": "https://www.rtd.dj",
+        "description": "Média audiovisuel public national de la République de Djibouti."
+    },
+    # --- PÔLE SOMALIE & SOMALILAND ---
     {
         "name": "Garowe Online",
         "category": "Presse Régionale",
@@ -69,70 +80,16 @@ CURATED_SOURCES_CATALOG = [
         "site_url": "https://borkena.com",
         "description": "Actualités politiques et de sécurité sur l'Éthiopie et la diaspora."
     },
-    {
-        "name": "gCaptain Maritime News",
-        "category": "Sécurité Maritime",
-        "region": "Mer Rouge",
-        "color": "#ef4444",
-        "feed_url": "https://gcaptain.com/feed/",
-        "site_url": "https://gcaptain.com",
-        "description": "Leader mondial du renseignement maritime, attaques Houthis en Mer Rouge et détroit de Bab-el-Mandeb."
-    },
-    {
-        "name": "RFI Afrique",
-        "category": "International",
-        "region": "Afrique",
-        "color": "#dc2626",
-        "feed_url": "https://www.rfi.fr/fr/afrique/rss",
-        "site_url": "https://www.rfi.fr/fr/afrique/",
-        "description": "Dépêches et correspondants permanents de Radio France Internationale sur le continent."
-    },
-    {
-        "name": "France 24 Afrique",
-        "category": "International",
-        "region": "Afrique",
-        "color": "#0284c7",
-        "feed_url": "https://www.france24.com/fr/afrique/rss",
-        "site_url": "https://www.france24.com/fr/afrique/",
-        "description": "Fil d'actualité continue Afrique de France 24."
-    },
-    {
-        "name": "BBC News Africa",
-        "category": "International",
-        "region": "Afrique",
-        "color": "#b91c1c",
-        "feed_url": "https://feeds.bbci.co.uk/news/world/africa/rss.xml",
-        "site_url": "https://www.bbc.com/news/world/africa",
-        "description": "Desk Afrique du service mondial de la BBC en langue anglaise."
-    },
-    {
-        "name": "The EastAfrican",
-        "category": "Presse Régionale",
-        "region": "Afrique de l'Est",
-        "color": "#059669",
-        "feed_url": "https://www.theeastafrican.co.ke/rss.xml",
-        "site_url": "https://www.theeastafrican.co.ke",
-        "description": "Hebdomadaire économique et géopolitique majeur d'Afrique de l'Est (Kenya, Éthiopie, Somalie)."
-    },
-    {
-        "name": "Al Jazeera English",
-        "category": "International",
-        "region": "Moyen-Orient & Corne",
-        "color": "#ea580c",
-        "feed_url": "https://www.aljazeera.com/xml/rss/all.xml",
-        "site_url": "https://www.aljazeera.com",
-        "description": "Couverture mondiale et approfondie du Moyen-Orient, Yémen et Corne de l'Afrique."
-    },
-    {
-        "name": "Arab News",
-        "category": "Presse Régionale",
-        "region": "Moyen-Orient",
-        "color": "#16a34a",
-        "feed_url": "https://www.arabnews.com/rss.xml",
-        "site_url": "https://www.arabnews.com",
-        "description": "Quotidien de référence saoudien anglophone couvrant la mer Rouge, le Yémen et la région."
-    },
     # --- PÔLE ÉTHIOPIE ---
+    {
+        "name": "Addis Standard",
+        "category": "Presse Régionale",
+        "region": "Éthiopie",
+        "color": "#f59e0b",
+        "feed_url": "https://addisstandard.com/feed/",
+        "site_url": "https://addisstandard.com",
+        "description": "Média de référence indépendant couvrant la politique, les conflits et l'économie en Éthiopie."
+    },
     {
         "name": "The Reporter Ethiopia (English)",
         "category": "Presse Régionale",

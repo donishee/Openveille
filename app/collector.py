@@ -496,16 +496,8 @@ KEYWORD_MULTI_QUERIES = {
     ]
 }
 
-# Flux RSS spécialisés de référence OSINT / Maritime / Afrique
-SPECIALIZED_REGIONAL_FEEDS = [
-    {"name": "Africanews FR", "url": "https://fr.africanews.com/feed/", "category": "Régional"},
-    {"name": "Africanews EN", "url": "https://www.africanews.com/feed/", "category": "Régional"},
-    {"name": "RFI Afrique", "url": "https://www.rfi.fr/fr/afrique/rss", "category": "Régional"},
-    {"name": "BBC News Africa", "url": "https://feeds.bbci.co.uk/news/world/africa/rss.xml", "category": "Corne de l'Afrique"},
-    {"name": "Maritime Executive", "url": "https://maritime-executive.com/rss", "category": "Sécurité Maritime"},
-    {"name": "gCaptain Maritime", "url": "https://gcaptain.com/feed/", "category": "Sécurité Maritime"},
-    {"name": "The EastAfrican", "url": "https://www.theeastafrican.co.ke/tea/rss", "category": "Corne de l'Afrique"},
-]
+# Flux RSS spécialisés de référence (purgé des médias généralistes hors-théâtre)
+SPECIALIZED_REGIONAL_FEEDS = []
 
 
 def is_valid_article(title: str, url: str, source_name: str) -> bool:
@@ -1290,6 +1282,14 @@ async def poll_direct_source(source_id: int) -> Tuple[int, Optional[str]]:
                         matched_kw_id = kw["id"]
                         matched_kw_term = kw["term"]
                         break
+
+                # Repli souverain sur la catégorie de la source si aucun mot-clé spécifique n'apparaît dans le titre
+                if not matched_kw_term and category:
+                    matched_kw_term = category
+                    for kw in keywords:
+                        if kw["term"].lower() == category.lower():
+                            matched_kw_id = kw["id"]
+                            break
 
                 try:
                     final_url, content_clean, image_url, reading_time = await enrich_article(
