@@ -482,6 +482,17 @@ KEYWORD_MULTI_QUERIES = {
         ("Yemen conflict", "US:en"),
         ("Yémen", "FR:fr"),
         ("اليمن", "SA:ar"),
+    ],
+    "al-shabaab / terrorisme": [
+        ("Al-Shabaab Somalia attack", "US:en"),
+        ("Al-Chabab Somalie attentat", "FR:fr"),
+        ("AQPA Yemen terrorisme", "FR:fr"),
+        ("Al-Qaeda Horn of Africa", "US:en"),
+    ],
+    "terrorisme": [
+        ("Al-Shabaab Somalia attack", "US:en"),
+        ("Terrorisme Corne de l'Afrique", "FR:fr"),
+        ("AQPA Yemen terrorisme", "FR:fr"),
     ]
 }
 

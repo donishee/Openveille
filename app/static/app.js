@@ -2278,13 +2278,25 @@ document.addEventListener("DOMContentLoaded", () => {
 
       const header = document.createElement("div");
       header.className = `folder-header ${String(state.folderId) === String(folder.id) ? "active" : ""}`;
+      header.title = folder.name;
 
       const arrow = document.createElement("span");
       arrow.className = "folder-toggle-arrow";
       arrow.textContent = "▶";
 
       const icon = document.createElement("span");
-      const iconMap = { compass: "🧭", shield: "🛡️", anchor: "⚓", globe: "🌐", bolt: "⚡", folder: "📁" };
+      const iconMap = { 
+        compass: "🧭", 
+        shield: "🛡️", 
+        anchor: "⚓", 
+        globe: "🌐", 
+        bolt: "⚡", 
+        folder: "📁",
+        flag: "🇪🇹",
+        "alert-triangle": "🚨",
+        target: "🎯",
+        fire: "🔥"
+      };
       icon.textContent = iconMap[folder.icon] || "📁";
 
       const name = document.createElement("span");

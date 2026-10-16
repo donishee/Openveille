@@ -18,19 +18,22 @@ BACKUP_DIR = os.environ.get("BACKUP_DIR", "/root/veille/backups")
 # Mots-clés initiaux de la cellule de veille
 DEFAULT_KEYWORDS = [
     {"term": "Djibouti", "category": "Corne de l'Afrique", "color": "#3b82f6", "language": "fr"},
-    {"term": "Somalie", "category": "Corne de l'Afrique", "color": "#10b981", "language": "fr"},
     {"term": "Éthiopie", "category": "Corne de l'Afrique", "color": "#f59e0b", "language": "fr"},
-    {"term": "Corne de l'Afrique", "category": "Régional", "color": "#8b5cf6", "language": "fr"},
+    {"term": "Somalie", "category": "Corne de l'Afrique", "color": "#10b981", "language": "fr"},
     {"term": "Somaliland", "category": "Corne de l'Afrique", "color": "#ec4899", "language": "fr"},
-    {"term": "Houthis / Mer Rouge", "category": "Sécurité Maritime", "color": "#ef4444", "language": "fr"},
+    {"term": "Yémen", "category": "Moyen-Orient", "color": "#ef4444", "language": "fr"},
+    {"term": "Houthis / Mer Rouge", "category": "Sécurité Maritime", "color": "#dc2626", "language": "fr"},
+    {"term": "Corne de l'Afrique", "category": "Régional", "color": "#8b5cf6", "language": "fr"},
+    {"term": "Al-Shabaab / Terrorisme", "category": "Sécurité & Menaces", "color": "#b91c1c", "language": "fr"},
 ]
 
-# Dossiers initiaux de classement des flux (Expérience Inoreader)
+# Dossiers initiaux de classement des flux (5 Pôles Stratégiques Inoreader)
 DEFAULT_FOLDERS = [
-    {"name": "Corne de l'Afrique", "icon": "compass", "position": 1},
-    {"name": "Sécurité Maritime & Mer Rouge", "icon": "shield", "position": 2},
-    {"name": "Économie & Ports", "icon": "anchor", "position": 3},
-    {"name": "International & Diplomatie", "icon": "globe", "position": 4},
+    {"name": "Éthiopie & Tigré", "icon": "flag", "position": 1},
+    {"name": "Somalie & Corne", "icon": "compass", "position": 2},
+    {"name": "Yémen & Mer Rouge", "icon": "shield", "position": 3},
+    {"name": "Terrorisme & Sécurité", "icon": "alert-triangle", "position": 4},
+    {"name": "International & Diplomatie", "icon": "globe", "position": 5},
 ]
 
 # Tags initiaux de qualification de l'analyste
