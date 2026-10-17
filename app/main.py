@@ -24,6 +24,9 @@ from app.database import (
     get_db_connection,
     purge_old_articles,
     backup_database,
+    vacuum_database,
+    get_entity_aliases,
+    add_entity_alias,
     sanitize_fts_query
 )
 from app.collector import (
@@ -40,6 +43,16 @@ from app.feed_engine import (
     generate_opml_content,
     CURATED_SOURCES_CATALOG
 )
+from app.media_manager import sanctuarize_article_media, MEDIA_DIR
+from app.translator import translate_article_to_french
+from app.bulletin_engine import (
+    generate_sdat_bulletin_docx,
+    render_sdat_bulletin_html,
+    get_starred_articles_for_bulletin,
+    SDAT_RUBRIQUES,
+    normalize_rubrique
+)
+from app.entity_engine import get_entity_matcher
 
 # Configuration des logs
 logging.basicConfig(
@@ -94,9 +107,19 @@ async def lifespan(app: FastAPI):
         id="news_sync_job",
         replace_existing=True
     )
+    # - Optimisation SQLite (Axe 5 / Correction 3) le dimanche à 03h00 (autocommit connection)
+    scheduler.add_job(
+        vacuum_database,
+        trigger="cron",
+        day_of_week="sun",
+        hour=3,
+        minute=0,
+        id="weekly_vacuum_job",
+        replace_existing=True
+    )
 
     scheduler.start()
-    logger.info("Planificateur APScheduler actif (Collecte 45min, Purge 6h, Backup 24h).")
+    logger.info("Planificateur APScheduler actif (Collecte 45min, Purge 6h, Backup 24h, Vacuum Dimanche 03h00).")
 
     # Lancement d'une première collecte en tâche de fond au démarrage si la base est vide
     asyncio.create_task(run_sync_all_active_keywords())
@@ -128,6 +151,10 @@ app.add_middleware(
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
 os.makedirs(STATIC_DIR, exist_ok=True)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+# Montage du dossier media pour les preuves sanctuarisées (Axe 6)
+os.makedirs(MEDIA_DIR, exist_ok=True)
+app.mount("/media", StaticFiles(directory=MEDIA_DIR), name="media")
 
 
 # Modèles de validation des données entrantes (Sécurité OWASP)
@@ -1355,7 +1382,7 @@ async def get_articles(
             where_clauses.append("a.engine = ?")
             params.append(engine.strip())
 
-        # 10. Recherche Plein Texte SQLite FTS5 booléenne
+        # 10. Recherche Plein Texte SQLite FTS5 booléenne (Axe 4 / Correction 4)
         fts_query_str = None
         if search and search.strip():
             fts_query_str = sanitize_fts_query(search.strip())
@@ -1364,8 +1391,8 @@ async def get_articles(
                 params.append(fts_query_str)
             else:
                 clean_search = f"%{search.strip()}%"
-                where_clauses.append("(a.title LIKE ? OR a.summary LIKE ? OR a.content_clean LIKE ?)")
-                params.extend([clean_search, clean_search, clean_search])
+                where_clauses.append("(a.title LIKE ? OR a.summary LIKE ? OR a.content_clean LIKE ? OR a.title_fr LIKE ? OR a.content_fr LIKE ?)")
+                params.extend([clean_search, clean_search, clean_search, clean_search, clean_search])
 
         where_sql = " AND ".join(where_clauses)
 
@@ -1387,6 +1414,10 @@ async def get_articles(
                 a.published_at, a.summary, a.image_url, a.reading_time_min,
                 a.keyword_id, a.keyword_term, a.source_id, a.is_read, a.is_bookmarked,
                 COALESCE(a.engine, 'google') as engine,
+                a.title_fr, a.content_fr, a.translation_status,
+                a.local_image_path, a.is_sanctuarized, a.sanctuarized_at,
+                a.author, a.detected_entities_json, a.sdat_rubrique, a.bulletin_order,
+                COALESCE(s.source_type, 'presse_indep') as source_type,
                 k.color as keyword_color, k.category as keyword_category,
                 s.color as source_color
             FROM articles a
@@ -1482,21 +1513,39 @@ async def get_article_detail(article_id: int):
 
 
 @app.post("/api/articles/{article_id}/bookmark")
-async def toggle_article_bookmark(article_id: int):
-    """Bascule le statut favori / sélection pour la revue de presse (⭐)."""
+async def toggle_article_bookmark(article_id: int, background_tasks: BackgroundTasks):
+    """
+    Bascule le statut favori / sélection pour la revue de presse (⭐).
+    Déclenche automatiquement en tâche de fond la traduction française
+    et la sanctuarisation de l'image locale en JPEG pur via Pillow (Axe 4, 6 & Correction 1).
+    """
     conn = get_db_connection()
     try:
-        row = conn.execute("SELECT id, is_bookmarked FROM articles WHERE id = ?", (article_id,)).fetchone()
+        row = conn.execute("SELECT id, is_bookmarked, keyword_term, sdat_rubrique FROM articles WHERE id = ?", (article_id,)).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Article introuvable.")
         
         new_val = 0 if row["is_bookmarked"] else 1
-        conn.execute("UPDATE articles SET is_bookmarked = ? WHERE id = ?", (new_val, article_id))
-        conn.commit()
+        if new_val == 1:
+            rubrique = row["sdat_rubrique"] or normalize_rubrique(None, row["keyword_term"])
+            conn.execute("""
+                UPDATE articles 
+                SET is_bookmarked = 1, sdat_rubrique = ?
+                WHERE id = ?
+            """, (rubrique, article_id))
+            conn.commit()
+
+            # Automatisation Axe 4 & 6 : traduction et sanctuarisation locale en arrière-plan
+            background_tasks.add_task(translate_article_to_french, article_id)
+            background_tasks.add_task(sanctuarize_article_media, article_id)
+        else:
+            conn.execute("UPDATE articles SET is_bookmarked = 0 WHERE id = ?", (article_id,))
+            conn.commit()
+
         return {
             "id": article_id,
             "is_bookmarked": bool(new_val),
-            "message": "Article retenu pour la revue de presse" if new_val else "Article retiré de la revue"
+            "message": "Article retenu pour la revue de presse (traduction et sanctuarisation en cours)" if new_val else "Article retiré de la revue"
         }
     finally:
         conn.close()
@@ -1567,4 +1616,146 @@ async def trigger_sanitize_consent():
         "message": f"{cleaned} article(s) assaini(s) avec succès. Bandeau Google Consent éliminé.",
         "cleaned_count": cleaned
     }
+
+
+# -------------------------------------------------------------
+# ROUTES CHANTIER 3 (SDAT STRATEGIC SUITE)
+# -------------------------------------------------------------
+
+class BulletinMetaPayload(BaseModel):
+    sdat_rubrique: Optional[str] = None
+    bulletin_order: Optional[int] = 0
+
+
+class CreateEntityAliasPayload(BaseModel):
+    canonical_name: str
+    alias: str
+    category: Optional[str] = "Entité"
+    color: Optional[str] = "#3b82f6"
+
+
+class AddTelegramPayload(BaseModel):
+    channel: str
+    name: Optional[str] = None
+    category: Optional[str] = "OSINT Terrain"
+
+
+@app.post("/api/articles/{article_id}/translate")
+async def translate_article_endpoint(article_id: int):
+    """Traduit à la volée en français le titre et le contenu de l'article (Axe 4)."""
+    result = translate_article_to_french(article_id)
+    if "error" in result:
+        raise HTTPException(status_code=404, detail=result["error"])
+    return result
+
+
+@app.post("/api/articles/{article_id}/sanctuarize")
+async def sanctuarize_article_endpoint(article_id: int):
+    """Sanctuarise immédiatement l'image distante en JPEG pur local (Axe 6 & Correction 1)."""
+    local_path = await sanctuarize_article_media(article_id)
+    return {
+        "id": article_id,
+        "local_image_path": local_path,
+        "is_sanctuarized": bool(local_path)
+    }
+
+
+@app.put("/api/articles/{article_id}/bulletin-meta")
+async def update_article_bulletin_meta(article_id: int, payload: BulletinMetaPayload):
+    """Met à jour la rubrique officielle SDAT et l'ordre dans le bulletin (Axe 7 & Correction 2)."""
+    rub = normalize_rubrique(payload.sdat_rubrique) if payload.sdat_rubrique else None
+    with get_db_connection() as conn:
+        conn.execute("""
+            UPDATE articles 
+            SET sdat_rubrique = ?, bulletin_order = ?
+            WHERE id = ?
+        """, (rub, payload.bulletin_order or 0, article_id))
+        conn.commit()
+    return {"id": article_id, "sdat_rubrique": rub, "bulletin_order": payload.bulletin_order}
+
+
+@app.get("/api/bulletin/starred")
+async def list_starred_for_bulletin():
+    """Récupère tous les articles retenus (⭐) ordonnés par rubrique et par rang (Axe 7)."""
+    articles = get_starred_articles_for_bulletin()
+    return {
+        "rubriques": SDAT_RUBRIQUES,
+        "total": len(articles),
+        "items": articles
+    }
+
+
+@app.get("/api/bulletin/preview")
+async def preview_bulletin_html(edition: str = "Matinée"):
+    """Rend la vue web prête à l'impression / PDF haute fidélité (Axe 7)."""
+    html_content = render_sdat_bulletin_html(edition=edition)
+    return Response(content=html_content, media_type="text/html")
+
+
+@app.get("/api/bulletin/export/docx")
+async def export_bulletin_docx(edition: str = "Matinée"):
+    """Génère et télécharge le document Word .docx officiel de la SDAT (Axe 7 & Correction 1)."""
+    docx_bytes = generate_sdat_bulletin_docx(edition=edition)
+    now_tag = datetime.now().strftime("%Y%m%d_%H%M")
+    filename = f"Revue_Presse_SDAT_{edition}_{now_tag}.docx"
+    return Response(
+        content=docx_bytes,
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'}
+    )
+
+
+@app.get("/api/entities/aliases")
+async def api_list_entity_aliases():
+    """Liste les alias d'entités stratégiques configurés pour la reconnaissance Aho-Corasick (Axe 5)."""
+    return get_entity_aliases()
+
+
+@app.post("/api/entities/aliases")
+async def api_add_entity_alias(payload: CreateEntityAliasPayload):
+    """Ajoute un alias d'entité et recharge le processeur FlashText en direct (Axe 5)."""
+    new_id = add_entity_alias(payload.canonical_name, payload.alias, payload.category, payload.color)
+    matcher = get_entity_matcher()
+    matcher.reload()
+    return {"id": new_id, "message": f"Alias '{payload.alias}' associé à '{payload.canonical_name}' avec succès."}
+
+
+@app.post("/api/sources/telegram/add")
+async def api_add_telegram_source(payload: AddTelegramPayload, background_tasks: BackgroundTasks):
+    """Ajoute un canal public Telegram comme source directe et lance le premier scraping (Axe 3)."""
+    clean_handle = payload.channel.strip().replace("https://t.me/s/", "").replace("https://t.me/", "").replace("@", "").strip("/")
+    if not clean_handle:
+        raise HTTPException(status_code=400, detail="Nom de canal Telegram invalide.")
+    
+    source_name = payload.name or f"Telegram @{clean_handle}"
+    feed_url = f"https://t.me/s/{clean_handle}"
+    
+    with get_db_connection() as conn:
+        exists = conn.execute("SELECT id FROM sources WHERE feed_url = ?", (feed_url,)).fetchone()
+        if exists:
+            raise HTTPException(status_code=400, detail="Ce canal Telegram est déjà abonné.")
+        
+        cur = conn.cursor()
+        cur.execute("""
+            INSERT INTO sources (name, feed_url, category, color, is_active, source_type)
+            VALUES (?, ?, ?, '#0284c7', 1, 'osint_terrain')
+        """, (source_name, feed_url, payload.category))
+        new_id = cur.lastrowid
+        conn.commit()
+
+    background_tasks.add_task(poll_direct_source, new_id)
+    return {
+        "id": new_id,
+        "name": source_name,
+        "feed_url": feed_url,
+        "message": f"Canal Telegram @{clean_handle} ajouté avec succès. Scraping initial lancé."
+    }
+
+
+@app.post("/api/maintenance/vacuum")
+async def api_vacuum_database():
+    """Déclenche manuellement l'optimisation VACUUM de SQLite en autocommit sans blocage (Axe 5 / Correction 3)."""
+    vacuum_database()
+    return {"message": "Base de données SQLite optimisée avec succès (VACUUM autocommit exécuté)."}
+
 

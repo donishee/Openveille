@@ -44,6 +44,33 @@ DEFAULT_TAGS = [
     {"name": "Archive", "color": "#6b7280"},
 ]
 
+# Entités et alias stratégiques déterministes (Chantier 3 - SDAT)
+DEFAULT_ENTITY_ALIASES = [
+    {"canonical_name": "Houthis / Ansar Allah", "alias": "Houthis", "category": "Faction", "color": "#ef4444"},
+    {"canonical_name": "Houthis / Ansar Allah", "alias": "Ansar Allah", "category": "Faction", "color": "#ef4444"},
+    {"canonical_name": "Houthis / Ansar Allah", "alias": "Yahya Saree", "category": "Faction", "color": "#ef4444"},
+    {"canonical_name": "Al-Shabaab", "alias": "Al-Shabaab", "category": "Faction", "color": "#b91c1c"},
+    {"canonical_name": "Al-Shabaab", "alias": "Al-Chabab", "category": "Faction", "color": "#b91c1c"},
+    {"canonical_name": "Al-Shabaab", "alias": "Shahada", "category": "Faction", "color": "#b91c1c"},
+    {"canonical_name": "Djibouti", "alias": "Ismail Omar Guelleh", "category": "Leader", "color": "#3b82f6"},
+    {"canonical_name": "Djibouti", "alias": "Guelleh", "category": "Leader", "color": "#3b82f6"},
+    {"canonical_name": "Djibouti", "alias": "Doraleh", "category": "Infrastructure", "color": "#3b82f6"},
+    {"canonical_name": "Djibouti", "alias": "Damerjog", "category": "Infrastructure", "color": "#3b82f6"},
+    {"canonical_name": "Mer Rouge", "alias": "Bab-el-Mandeb", "category": "Infrastructure", "color": "#dc2626"},
+    {"canonical_name": "Mer Rouge", "alias": "Mandab Strait", "category": "Infrastructure", "color": "#dc2626"},
+    {"canonical_name": "Éthiopie", "alias": "Abiy Ahmed", "category": "Leader", "color": "#f59e0b"},
+    {"canonical_name": "Éthiopie", "alias": "Tigré", "category": "Région", "color": "#f59e0b"},
+    {"canonical_name": "Éthiopie", "alias": "TPLF", "category": "Faction", "color": "#f59e0b"},
+    {"canonical_name": "Éthiopie", "alias": "FANO", "category": "Faction", "color": "#f59e0b"},
+    {"canonical_name": "Somalie", "alias": "Hassan Sheikh", "category": "Leader", "color": "#10b981"},
+    {"canonical_name": "Somalie", "alias": "Mogadiscio", "category": "Région", "color": "#10b981"},
+    {"canonical_name": "Somaliland", "alias": "Hargeisa", "category": "Région", "color": "#ec4899"},
+    {"canonical_name": "Somaliland", "alias": "Berbera", "category": "Infrastructure", "color": "#ec4899"},
+    {"canonical_name": "Yémen", "alias": "Sanaa", "category": "Région", "color": "#ef4444"},
+    {"canonical_name": "Yémen", "alias": "Aden", "category": "Région", "color": "#ef4444"},
+    {"canonical_name": "Yémen", "alias": "Hodeïda", "category": "Infrastructure", "color": "#ef4444"},
+]
+
 
 def get_db_connection() -> sqlite3.Connection:
     """Ouvre une connexion SQLite avec row_factory, mode WAL et busy_timeout à 30s."""
@@ -149,9 +176,41 @@ def init_db():
         if "canonical_hash" not in art_cols:
             cursor.execute("ALTER TABLE articles ADD COLUMN canonical_hash TEXT NULL")
 
+        # NOUVELLES COLONNES CH-03 (CELLULE VEILLE SDAT)
+        if "title_fr" not in art_cols:
+            cursor.execute("ALTER TABLE articles ADD COLUMN title_fr TEXT NULL")
+        if "content_fr" not in art_cols:
+            cursor.execute("ALTER TABLE articles ADD COLUMN content_fr TEXT NULL")
+        if "translation_status" not in art_cols:
+            cursor.execute("ALTER TABLE articles ADD COLUMN translation_status TEXT DEFAULT 'none'")
+        if "local_image_path" not in art_cols:
+            cursor.execute("ALTER TABLE articles ADD COLUMN local_image_path TEXT NULL")
+        if "is_sanctuarized" not in art_cols:
+            cursor.execute("ALTER TABLE articles ADD COLUMN is_sanctuarized INTEGER DEFAULT 0")
+        if "sanctuarized_at" not in art_cols:
+            cursor.execute("ALTER TABLE articles ADD COLUMN sanctuarized_at TEXT NULL")
+        if "author" not in art_cols:
+            cursor.execute("ALTER TABLE articles ADD COLUMN author TEXT NULL")
+        if "detected_entities_json" not in art_cols:
+            cursor.execute("ALTER TABLE articles ADD COLUMN detected_entities_json TEXT NULL")
+        if "sdat_rubrique" not in art_cols:
+            cursor.execute("ALTER TABLE articles ADD COLUMN sdat_rubrique TEXT NULL")
+        if "bulletin_order" not in art_cols:
+            cursor.execute("ALTER TABLE articles ADD COLUMN bulletin_order INTEGER DEFAULT 0")
+
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_articles_source_id ON articles(source_id);")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_articles_engine ON articles(engine);")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_articles_canonical_hash ON articles(canonical_hash);")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_articles_is_sanctuarized ON articles(is_sanctuarized);")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_articles_sdat_rubrique ON articles(sdat_rubrique);")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_articles_translation_status ON articles(translation_status);")
+
+        # Migration dynamique pour la table sources
+        cursor.execute("PRAGMA table_info(sources)")
+        src_cols = [row[1] for row in cursor.fetchall()]
+        if "source_type" not in src_cols:
+            cursor.execute("ALTER TABLE sources ADD COLUMN source_type TEXT DEFAULT 'presse_indep'")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_sources_source_type ON sources(source_type);")
 
         # Rétro-compatibilité : tagger 'direct' pour les sources directes et 'google' pour l'existant
         cursor.execute("UPDATE articles SET engine = 'direct' WHERE source_id IS NOT NULL AND (engine IS NULL OR engine != 'direct')")
@@ -241,12 +300,44 @@ def init_db():
             WHERE engine = 'yahoo' AND is_bookmarked = 0;
         """)
 
-        # 9. Moteur de Recherche Plein Texte SQLite FTS5
+        # 8b. Table Entités & Alias Stratégiques (Aho-Corasick FlashText - Chantier 3)
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS entity_aliases (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                canonical_name TEXT NOT NULL,
+                alias TEXT NOT NULL UNIQUE,
+                category TEXT DEFAULT 'Faction',
+                target_folder_id INTEGER NULL REFERENCES folders(id) ON DELETE SET NULL,
+                color TEXT DEFAULT '#ef4444',
+                created_at TEXT DEFAULT (datetime('now'))
+            );
+        """)
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_entity_aliases_canonical ON entity_aliases(canonical_name);")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_entity_aliases_alias ON entity_aliases(alias);")
+
+        # Amorçage des alias stratégiques
+        for ea in DEFAULT_ENTITY_ALIASES:
+            cursor.execute("""
+                INSERT OR IGNORE INTO entity_aliases (canonical_name, alias, category, color)
+                VALUES (?, ?, ?, ?)
+            """, (ea["canonical_name"], ea["alias"], ea["category"], ea["color"]))
+
+        # 9. Moteur de Recherche Plein Texte SQLite FTS5 (Enrichi avec title_fr et content_fr)
+        cursor.execute("PRAGMA table_info(articles_fts)")
+        fts_cols = [row[1] for row in cursor.fetchall()]
+        if "title_fr" not in fts_cols:
+            cursor.execute("DROP TABLE IF EXISTS articles_fts")
+            cursor.execute("DROP TRIGGER IF EXISTS articles_ai")
+            cursor.execute("DROP TRIGGER IF EXISTS articles_ad")
+            cursor.execute("DROP TRIGGER IF EXISTS articles_au")
+
         cursor.execute("""
             CREATE VIRTUAL TABLE IF NOT EXISTS articles_fts USING fts5(
                 title,
                 summary,
                 content_clean,
+                title_fr,
+                content_fr,
                 content='articles',
                 content_rowid='id'
             );
@@ -255,27 +346,27 @@ def init_db():
         # Reconstruction de l'index FTS5
         cursor.execute("INSERT INTO articles_fts(articles_fts) VALUES('rebuild')")
 
-        # Triggers de synchronisation automatique FTS5
+        # Triggers de synchronisation automatique FTS5 (prenant en compte title_fr et content_fr)
         cursor.execute("""
             CREATE TRIGGER IF NOT EXISTS articles_ai AFTER INSERT ON articles BEGIN
-                INSERT INTO articles_fts(rowid, title, summary, content_clean)
-                VALUES (new.id, new.title, coalesce(new.summary, ''), coalesce(new.content_clean, ''));
+                INSERT INTO articles_fts(rowid, title, summary, content_clean, title_fr, content_fr)
+                VALUES (new.id, new.title, coalesce(new.summary, ''), coalesce(new.content_clean, ''), coalesce(new.title_fr, ''), coalesce(new.content_fr, ''));
             END;
         """)
 
         cursor.execute("""
             CREATE TRIGGER IF NOT EXISTS articles_ad AFTER DELETE ON articles BEGIN
-                INSERT INTO articles_fts(articles_fts, rowid, title, summary, content_clean)
-                VALUES ('delete', old.id, old.title, coalesce(old.summary, ''), coalesce(old.content_clean, ''));
+                INSERT INTO articles_fts(articles_fts, rowid, title, summary, content_clean, title_fr, content_fr)
+                VALUES ('delete', old.id, old.title, coalesce(old.summary, ''), coalesce(old.content_clean, ''), coalesce(old.title_fr, ''), coalesce(old.content_fr, ''));
             END;
         """)
 
         cursor.execute("""
             CREATE TRIGGER IF NOT EXISTS articles_au AFTER UPDATE ON articles BEGIN
-                INSERT INTO articles_fts(articles_fts, rowid, title, summary, content_clean)
-                VALUES ('delete', old.id, old.title, coalesce(old.summary, ''), coalesce(old.content_clean, ''));
-                INSERT INTO articles_fts(rowid, title, summary, content_clean)
-                VALUES (new.id, new.title, coalesce(new.summary, ''), coalesce(new.content_clean, ''));
+                INSERT INTO articles_fts(articles_fts, rowid, title, summary, content_clean, title_fr, content_fr)
+                VALUES ('delete', old.id, old.title, coalesce(old.summary, ''), coalesce(old.content_clean, ''), coalesce(old.title_fr, ''), coalesce(old.content_fr, ''));
+                INSERT INTO articles_fts(rowid, title, summary, content_clean, title_fr, content_fr)
+                VALUES (new.id, new.title, coalesce(new.summary, ''), coalesce(new.content_clean, ''), coalesce(new.title_fr, ''), coalesce(new.content_fr, ''));
             END;
         """)
 
@@ -510,4 +601,58 @@ def delete_saved_view(view_id: int) -> bool:
         cursor.execute("DELETE FROM saved_views WHERE id = ?", (view_id,))
         conn.commit()
         return cursor.rowcount > 0
+
+
+# -------------------------------------------------------------
+# MAINTENANCE SQLITE VACUUM (MODE AUTOCOMMIT SÉCURISÉ) - AXE 5
+# -------------------------------------------------------------
+
+def vacuum_database() -> bool:
+    """Exécute un VACUUM SQLite sécurisé en mode autocommit (isolation_level=None)
+    pour défragmenter la base de données et libérer l'espace disque après les purges."""
+    try:
+        # SQLite exige isolation_level=None pour exécuter VACUUM sans transaction ouverte
+        conn = sqlite3.connect(DB_PATH, timeout=120.0, isolation_level=None)
+        conn.execute("VACUUM;")
+        conn.close()
+        logger.info("Maintenance SQLite VACUUM exécutée avec succès (défragmentation terminée).")
+        return True
+    except Exception as e:
+        logger.error(f"Erreur lors de l'exécution du VACUUM SQLite: {e}")
+        return False
+
+
+# -------------------------------------------------------------
+# GESTION DES ENTITÉS ET ALIAS STRATÉGIQUES (FLASHTEXT) - AXE 5
+# -------------------------------------------------------------
+
+def get_entity_aliases() -> list:
+    """Retourne la liste des entités et alias stratégiques."""
+    with get_db_connection() as conn:
+        rows = conn.execute("""
+            SELECT id, canonical_name, alias, category, color, created_at
+            FROM entity_aliases
+            ORDER BY category ASC, canonical_name ASC, alias ASC
+        """).fetchall()
+        return [dict(r) for r in rows]
+
+
+def add_entity_alias(canonical_name: str, alias: str, category: str = "Faction", color: str = "#ef4444") -> dict:
+    """Enregistre un nouvel alias stratégique."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+            INSERT OR REPLACE INTO entity_aliases (canonical_name, alias, category, color)
+            VALUES (?, ?, ?, ?)
+        """, (canonical_name.strip(), alias.strip(), category.strip(), color))
+        new_id = cursor.lastrowid
+        conn.commit()
+        return {
+            "id": new_id,
+            "canonical_name": canonical_name.strip(),
+            "alias": alias.strip(),
+            "category": category.strip(),
+            "color": color
+        }
+
 

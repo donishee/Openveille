@@ -25,6 +25,7 @@ from bs4 import BeautifulSoup
 import trafilatura
 
 from app.database import get_db_connection
+from app.entity_engine import detect_article_entities
 
 logger = logging.getLogger("openveille.collector")
 
@@ -101,6 +102,30 @@ class YahooEntry:
         self.news_image = image_url
         self.published = published_iso or datetime.now(timezone.utc).isoformat()
         self._openveille_engine = "yahoo"
+
+
+class GdeltEntry:
+    """Structure d'entrée normalisée pour les dépêches de l'API mondiale GDELT Project Doc 2.0 (Axe 1)."""
+    def __init__(self, title: str, link: str, summary: str, source_name: str, image_url: Optional[str] = None, published_iso: Optional[str] = None):
+        self.title = title
+        self.link = link
+        self.summary = summary
+        self.news_source = source_name
+        self.news_image = image_url
+        self.published = published_iso or datetime.now(timezone.utc).isoformat()
+        self._openveille_engine = "gdelt"
+
+
+class TelegramEntry:
+    """Structure d'entrée normalisée pour les dépêches scrapées depuis les canaux publics Telegram (Axe 3)."""
+    def __init__(self, title: str, link: str, summary: str, source_name: str, image_url: Optional[str] = None, published_iso: Optional[str] = None):
+        self.title = title
+        self.link = link
+        self.summary = summary
+        self.news_source = source_name
+        self.news_image = image_url
+        self.published = published_iso or datetime.now(timezone.utc).isoformat()
+        self._openveille_engine = "telegram"
 
 
 def parse_relative_time_str(time_str: str) -> str:
@@ -244,6 +269,7 @@ async def enrich_article(url: str, rss_summary: str, default_image: str) -> Tupl
         "CONSENT": "YES+cb.20240101-00-p0.fr+FX+999",
     }
 
+    html_content = None
     try:
         async with httpx.AsyncClient(
             headers=headers,
@@ -259,35 +285,68 @@ async def enrich_article(url: str, rss_summary: str, default_image: str) -> Tupl
                 # SÉCURITÉ ABSOLUE : Rejet catégorique de la page de consentement Google
                 if "consent.google.com" in resp_url_str or "google.com/m?continue" in resp_url_str:
                     logger.debug(f"Redirection vers consent.google.com bloquée pour {url}")
-                    # Conserver le résumé RSS propre et l'image par défaut
                     return final_url, content_clean, default_image, reading_time
 
                 final_url = resp_url_str
                 html_content = resp.text
 
-                # 1. Extraction d'image OpenGraph / Twitter
-                soup = BeautifulSoup(html_content, "html.parser")
-                og_img = soup.find("meta", property="og:image") or soup.find("meta", attrs={"name": "twitter:image"})
-                if og_img and og_img.get("content"):
-                    candidate_img = og_img.get("content").strip()
-                    if candidate_img.startswith("http"):
-                        image_url = candidate_img
-
-                # 2. Extraction du corps textuel sans pub via trafilatura
-                extracted_text = trafilatura.extract(
-                    html_content,
-                    include_images=False,
-                    include_links=False,
-                    output_format="txt"
-                )
-                if extracted_text and len(extracted_text.strip()) > 80:
-                    # Ne retenir le texte extrait que s'il n'est PAS un déchet de cookie / captcha
-                    if not is_garbage_content(extracted_text):
-                        content_clean = extracted_text.strip()
-                        reading_time = calculate_reading_time(content_clean)
-
     except Exception as e:
-        logger.debug(f"Enrichissement partiel pour {url} (fallback gracieux activé) : {e}")
+        logger.debug(f"HTTPX échoué pour {url}: {e}")
+
+    # Fallback curl_cffi anti-bot / WAF Cloudflare / Yahoo 999 (Axe 2 - Chantier 3)
+    if not html_content or "challenge-running" in html_content or "Attention Required!" in html_content:
+        try:
+            from curl_cffi.requests import AsyncSession
+            async with AsyncSession(impersonate="chrome131") as s:
+                r_curl = await s.get(final_url, headers=headers, timeout=12)
+                if r_curl.status_code == 200 and len(r_curl.text) > 200:
+                    html_content = r_curl.text
+                    final_url = str(r_curl.url)
+                    logger.debug(f"Contournement curl_cffi réussi pour : {final_url}")
+        except Exception as e_curl:
+            logger.debug(f"curl_cffi indisponible pour {final_url}: {e_curl}")
+
+    if html_content:
+        try:
+            # 1. Extraction d'image OpenGraph / Twitter
+            soup = BeautifulSoup(html_content, "html.parser")
+            og_img = soup.find("meta", property="og:image") or soup.find("meta", attrs={"name": "twitter:image"})
+            if og_img and og_img.get("content"):
+                candidate_img = og_img.get("content").strip()
+                if candidate_img.startswith("http"):
+                    image_url = candidate_img
+
+            # 2. Extraction du corps textuel sans pub via trafilatura
+            extracted_text = trafilatura.extract(
+                html_content,
+                include_images=False,
+                include_links=False,
+                output_format="txt"
+            )
+            if extracted_text and len(extracted_text.strip()) > 80:
+                if not is_garbage_content(extracted_text):
+                    content_clean = extracted_text.strip()
+                    reading_time = calculate_reading_time(content_clean)
+
+        except Exception as e_parse:
+            logger.debug(f"Erreur extraction trafilatura/soup pour {final_url}: {e_parse}")
+
+    # 3. Fallback haute fidélité newspaper4k pour image de couverture manquante (Axe 2)
+    if not image_url or image_url == default_image:
+        try:
+            from newspaper import Article
+            art = Article(final_url)
+            if html_content:
+                art.set_html(html_content)
+                art.parse()
+            else:
+                art.download()
+                art.parse()
+            if art.top_image and art.top_image.startswith("http"):
+                image_url = art.top_image
+                logger.debug(f"Image de couverture extraite via newspaper4k : {image_url}")
+        except Exception as e_np:
+            logger.debug(f"newspaper4k fallback indisponible pour {final_url}: {e_np}")
 
     # Fallback image si aucune image n'a pu être extraite
     if not image_url:
@@ -781,17 +840,18 @@ async def parse_and_insert_feed_entries(
         # Validation finale de pertinence sur le texte nettoyé
         if term and not is_relevant_to_keyword(title, clean_sum, content_clean, term):
             continue
+        entities_json = detect_article_entities(title, content_clean)
         cursor = conn.execute("""
             INSERT OR IGNORE INTO articles (
                 guid_hash, title, url, source_name, source_favicon,
                 published_at, summary, content_clean, image_url,
                 reading_time_min, keyword_id, keyword_term, is_read, is_bookmarked,
-                engine, canonical_hash
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)
+                engine, canonical_hash, detected_entities_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?)
         """, (
             guid_hash, title, final_url, source_name, source_favicon,
             published_at, clean_sum, content_clean,
-            image_url, reading_time, keyword_id, term, engine, fingerprint
+            image_url, reading_time, keyword_id, term, engine, fingerprint, entities_json
         ))
         if cursor.rowcount > 0:
             inserted += 1
@@ -987,25 +1047,182 @@ async def fetch_yahoo_news(term: str, language: str = "all") -> List[Any]:
     return entries
 
 
+async def fetch_gdelt_news(term: str, language: str = "all") -> List[GdeltEntry]:
+    """
+    Interroge l'API mondiale GDELT Project Doc 2.0 (Axe 1 - Chantier 3).
+    Gratuit, sans clé d'API, renvoie les dépêches géopolitiques mondiales en temps réel.
+    """
+    clean_term = term.strip()
+    encoded_query = urllib.parse.quote(clean_term)
+    url = f"https://api.gdeltproject.org/api/v2/doc/doc?query={encoded_query}&mode=ArtList&maxrecords=50&format=json"
+
+    entries = []
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36",
+        "Accept": "application/json"
+    }
+
+    try:
+        data = None
+        # Tentative avec HTTPX
+        try:
+            async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
+                resp = await client.get(url, headers=headers)
+                if resp.status_code == 200:
+                    data = resp.json()
+        except Exception:
+            pass
+
+        # Secours avec curl_cffi si échec
+        if not data:
+            try:
+                from curl_cffi.requests import AsyncSession
+                async with AsyncSession(impersonate="chrome131") as s:
+                    r = await s.get(url, headers=headers, timeout=12)
+                    if r.status_code == 200:
+                        data = r.json()
+            except Exception:
+                pass
+
+        if not data or not isinstance(data, dict):
+            return []
+
+        articles = data.get("articles", [])
+        for art in articles:
+            raw_title = art.get("title", "").strip()
+            raw_url = art.get("url", "").strip()
+            domain = art.get("domain", "GDELT Global")
+            seendate = art.get("seendate", "")
+            img_url = art.get("socialimage")
+
+            if not raw_title or not raw_url:
+                continue
+
+            pub_iso = datetime.now(timezone.utc).isoformat()
+            if seendate and len(seendate) >= 15:
+                try:
+                    dt = datetime.strptime(seendate[:15], "%Y%m%dT%H%M%S").replace(tzinfo=timezone.utc)
+                    pub_iso = dt.isoformat()
+                except Exception:
+                    pass
+
+            entry = GdeltEntry(
+                title=raw_title,
+                link=raw_url,
+                summary=f"Dépêche internationale indexée par GDELT Project ({domain}).",
+                source_name=domain,
+                image_url=img_url if img_url and img_url.startswith("http") else None,
+                published_iso=pub_iso
+            )
+            entries.append(entry)
+
+    except Exception as e:
+        logger.warning(f"Erreur lors de l'appel API GDELT pour '{term}': {e}")
+
+    return entries
+
+
+async def scrape_telegram_channel(channel_handle: str) -> List[TelegramEntry]:
+    """
+    Scrape l'aperçu web public d'un canal Telegram (https://t.me/s/{channel_name})
+    sans compte ni clé API, extrayant texte, image et date (Axe 3).
+    """
+    clean_handle = channel_handle.strip().replace("https://t.me/s/", "").replace("https://t.me/", "").replace("@", "").strip("/")
+    if not clean_handle:
+        return []
+    url = f"https://t.me/s/{clean_handle}"
+    entries = []
+    
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36",
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+    }
+
+    try:
+        html_doc = None
+        # Essai httpx
+        try:
+            async with httpx.AsyncClient(timeout=12.0, follow_redirects=True) as client:
+                resp = await client.get(url, headers=headers)
+                if resp.status_code == 200:
+                    html_doc = resp.text
+        except Exception:
+            pass
+
+        # Secours curl_cffi si challenge Cloudflare ou anti-bot
+        if not html_doc:
+            try:
+                from curl_cffi.requests import AsyncSession
+                async with AsyncSession(impersonate="chrome131") as s:
+                    r = await s.get(url, headers=headers, timeout=12)
+                    if r.status_code == 200:
+                        html_doc = r.text
+            except Exception:
+                pass
+
+        if not html_doc:
+            return []
+
+        soup = BeautifulSoup(html_doc, "html.parser")
+        message_nodes = soup.select(".tgme_widget_message_wrap")
+
+        for node in message_nodes[-25:]:
+            date_link = node.select_one(".tgme_widget_message_date")
+            post_url = date_link["href"] if date_link and date_link.has_attr("href") else f"https://t.me/{clean_handle}"
+            time_tag = date_link.select_one("time") if date_link else None
+            pub_iso = time_tag["datetime"] if time_tag and time_tag.has_attr("datetime") else datetime.now(timezone.utc).isoformat()
+
+            text_node = node.select_one(".tgme_widget_message_text")
+            msg_text = text_node.get_text(separator="\n").strip() if text_node else ""
+            if not msg_text:
+                continue
+
+            lines = [l.strip() for l in msg_text.split("\n") if l.strip()]
+            title = lines[0][:120] if lines else msg_text[:120]
+
+            img_url = None
+            photo_wrap = node.select_one(".tgme_widget_message_photo_wrap")
+            if photo_wrap and photo_wrap.has_attr("style"):
+                m = re.search(r"url\(['\"]?(.*?)['\"]?\)", photo_wrap["style"])
+                if m:
+                    img_url = m.group(1)
+
+            entry = TelegramEntry(
+                title=title,
+                link=post_url,
+                summary=msg_text,
+                source_name=f"Telegram @{clean_handle}",
+                image_url=img_url,
+                published_iso=pub_iso
+            )
+            entries.append(entry)
+
+    except Exception as e:
+        logger.warning(f"Erreur lors du scraping Telegram pour '{clean_handle}': {e}")
+
+    return entries
+
+
 async def fetch_all_engines_news(term: str, language: str = "all") -> List[Any]:
     """
-    Orchestrateur multi-moteurs résilient (Google News + Bing News).
-    Yahoo News est désactivé car son moteur de recherche injecte des actualités
-    générales 'trending' hors-sujet non filtrables.
+    Orchestrateur multi-moteurs résilient (Google News + Bing News + GDELT Project Doc 2.0).
+    Exécute les collectes en parallèle via asyncio.gather(return_exceptions=True).
     """
     tasks = [
         fetch_google_news_entries(term, language),
         fetch_bing_news(term, language),
+        fetch_gdelt_news(term, language),
     ]
 
     results = await asyncio.gather(*tasks, return_exceptions=True)
 
     engine_results = {
         "google": [],
-        "bing": []
+        "bing": [],
+        "gdelt": []
     }
 
-    engine_names = ["google", "bing"]
+    engine_names = ["google", "bing", "gdelt"]
     for i, res in enumerate(results):
         eng = engine_names[i]
         if isinstance(res, Exception):
@@ -1019,17 +1236,20 @@ async def fetch_all_engines_news(term: str, language: str = "all") -> List[Any]:
             logger.info(f"Moteur '{eng}' : +{len(relevant_entries)}/{len(res)} entrées pertinentes pour '{term}'.")
             engine_results[eng] = relevant_entries
 
-    # Alternance équitable (Round-Robin) : 1 Bing, 1 Google, 2e Bing, 2e Google...
+    # Alternance équitable (Round-Robin) : 1 Google, 1 Bing, 1 GDELT...
     all_entries = []
-    b_list = engine_results["bing"]
     g_list = engine_results["google"]
+    b_list = engine_results["bing"]
+    gd_list = engine_results["gdelt"]
 
-    max_len = max(len(b_list), len(g_list), 0)
+    max_len = max(len(g_list), len(b_list), len(gd_list), 0)
     for idx in range(max_len):
-        if idx < len(b_list):
-            all_entries.append(b_list[idx])
         if idx < len(g_list):
             all_entries.append(g_list[idx])
+        if idx < len(b_list):
+            all_entries.append(b_list[idx])
+        if idx < len(gd_list):
+            all_entries.append(gd_list[idx])
 
     return all_entries
 
@@ -1163,133 +1383,130 @@ async def poll_direct_source(source_id: int) -> Tuple[int, Optional[str]]:
     Interroge un flux média direct avec gestion des en-têtes HTTP conditionnels (ETag, Last-Modified).
     Utilise des transactions SQLite courtes et délimitées pour éliminer tout risque de contention ou de verrouillage.
     """
-    # 1. Lecture rapide des métadonnées de la source
-    with get_db_connection() as conn:
-        source = conn.execute("SELECT * FROM sources WHERE id = ?", (source_id,)).fetchone()
-        if not source:
-            return 0, "Source introuvable"
-        feed_url = source["feed_url"]
-        source_name = source["name"]
-        category = source["category"] or "Presse"
-        etag = source["etag"]
-        last_modified = source["last_modified"]
-        favicon = source["favicon_url"] or f"https://www.google.com/s2/favicons?domain={urllib.parse.urlparse(feed_url).netloc}&sz=32"
-
-    headers = get_feed_headers()
-    if etag:
-        headers["If-None-Match"] = etag
-    if last_modified:
-        headers["If-Modified-Since"] = last_modified
-
-    # 2. Appel réseau HTTP (aucun verrou SQLite détenu durant le transfert)
     try:
-        async with httpx.AsyncClient(headers=headers, follow_redirects=True, timeout=12.0, verify=False) as client:
-            resp = None
-            try:
-                resp = await client.get(feed_url)
-            except Exception as e_req:
-                logger.warning(f"Erreur connexion directe pour '{source_name}' ({feed_url}): {e_req}")
+        # 1. Lecture rapide des métadonnées de la source
+        with get_db_connection() as conn:
+            source = conn.execute("SELECT * FROM sources WHERE id = ?", (source_id,)).fetchone()
+            if not source:
+                return 0, "Source introuvable"
+            source_type = source["source_type"] if "source_type" in source.keys() and source["source_type"] else "press"
+            feed_url = source["feed_url"]
+            source_name = source["name"]
+            category = source["category"] or "Presse"
+            etag = source["etag"]
+            last_modified = source["last_modified"]
+            favicon = source["favicon_url"] or f"https://www.google.com/s2/favicons?domain={urllib.parse.urlparse(feed_url).netloc}&sz=32"
 
-            now_iso = datetime.now(timezone.utc).isoformat()
+        now_iso = datetime.now(timezone.utc).isoformat()
+        is_telegram = (source_type == "telegram") or ("t.me" in feed_url) or feed_url.startswith("@")
 
-            # CAS 1 : Non modifié (HTTP 304)
-            if resp and resp.status_code == 304:
-                with get_db_connection() as conn:
-                    conn.execute("""
-                        UPDATE sources 
-                        SET last_polled_at = ?, consecutive_errors = 0, last_error = NULL
-                        WHERE id = ?
-                    """, (now_iso, source_id))
-                    conn.commit()
-                logger.info(f"Source directe '{source_name}' inchangée (HTTP 304).")
-                return 0, None
-
+        if is_telegram:
+            entries = await scrape_telegram_channel(feed_url)
             new_etag = None
             new_last_modified = None
-            entries = []
+        else:
+            headers = get_feed_headers()
+            if etag:
+                headers["If-None-Match"] = etag
+            if last_modified:
+                headers["If-Modified-Since"] = last_modified
 
-            # CAS 2 : Contenu disponible en direct (HTTP 200)
-            if resp and resp.status_code == 200:
-                new_etag = resp.headers.get("etag")
-                new_last_modified = resp.headers.get("last-modified")
-                parsed = feedparser.parse(resp.text)
-                entries = parsed.entries
-            else:
-                # CAS 3 : Repli de secours intelligent (Anti-Cloudflare 403, Anti-WAF & Résilience Panne 500)
-                # Si le serveur média bloque (403), crashe (500) ou est inaccessible, on bascule sur la syndication Google News
-                fallback_used = False
-                parsed_domain = urllib.parse.urlparse(feed_url).netloc.replace("www.", "")
-                if parsed_domain and "google.com" not in parsed_domain:
-                    google_fallback_url = f"https://news.google.com/rss/search?q=site:{parsed_domain}&hl=en-US&gl=US&ceid=US:en"
-                    try:
-                        logger.warning(f"Source directe '{source_name}' indisponible ({'HTTP ' + str(resp.status_code) if resp else 'Connexion impossible'}). Tentative de relais via syndication Google News...")
-                        resp_fallback = await client.get(google_fallback_url)
-                        if resp_fallback.status_code == 200:
-                            parsed_fb = feedparser.parse(resp_fallback.text)
-                            if parsed_fb.entries:
-                                entries = parsed_fb.entries
-                                fallback_used = True
-                                logger.info(f"Relais Google News réussi pour '{source_name}' : {len(entries)} dépêches récupérées.")
-                    except Exception as e_fb:
-                        logger.debug(f"Relais Google News échoué pour '{source_name}': {e_fb}")
+            # 2. Appel réseau HTTP (aucun verrou SQLite détenu durant le transfert)
+            async with httpx.AsyncClient(headers=headers, follow_redirects=True, timeout=12.0, verify=False) as client:
+                resp = None
+                try:
+                    resp = await client.get(feed_url)
+                except Exception as e_req:
+                    logger.warning(f"Erreur connexion directe pour '{source_name}' ({feed_url}): {e_req}")
 
-                if not fallback_used:
-                    err_msg = f"HTTP {resp.status_code}" if resp else "Erreur de connexion"
+                # CAS 1 : Non modifié (HTTP 304)
+                if resp and resp.status_code == 304:
                     with get_db_connection() as conn:
                         conn.execute("""
                             UPDATE sources 
-                            SET last_polled_at = ?, consecutive_errors = consecutive_errors + 1, last_error = ?
+                            SET last_polled_at = ?, consecutive_errors = 0, last_error = NULL
                             WHERE id = ?
-                        """, (now_iso, err_msg, source_id))
+                        """, (now_iso, source_id))
                         conn.commit()
-                    return 0, err_msg
+                    logger.info(f"Source directe '{source_name}' inchangée (HTTP 304).")
+                    return 0, None
 
-            # 3. Vérification des doublons et lecture des mots-clés
-            with get_db_connection() as conn:
-                keywords = [dict(r) for r in conn.execute("SELECT id, term FROM keywords WHERE is_active = 1").fetchall()]
-                existing_hashes = {r[0] for r in conn.execute("SELECT guid_hash FROM articles").fetchall()}
+                new_etag = None
+                new_last_modified = None
+                entries = []
 
-            fallback_img = get_fallback_image(source_name, category)
-            candidates = []
-            for entry in entries[:25]:
-                raw_url = getattr(entry, "link", None)
-                title = getattr(entry, "title", "").strip()
-                if not raw_url or not title:
-                    continue
+                # CAS 2 : Contenu disponible en direct (HTTP 200)
+                if resp and resp.status_code == 200:
+                    new_etag = resp.headers.get("etag")
+                    new_last_modified = resp.headers.get("last-modified")
+                    parsed = feedparser.parse(resp.text)
+                    entries = parsed.entries
+                else:
+                    # CAS 3 : Repli de secours intelligent (Anti-Cloudflare 403, Anti-WAF & Résilience Panne 500)
+                    fallback_used = False
+                    parsed_domain = urllib.parse.urlparse(feed_url).netloc.replace("www.", "")
+                    if parsed_domain and "google.com" not in parsed_domain:
+                        google_fallback_url = f"https://news.google.com/rss/search?q=site:{parsed_domain}&hl=en-US&gl=US&ceid=US:en"
+                        try:
+                            logger.warning(f"Source directe '{source_name}' indisponible ({'HTTP ' + str(resp.status_code) if resp else 'Connexion impossible'}). Tentative de relais via syndication Google News...")
+                            resp_fallback = await client.get(google_fallback_url)
+                            if resp_fallback.status_code == 200:
+                                parsed_fb = feedparser.parse(resp_fallback.text)
+                                if parsed_fb.entries:
+                                    entries = parsed_fb.entries
+                                    fallback_used = True
+                                    logger.info(f"Relais Google News réussi pour '{source_name}' : {len(entries)} dépêches récupérées.")
+                        except Exception as e_fb:
+                            logger.debug(f"Relais Google News échoué pour '{source_name}': {e_fb}")
 
-                title = re.sub(r"^[\s\-\–\—\:\.\,]+", "", title).strip()
-                title = re.sub(r"[\s\-\–\—\:\.\,]+$", "", title).strip()
-                if not is_valid_article(title, raw_url, source_name):
-                    continue
+                    if not fallback_used:
+                        err_msg = f"HTTP {resp.status_code}" if resp else "Erreur de connexion"
+                        with get_db_connection() as conn:
+                            conn.execute("""
+                                UPDATE sources 
+                                SET last_polled_at = ?, consecutive_errors = consecutive_errors + 1, last_error = ?
+                                WHERE id = ?
+                            """, (now_iso, err_msg, source_id))
+                            conn.commit()
+                        return 0, err_msg
 
-                guid_hash = hashlib.sha256(raw_url.encode("utf-8")).hexdigest()
-                if guid_hash in existing_hashes:
-                    continue
+        # 3. Vérification des doublons et lecture des mots-clés
+        with get_db_connection() as conn:
+            keywords = [dict(r) for r in conn.execute("SELECT id, term FROM keywords WHERE is_active = 1").fetchall()]
+            existing_hashes = {r[0] for r in conn.execute("SELECT guid_hash FROM articles").fetchall()}
 
-                candidates.append((entry, raw_url, title, guid_hash))
+        fallback_img = get_fallback_image(source_name, category)
+        candidates = []
+        for entry in entries[:25]:
+            raw_url = getattr(entry, "link", None)
+            title = getattr(entry, "title", "").strip()
+            if not raw_url or not title:
+                continue
 
-            # 4. Enrichissement concurrent (OpenGraph / plein texte) hors base
-            async def _enrich_candidate(cand):
-                entry, raw_url, title, guid_hash = cand
+            title = re.sub(r"^[\s\-\–\—\:\.\,]+", "", title).strip()
+            title = re.sub(r"[\s\-\–\—\:\.\,]+$", "", title).strip()
+            if not is_valid_article(title, raw_url, source_name):
+                continue
+
+            guid_hash = hashlib.sha256(raw_url.encode("utf-8")).hexdigest()
+            if guid_hash in existing_hashes:
+                continue
+
+            candidates.append((entry, raw_url, title, guid_hash))
+
+        # 4. Enrichissement concurrent (OpenGraph / plein texte) hors base
+        async def _enrich_candidate(cand):
+            entry, raw_url, title, guid_hash = cand
+            if isinstance(entry, TelegramEntry):
+                published_at = entry.published_iso
+                raw_summary = entry.summary
+                content_clean = entry.summary
+                image_url = entry.image_url or fallback_img
+                reading_time = max(1, len(entry.summary.split()) // 200)
+                final_url = raw_url
+            else:
                 published_at = parse_published_date(entry)
                 raw_summary = getattr(entry, "summary", "")
-
-                matched_kw_id = None
-                matched_kw_term = None
-                full_search = (title + " " + (raw_summary or "")).lower()
-                for kw in keywords:
-                    if kw["term"].lower() in full_search:
-                        matched_kw_id = kw["id"]
-                        matched_kw_term = kw["term"]
-                        break
-
-                # Repli souverain sur la catégorie de la source si aucun mot-clé spécifique n'apparaît dans le titre
-                if not matched_kw_term and category:
-                    matched_kw_term = category
-                    for kw in keywords:
-                        if kw["term"].lower() == category.lower():
-                            matched_kw_id = kw["id"]
-                            break
 
                 try:
                     final_url, content_clean, image_url, reading_time = await enrich_article(
@@ -1301,66 +1518,84 @@ async def poll_direct_source(source_id: int) -> Tuple[int, Optional[str]]:
                     image_url = fallback_img
                     reading_time = 2
 
-                return {
-                    "guid_hash": guid_hash,
-                    "title": title,
-                    "final_url": final_url,
-                    "published_at": published_at,
-                    "raw_summary": raw_summary,
-                    "content_clean": content_clean,
-                    "image_url": image_url,
-                    "reading_time": reading_time,
-                    "matched_kw_id": matched_kw_id,
-                    "matched_kw_term": matched_kw_term
-                }
+            matched_kw_id = None
+            matched_kw_term = None
+            full_search = (title + " " + (raw_summary or "")).lower()
+            for kw in keywords:
+                if kw["term"].lower() in full_search:
+                    matched_kw_id = kw["id"]
+                    matched_kw_term = kw["term"]
+                    break
 
-            inserted = 0
-            if candidates:
-                enriched_results = await asyncio.gather(*[_enrich_candidate(c) for c in candidates], return_exceptions=True)
-                
-                # Écriture atomique rapide des nouveaux articles en base
-                with get_db_connection() as conn:
-                    for res in enriched_results:
-                        if isinstance(res, dict):
-                            raw_sum = clean_html_summary(res.get("raw_summary", ""))
-                            cursor = conn.execute("""
-                                INSERT OR IGNORE INTO articles (
-                                    guid_hash, title, url, source_name, source_favicon,
-                                    published_at, summary, content_clean, image_url,
-                                    reading_time_min, keyword_id, keyword_term, source_id, is_read, is_bookmarked,
-                                    engine, canonical_hash
-                                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 'direct', ?)
-                            """, (
-                                res["guid_hash"], res["title"], res["final_url"], source_name, favicon,
-                                res["published_at"], raw_sum, res["content_clean"],
-                                res["image_url"], res["reading_time"], res["matched_kw_id"], res["matched_kw_term"], source_id,
-                                normalize_text_fingerprint(res["title"], source_name)
-                            ))
-                            if cursor.rowcount > 0:
-                                inserted += 1
-                                article_id = cursor.lastrowid
-                                apply_rules_to_article(
-                                    conn, article_id, res["title"], raw_sum, res["content_clean"], source_name, res["matched_kw_term"]
-                                )
-                    conn.commit()
+            # Repli souverain sur la catégorie de la source si aucun mot-clé spécifique n'apparaît dans le titre
+            if not matched_kw_term and category:
+                matched_kw_term = category
+                for kw in keywords:
+                    if kw["term"].lower() == category.lower():
+                        matched_kw_id = kw["id"]
+                        break
 
-            # 5. Mise à jour inconditionnelle de la santé de la source
-            # Réinitialise TOUJOURS consecutive_errors à 0 et last_error à NULL dès que le flux est joint avec succès
+            return {
+                "guid_hash": guid_hash,
+                "title": title,
+                "final_url": final_url,
+                "published_at": published_at,
+                "raw_summary": raw_summary,
+                "content_clean": content_clean,
+                "image_url": image_url,
+                "reading_time": reading_time,
+                "matched_kw_id": matched_kw_id,
+                "matched_kw_term": matched_kw_term,
+                "engine": "telegram" if is_telegram else "direct"
+            }
+
+        inserted = 0
+        if candidates:
+            enriched_results = await asyncio.gather(*[_enrich_candidate(c) for c in candidates], return_exceptions=True)
+            
+            # Écriture atomique rapide des nouveaux articles en base
             with get_db_connection() as conn:
-                conn.execute("""
-                    UPDATE sources 
-                    SET last_polled_at = ?,
-                        etag = COALESCE(?, etag),
-                        last_modified = COALESCE(?, last_modified),
-                        articles_count = (SELECT COUNT(*) FROM articles WHERE source_id = ?),
-                        consecutive_errors = 0,
-                        last_error = NULL
-                    WHERE id = ?
-                """, (now_iso, new_etag, new_last_modified, source_id, source_id))
+                for res in enriched_results:
+                    if isinstance(res, dict):
+                        raw_sum = clean_html_summary(res.get("raw_summary", ""))
+                        entities_json = detect_article_entities(res["title"], res["content_clean"])
+                        cursor = conn.execute("""
+                            INSERT OR IGNORE INTO articles (
+                                guid_hash, title, url, source_name, source_favicon,
+                                published_at, summary, content_clean, image_url,
+                                reading_time_min, keyword_id, keyword_term, source_id, is_read, is_bookmarked,
+                                engine, canonical_hash, detected_entities_json
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?)
+                        """, (
+                            res["guid_hash"], res["title"], res["final_url"], source_name, favicon,
+                            res["published_at"], raw_sum, res["content_clean"],
+                            res["image_url"], res["reading_time"], res["matched_kw_id"], res["matched_kw_term"], source_id,
+                            res.get("engine", "direct"), normalize_text_fingerprint(res["title"], source_name), entities_json
+                        ))
+                        if cursor.rowcount > 0:
+                            inserted += 1
+                            article_id = cursor.lastrowid
+                            apply_rules_to_article(
+                                conn, article_id, res["title"], raw_sum, res["content_clean"], source_name, res["matched_kw_term"]
+                            )
                 conn.commit()
 
-            logger.info(f"Source directe '{source_name}' synchronisée : +{inserted} dépêche(s).")
-            return inserted, None
+        # 5. Mise à jour inconditionnelle de la santé de la source
+        with get_db_connection() as conn:
+            conn.execute("""
+                UPDATE sources 
+                SET last_polled_at = ?,
+                    etag = COALESCE(?, etag),
+                    last_modified = COALESCE(?, last_modified),
+                    articles_count = (SELECT COUNT(*) FROM articles WHERE source_id = ?),
+                    consecutive_errors = 0,
+                    last_error = NULL
+                WHERE id = ?
+            """, (now_iso, new_etag, new_last_modified, source_id, source_id))
+            conn.commit()
+
+        logger.info(f"Source directe '{source_name}' synchronisée : +{inserted} dépêche(s).")
+        return inserted, None
 
     except Exception as e:
         now_iso = datetime.now(timezone.utc).isoformat()

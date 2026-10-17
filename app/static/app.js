@@ -18,8 +18,13 @@ document.addEventListener("DOMContentLoaded", () => {
     source: "", // Filtre par agence/journal source textuel style Inoreader
     engine: "", // Filtre par moteur d'acquisition (google, bing, yahoo, direct)
     bookmarkedOnly: false,
-    unreadOnly: false,
-    layout: "magazine", // 'magazine', 'cards', 'list'
+    layout: (function() {
+      try {
+        return localStorage.getItem("openveille_layout") || "cards";
+      } catch (e) {
+        return "cards";
+      }
+    })(), // 'cards' (grille 3 par ligne par défaut), 'magazine', 'list'
     page: 1,
     limit: 48, // '48', '100', '250', ou 'all'
     isLoadingMore: false,
@@ -1437,7 +1442,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
     const img = document.createElement("img");
     img.className = "card-image";
-    img.src = art.image_url || "https://images.unsplash.com/photo-1451187580459-43490279c0fa?auto=format&fit=crop&w=800&q=80";
+    img.src = art.local_image_path || art.image_url || "https://images.unsplash.com/photo-1451187580459-43490279c0fa?auto=format&fit=crop&w=800&q=80";
     img.alt = art.title;
     img.loading = "lazy";
     img.onerror = () => {
@@ -1473,6 +1478,15 @@ document.addEventListener("DOMContentLoaded", () => {
 
     badgeOverlay.appendChild(dot);
     badgeOverlay.appendChild(badgeText);
+
+    // Badge Sanctuarisé si présent localement
+    if (art.local_image_path || art.is_sanctuarized) {
+      const sancBadge = document.createElement("span");
+      sancBadge.className = "badge-sanctuarized";
+      sancBadge.innerHTML = "📸 SDAT";
+      sancBadge.title = "Preuve image sanctuarisée en JPEG local";
+      badgeOverlay.appendChild(sancBadge);
+    }
 
     // Bouton ⭐ Favori / Revue de presse
     const bookmarkBtn = document.createElement("button");
@@ -1516,7 +1530,21 @@ document.addEventListener("DOMContentLoaded", () => {
       loadArticles();
     });
 
-    // Badge moteur d'acquisition (Google, Bing, Yahoo, Direct)
+    // Badge typologie de source (Axe 5)
+    if (art.source_type && art.source_type !== "presse_indep") {
+      const stBadge = document.createElement("span");
+      stBadge.className = "badge-source-type";
+      const stMap = {
+        "officiel": "🏛️ Officiel",
+        "agence": "📡 Agence",
+        "partisan_propagande": "⚠️ Partisan",
+        "osint_terrain": "🕵️ OSINT"
+      };
+      stBadge.textContent = stMap[art.source_type] || art.source_type;
+      sourceBar.appendChild(stBadge);
+    }
+
+    // Badge moteur d'acquisition (Google, Bing, Yahoo, Direct, GDELT, Telegram)
     const engineBadge = document.createElement("span");
     const eng = (art.engine || "google").toLowerCase();
     engineBadge.className = `badge-engine badge-engine-${eng}`;
@@ -1529,6 +1557,12 @@ document.addEventListener("DOMContentLoaded", () => {
     } else if (eng === "direct") {
       engineBadge.textContent = "Direct RSS";
       engineBadge.title = "Flux RSS direct de l'éditeur — Cliquer pour filtrer";
+    } else if (eng === "gdelt") {
+      engineBadge.textContent = "🌐 GDELT";
+      engineBadge.title = "Acquis via GDELT Project Doc 2.0 API — Cliquer pour filtrer";
+    } else if (eng === "telegram") {
+      engineBadge.textContent = "✈️ TG";
+      engineBadge.title = "Scrapé en direct sur canal Telegram OSINT — Cliquer pour filtrer";
     } else {
       engineBadge.textContent = "G News";
       engineBadge.title = "Acquis via Google News — Cliquer pour filtrer";
@@ -1563,17 +1597,37 @@ document.addEventListener("DOMContentLoaded", () => {
     sourceBar.appendChild(timeText);
     sourceBar.appendChild(extLink);
 
-    // Titre
+    // Titre (Supporte la bascule VF/VO Axe 4)
+    let isShowingFr = Boolean(art.title_fr);
     const title = document.createElement("h3");
     title.className = "card-title";
-    title.textContent = art.title;
+    title.textContent = isShowingFr ? art.title_fr : art.title;
 
     // Résumé
     const summary = document.createElement("p");
     summary.className = "card-summary";
-    summary.textContent = art.summary || "Consultez l'article pour le point complet.";
+    summary.textContent = isShowingFr && art.content_fr ? (art.content_fr.slice(0, 200) + '...') : (art.summary || "Consultez l'article pour le point complet.");
 
-    // Pied de carte ergonomique avec lien source direct
+    // Entités détectées (Axe 5)
+    if (art.detected_entities_json) {
+      try {
+        const ents = JSON.parse(art.detected_entities_json);
+        if (Array.isArray(ents) && ents.length > 0) {
+          const entRow = document.createElement("div");
+          entRow.className = "card-entities-row";
+          ents.slice(0, 3).forEach(ent => {
+            const entChip = document.createElement("span");
+            entChip.className = "card-entity-chip";
+            entChip.textContent = ent.name;
+            if (ent.color) entChip.style.borderColor = ent.color;
+            entRow.appendChild(entChip);
+          });
+          body.appendChild(entRow);
+        }
+      } catch (e) {}
+    }
+
+    // Pied de carte ergonomique avec bouton traduction à la volée
     const footer = document.createElement("div");
     footer.className = "card-footer";
 
@@ -1583,6 +1637,41 @@ document.addEventListener("DOMContentLoaded", () => {
     const readTime = document.createElement("div");
     readTime.className = "card-read-time";
     readTime.textContent = `⏱️ ${art.reading_time_min || 2} min`;
+
+    // Bouton de traduction à la volée (Axe 4)
+    const transBtn = document.createElement("button");
+    transBtn.className = `btn-translate-card ${isShowingFr ? "translated" : ""}`;
+    transBtn.innerHTML = isShowingFr ? "<span>🇫🇷 VF</span>" : "<span>🇫🇷 Traduire</span>";
+    transBtn.title = isShowingFr ? "Bascule VF (Français) / VO (Original)" : "Traduire en français à la volée";
+    transBtn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      if (art.title_fr) {
+        isShowingFr = !isShowingFr;
+        title.textContent = isShowingFr ? art.title_fr : art.title;
+        summary.textContent = isShowingFr && art.content_fr ? (art.content_fr.slice(0, 200) + '...') : art.summary;
+        transBtn.innerHTML = isShowingFr ? "<span>🇫🇷 VF</span>" : "<span>🌐 VO</span>";
+        return;
+      }
+      transBtn.innerHTML = "<span>⏳ ...</span>";
+      try {
+        const trResp = await fetch(`/api/articles/${art.id}/translate`, { method: "POST" });
+        if (trResp.ok) {
+          const trData = await trResp.json();
+          art.title_fr = trData.title_fr;
+          art.content_fr = trData.content_fr;
+          isShowingFr = true;
+          title.textContent = art.title_fr;
+          if (art.content_fr) summary.textContent = art.content_fr.slice(0, 200) + '...';
+          transBtn.className = "btn-translate-card translated";
+          transBtn.innerHTML = "<span>🇫🇷 VF</span>";
+          showToast("Traduction française appliquée.", "success");
+        } else {
+          transBtn.innerHTML = "<span>❌ Erreur</span>";
+        }
+      } catch (err) {
+        transBtn.innerHTML = "<span>❌ Erreur</span>";
+      }
+    });
 
     const directLinkBtn = document.createElement("a");
     directLinkBtn.href = cleanUrl;
@@ -1596,6 +1685,7 @@ document.addEventListener("DOMContentLoaded", () => {
     });
 
     footerLeft.appendChild(readTime);
+    footerLeft.appendChild(transBtn);
     footerLeft.appendChild(directLinkBtn);
 
     const actionHint = document.createElement("div");
@@ -1831,9 +1921,12 @@ document.addEventListener("DOMContentLoaded", () => {
 
   function setLayout(layoutName) {
     state.layout = layoutName;
-    viewMagazineBtn.classList.toggle("active", layoutName === "magazine");
-    viewCardsBtn.classList.toggle("active", layoutName === "cards");
-    viewListBtn.classList.toggle("active", layoutName === "list");
+    try {
+      localStorage.setItem("openveille_layout", layoutName);
+    } catch (e) {}
+    if (viewMagazineBtn) viewMagazineBtn.classList.toggle("active", layoutName === "magazine");
+    if (viewCardsBtn) viewCardsBtn.classList.toggle("active", layoutName === "cards");
+    if (viewListBtn) viewListBtn.classList.toggle("active", layoutName === "list");
     renderArticles();
     if (state.selectedIndex >= 0) {
       setKeyboardActiveIndex(state.selectedIndex);
@@ -2015,11 +2108,17 @@ document.addEventListener("DOMContentLoaded", () => {
       if (readerPaneEngineBadge) {
         const eng = (art.engine || "google").toLowerCase();
         readerPaneEngineBadge.className = `badge-engine badge-engine-${eng}`;
-        readerPaneEngineBadge.textContent = eng.toUpperCase();
+        if (eng === "gdelt") {
+          readerPaneEngineBadge.textContent = "GDELT 2.0";
+        } else if (eng === "telegram") {
+          readerPaneEngineBadge.textContent = "TELEGRAM";
+        } else {
+          readerPaneEngineBadge.textContent = eng.toUpperCase();
+        }
         readerPaneEngineBadge.style.display = "inline-flex";
       }
 
-      // Rendu des tags de l'article
+      // Rendu des tags et entités stratégiques de l'article (Axe 5)
       if (readerPaneTagsWrap) {
         readerPaneTagsWrap.replaceChildren();
         if (art.tags && art.tags.length > 0) {
@@ -2031,12 +2130,27 @@ document.addEventListener("DOMContentLoaded", () => {
             readerPaneTagsWrap.appendChild(chip);
           });
         }
+        if (art.detected_entities_json) {
+          try {
+            const ents = JSON.parse(art.detected_entities_json);
+            if (Array.isArray(ents)) {
+              ents.forEach(ent => {
+                const chip = document.createElement("span");
+                chip.className = "reader-tag-chip";
+                chip.style.backgroundColor = ent.color || "#475569";
+                chip.textContent = `⚡ ${ent.name}`;
+                readerPaneTagsWrap.appendChild(chip);
+              });
+            }
+          } catch (e) {}
+        }
       }
 
-      // Image à la une
+      // Image à la une (Sanctuarisée en priorité si disponible)
       if (readerPaneHeroImage && readerPaneImageWrap) {
-        if (art.image_url) {
-          readerPaneHeroImage.src = art.image_url;
+        const imgSrc = art.local_image_path || art.image_url;
+        if (imgSrc) {
+          readerPaneHeroImage.src = imgSrc;
           readerPaneImageWrap.style.display = "flex";
         } else {
           readerPaneImageWrap.style.display = "none";
@@ -3473,9 +3587,18 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   // Bascule Layouts (Magazine, Cards, List)
-  if (viewMagazineBtn) viewMagazineBtn.addEventListener("click", () => setLayout("magazine"));
-  if (viewCardsBtn) viewCardsBtn.addEventListener("click", () => setLayout("cards"));
-  if (viewListBtn) viewListBtn.addEventListener("click", () => setLayout("list"));
+  if (viewMagazineBtn) {
+    viewMagazineBtn.classList.toggle("active", state.layout === "magazine");
+    viewMagazineBtn.addEventListener("click", () => setLayout("magazine"));
+  }
+  if (viewCardsBtn) {
+    viewCardsBtn.classList.toggle("active", state.layout === "cards");
+    viewCardsBtn.addEventListener("click", () => setLayout("cards"));
+  }
+  if (viewListBtn) {
+    viewListBtn.classList.toggle("active", state.layout === "list");
+    viewListBtn.addEventListener("click", () => setLayout("list"));
+  }
 
   // Bouton Actualiser les flux
   if (refreshBtn) {
@@ -4344,6 +4467,213 @@ document.addEventListener("DOMContentLoaded", () => {
 
   window.addEventListener("focus", handleTabReturn);
 
+  // --------------------------------------------------------------------------
+  // 9. CHANTIER 3 (CH-03) : GESTION REVUE DE PRESSE SDAT & TELEGRAM
+  // --------------------------------------------------------------------------
+
+  // Formulaire d'abonnement Telegram direct (Axe 3)
+  const addTelegramForm = document.getElementById("addTelegramForm");
+  const telegramChannelInput = document.getElementById("telegramChannelInput");
+  const telegramNameInput = document.getElementById("telegramNameInput");
+  const btnAddTelegramBtn = document.getElementById("btnAddTelegramBtn");
+
+  if (addTelegramForm) {
+    addTelegramForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const channel = telegramChannelInput.value.trim();
+      const name = telegramNameInput ? telegramNameInput.value.trim() : "";
+      if (!channel) return;
+
+      if (btnAddTelegramBtn) {
+        btnAddTelegramBtn.disabled = true;
+        btnAddTelegramBtn.textContent = "Abonnement...";
+      }
+
+      try {
+        const resp = await fetch("/api/sources/telegram/add", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ channel, name: name || null, category: "OSINT Terrain" })
+        });
+        const data = await resp.json();
+        if (resp.ok) {
+          showToast(data.message || "Canal Telegram abonné avec succès !", "success");
+          telegramChannelInput.value = "";
+          if (telegramNameInput) telegramNameInput.value = "";
+          await Promise.all([loadSources(), loadArticles(true)]);
+        } else {
+          showToast(data.detail || "Erreur ajout Telegram.", "error");
+        }
+      } catch (err) {
+        showToast("Erreur réseau ajout Telegram.", "error");
+      } finally {
+        if (btnAddTelegramBtn) {
+          btnAddTelegramBtn.disabled = false;
+          btnAddTelegramBtn.textContent = "Abonner";
+        }
+      }
+    });
+  }
+
+  // Modale Revue de Presse SDAT (Axe 7 & Correction 2)
+  const openBulletinModalBtn = document.getElementById("openBulletinModalBtn");
+  const sdatBulletinModal = document.getElementById("sdatBulletinModal");
+  const closeSdatBulletinModalBtn = document.getElementById("closeSdatBulletinModalBtn");
+  const closeSdatModalBottomBtn = document.getElementById("closeSdatModalBottomBtn");
+  const sdatStarredArticlesList = document.getElementById("sdatStarredArticlesList");
+  const bulletinStarredCountBadge = document.getElementById("bulletinStarredCountBadge");
+  const bulletinEditionSelect = document.getElementById("bulletinEditionSelect");
+  const btnPreviewBulletinHtml = document.getElementById("btnPreviewBulletinHtml");
+  const btnExportBulletinDocx = document.getElementById("btnExportBulletinDocx");
+
+  const SDAT_RUBRIQUES_LIST = [
+    "DJIBOUTI & SÛRETÉ NATIONALE",
+    "SOMALIE & CORNE DE L'AFRIQUE",
+    "ÉTHIOPIE & DIPLOMATIE RÉGIONALE",
+    "YÉMEN & MER ROUGE / BAB-EL-MANDEB",
+    "ACTUALITÉ INTERNATIONALE & TERRORISME"
+  ];
+
+  async function openSdatBulletinModal() {
+    if (!sdatBulletinModal) return;
+    sdatBulletinModal.style.display = "flex";
+    await loadSdatStarredArticles();
+  }
+
+  function closeSdatBulletinModal() {
+    if (sdatBulletinModal) sdatBulletinModal.style.display = "none";
+  }
+
+  async function loadSdatStarredArticles() {
+    if (!sdatStarredArticlesList) return;
+    sdatStarredArticlesList.innerHTML = "<div style='text-align:center; padding:30px; color:#94a3b8;'>Chargement des dépêches sélectionnées...</div>";
+
+    try {
+      const resp = await fetch("/api/bulletin/starred");
+      const data = await resp.json();
+      const articles = data.items || [];
+      const rubriques = data.rubriques || SDAT_RUBRIQUES_LIST;
+
+      if (bulletinStarredCountBadge) {
+        bulletinStarredCountBadge.textContent = `${articles.length} article(s) sélectionné(s) ⭐`;
+      }
+
+      if (articles.length === 0) {
+        sdatStarredArticlesList.innerHTML = `
+          <div style="text-align: center; padding: 40px; color: #94a3b8;">
+            <p style="font-size: 1.1rem; margin-bottom: 8px;">Aucun article n'est actuellement marqué d'une étoile (⭐).</p>
+            <p style="font-size: 0.85rem; color: #64748b;">Parcourez votre flux et cliquez sur l'étoile des articles importants pour les inclure dans la revue.</p>
+          </div>
+        `;
+        return;
+      }
+
+      sdatStarredArticlesList.replaceChildren();
+
+      articles.forEach((art, idx) => {
+        const item = document.createElement("div");
+        item.className = "sdat-article-item";
+
+        // Ordre & flèches
+        const orderDiv = document.createElement("div");
+        orderDiv.className = "sdat-item-order";
+        const orderBadge = document.createElement("span");
+        orderBadge.className = "sdat-order-badge";
+        orderBadge.textContent = `#${idx + 1}`;
+        orderDiv.appendChild(orderBadge);
+
+        // Thumbnail
+        const thumb = document.createElement("img");
+        thumb.className = "sdat-item-thumb";
+        thumb.src = art.local_image_path || art.image_url || "https://images.unsplash.com/photo-1451187580459-43490279c0fa?auto=format&fit=crop&w=200&q=80";
+        thumb.onerror = () => { thumb.src = "https://images.unsplash.com/photo-1451187580459-43490279c0fa?auto=format&fit=crop&w=200&q=80"; };
+
+        // Main info
+        const mainDiv = document.createElement("div");
+        mainDiv.className = "sdat-item-main";
+
+        const titleH4 = document.createElement("h4");
+        titleH4.className = "sdat-item-title";
+        titleH4.textContent = art.display_title || art.title;
+
+        const metaDiv = document.createElement("div");
+        metaDiv.className = "sdat-item-meta";
+        const pubDate = (art.published_at || "").slice(0, 16).replace("T", " ");
+        metaDiv.innerHTML = `
+          <span>${art.source_name}</span> &bull; 
+          <span>${pubDate}</span> &bull; 
+          <span style="color:#60a5fa;">Moteur: ${(art.engine || 'google').toUpperCase()}</span>
+        `;
+        if (art.is_sanctuarized || art.local_image_path) {
+          metaDiv.innerHTML += ` &bull; <span style="color:#34d399;">📸 JPEG Sanctuarisé</span>`;
+        }
+
+        mainDiv.appendChild(titleH4);
+        mainDiv.appendChild(metaDiv);
+
+        // Rubrique select
+        const rubSelect = document.createElement("select");
+        rubSelect.className = "sdat-rubrique-select";
+        rubriques.forEach(rub => {
+          const opt = document.createElement("option");
+          opt.value = rub;
+          opt.textContent = rub;
+          if (rub === art.sdat_rubrique) opt.selected = true;
+          rubSelect.appendChild(opt);
+        });
+
+        rubSelect.addEventListener("change", async () => {
+          const newRub = rubSelect.value;
+          await fetch(`/api/articles/${art.id}/bulletin-meta`, {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ sdat_rubrique: newRub, bulletin_order: art.bulletin_order || 0 })
+          });
+          showToast(`Article affecté à : ${newRub}`, "success");
+        });
+
+        item.appendChild(orderDiv);
+        item.appendChild(thumb);
+        item.appendChild(mainDiv);
+        item.appendChild(rubSelect);
+
+        sdatStarredArticlesList.appendChild(item);
+      });
+
+    } catch (e) {
+      sdatStarredArticlesList.innerHTML = "<div style='color:#ef4444; padding:20px;'>Erreur lors de la récupération des articles.</div>";
+    }
+  }
+
+  if (openBulletinModalBtn) {
+    openBulletinModalBtn.addEventListener("click", openSdatBulletinModal);
+  }
+  if (closeSdatBulletinModalBtn) {
+    closeSdatBulletinModalBtn.addEventListener("click", closeSdatBulletinModal);
+  }
+  if (closeSdatModalBottomBtn) {
+    closeSdatModalBottomBtn.addEventListener("click", closeSdatBulletinModal);
+  }
+  if (sdatBulletinModal) {
+    sdatBulletinModal.addEventListener("click", (e) => {
+      if (e.target === sdatBulletinModal) closeSdatBulletinModal();
+    });
+  }
+
+  if (btnPreviewBulletinHtml) {
+    btnPreviewBulletinHtml.addEventListener("click", () => {
+      const edition = bulletinEditionSelect ? bulletinEditionSelect.value : "Matinée";
+      window.open(`/api/bulletin/preview?edition=${encodeURIComponent(edition)}`, "_blank");
+    });
+  }
+
+  if (btnExportBulletinDocx) {
+    btnExportBulletinDocx.addEventListener("click", () => {
+      const edition = bulletinEditionSelect ? bulletinEditionSelect.value : "Matinée";
+      window.location.href = `/api/bulletin/export/docx?edition=${encodeURIComponent(edition)}`;
+    });
+  }
+
   // Initialisation au chargement de page (F5) : affichage immédiat + synchro d'arrière-plan
   loadKeywords();
   loadSources();
@@ -4355,3 +4685,4 @@ document.addEventListener("DOMContentLoaded", () => {
   loadStats();
   triggerBackgroundSync();
 });
+
