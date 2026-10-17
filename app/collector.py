@@ -593,13 +593,23 @@ def is_valid_article(title: str, url: str, source_name: str) -> bool:
 
 KEYWORD_ALIASES: Dict[str, List[str]] = {
     "éthiopie": ["ethiopia", "éthiopie", "ethiopian", "éthiopien", "addis ababa", "addis-abeba"],
+    "ethiopia": ["ethiopia", "éthiopie", "ethiopian", "éthiopien", "addis ababa", "addis-abeba"],
     "somalie": ["somalia", "somalie", "somali", "mogadishu", "mogadiscio", "puntland"],
-    "somaliland": ["somaliland", "hargeisa"],
-    "djibouti": ["djibouti", "djiboutien", "guelleh", "doraleh"],
+    "somalia": ["somalia", "somalie", "somali", "mogadishu", "mogadiscio", "puntland"],
+    "somaliland": ["somaliland", "hargeisa", "berbera"],
+    "djibouti": ["djibouti", "djiboutien", "guelleh", "doraleh", "damerjog", "lemonnier"],
     "yémen": ["yemen", "yémen", "yemeni", "yéménite", "sanaa", "aden"],
+    "yemen": ["yemen", "yémen", "yemeni", "yéménite", "sanaa", "aden"],
     "houthis / mer rouge": ["houthi", "houthis", "red sea", "mer rouge", "ansarallah", "bab-el-mandeb", "mandeb"],
+    "houthis": ["houthi", "houthis", "ansarallah"],
+    "mer rouge": ["red sea", "mer rouge", "bab-el-mandeb", "mandeb"],
+    "red sea": ["red sea", "mer rouge", "bab-el-mandeb", "mandeb"],
     "corne de l'afrique": ["corne de l'afrique", "horn of africa", "igad"],
-    "al-shabaab / terrorisme": ["shabaab", "al-shabaab", "chabab", "al-chabab", "aqpa", "daesh", "terrorist", "terrorisme", "attentat", "shebab"],
+    "horn of africa": ["corne de l'afrique", "horn of africa", "igad"],
+    "al-shabaab / terrorisme": ["shabaab", "al-shabaab", "chabab", "al-chabab", "aqpa", "aqap", "daesh", "terrorist", "terrorism", "terrorisme", "attentat", "shebab", "jihadist", "jihadiste"],
+    "terrorisme": ["shabaab", "al-shabaab", "chabab", "al-chabab", "aqpa", "aqap", "daesh", "terrorist", "terrorism", "terrorisme", "attentat", "shebab", "jihadist", "jihadiste"],
+    "terrorisme & menaces": ["shabaab", "al-shabaab", "chabab", "al-chabab", "aqpa", "aqap", "daesh", "terrorist", "terrorism", "terrorisme", "attentat", "shebab", "jihadist", "jihadiste"],
+    "terrorism": ["shabaab", "al-shabaab", "chabab", "al-chabab", "aqpa", "aqap", "daesh", "terrorist", "terrorism", "terrorisme", "attentat", "shebab", "jihadist", "jihadiste"],
 }
 
 
@@ -1078,14 +1088,24 @@ async def fetch_yahoo_news(term: str, language: str = "all") -> List[Any]:
 
 
 GDELT_QUERY_MAP: Dict[str, str] = {
-    "djibouti": "Djibouti",
+    "djibouti": "(Djibouti OR Djiboutian OR Guelleh OR Doraleh)",
     "éthiopie": "(Ethiopia OR Éthiopie)",
+    "ethiopia": "(Ethiopia OR Éthiopie)",
     "somalie": "(Somalia OR Somalie)",
+    "somalia": "(Somalia OR Somalie)",
     "somaliland": "Somaliland",
     "yémen": "(Yemen OR Yémen)",
+    "yemen": "(Yemen OR Yémen)",
     "houthis / mer rouge": "(Houthi OR Houthis OR \"Red Sea\")",
+    "houthis": "(Houthi OR Houthis)",
+    "mer rouge": "\"Red Sea\"",
+    "red sea": "\"Red Sea\"",
     "corne de l'afrique": "(\"Horn of Africa\" OR \"Corne de l'Afrique\")",
-    "al-shabaab / terrorisme": "(Al-Shabaab OR Shabaab OR \"Al Chabab\")",
+    "horn of africa": "(\"Horn of Africa\" OR \"Corne de l'Afrique\")",
+    "al-shabaab / terrorisme": "(Al-Shabaab OR Shabaab OR \"Al Chabab\" OR Terrorism OR Terrorist OR AQAP)",
+    "terrorisme": "(Al-Shabaab OR Shabaab OR Terrorism OR Terrorist OR AQAP)",
+    "terrorisme & menaces": "(Al-Shabaab OR Shabaab OR Terrorism OR Terrorist OR AQAP)",
+    "terrorism": "(Al-Shabaab OR Shabaab OR Terrorism OR Terrorist OR AQAP)",
 }
 
 _gdelt_lock = asyncio.Lock()
