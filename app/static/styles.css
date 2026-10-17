@@ -1158,48 +1158,279 @@ body.dark-theme {
   gap: 4px;
 }
 
-/* VUE LISTE CONDENSÉE */
+/* VUE LISTE CONDENSÉE PROFESSIONNELLE (Inoreader / Feedly Style) */
 .articles-grid.list-layout {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
 }
 
 .articles-grid.list-layout .article-card {
+  display: flex;
   flex-direction: row;
-  height: 94px;
   align-items: center;
+  height: auto;
+  min-height: 66px;
+  padding: 0 16px 0 0;
+  border-radius: 8px;
+  background-color: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  transition: background-color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+  overflow: hidden;
 }
 
+.articles-grid.list-layout .article-card:hover {
+  transform: none;
+  background-color: var(--bg-card-hover);
+  border-color: rgba(59, 130, 246, 0.45);
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.28);
+}
+
+/* Vignette compacte */
 .articles-grid.list-layout .card-media {
-  width: 120px;
-  height: 100%;
+  width: 88px;
+  height: 66px;
+  min-width: 88px;
+  border-radius: 7px 0 0 7px;
   flex-shrink: 0;
+  position: relative;
+  background-color: var(--bg-secondary);
 }
 
+.articles-grid.list-layout .card-badge-overlay {
+  top: 4px;
+  left: 4px;
+  padding: 2px 6px;
+  font-size: 0.65rem;
+  border-radius: 4px;
+  max-width: 76px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  backdrop-filter: blur(4px);
+}
+
+.articles-grid.list-layout .btn-card-bookmark {
+  top: 4px;
+  right: 4px;
+  width: 20px;
+  height: 20px;
+  font-size: 0.7rem;
+}
+
+/* Conteneur principal */
 .articles-grid.list-layout .card-body {
-  padding: 10px 16px;
+  padding: 8px 14px;
+  display: flex;
   flex-direction: row;
   align-items: center;
-  gap: 20px;
+  gap: 16px;
+  flex: 1;
+  min-width: 0;
 }
 
+/* Bloc Source & Moteur & Heure (sur 2 sous-lignes propres) */
 .articles-grid.list-layout .card-source-bar {
   margin-bottom: 0;
-  width: 140px;
+  width: 195px;
+  min-width: 195px;
+  max-width: 195px;
+  flex-shrink: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 6px;
+}
+
+.articles-grid.list-layout .card-favicon {
+  width: 15px;
+  height: 15px;
   flex-shrink: 0;
 }
 
-.articles-grid.list-layout .card-title {
-  margin-bottom: 0;
-  font-size: 0.95rem;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
-  flex: 1;
+.articles-grid.list-layout .card-source-name {
+  width: calc(100% - 24px);
+  max-width: calc(100% - 24px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.83rem;
+  font-weight: 700;
+  color: #f1f5f9;
 }
 
+.articles-grid.list-layout .badge-source-type {
+  font-size: 0.65rem;
+  padding: 1px 5px;
+  border-radius: 3px;
+  font-weight: 600;
+}
+
+.articles-grid.list-layout .badge-engine {
+  font-size: 0.65rem;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-weight: 700;
+}
+
+.articles-grid.list-layout .card-time {
+  font-size: 0.72rem;
+  color: #94a3b8;
+  white-space: nowrap;
+}
+
+/* Supprimer le bouton Ouvrir parasite qui débordait */
+.articles-grid.list-layout .card-ext-link-btn {
+  display: none !important;
+}
+
+/* Titre principal fluide et lisible */
+.articles-grid.list-layout .card-title {
+  margin: 0;
+  font-size: 0.94rem;
+  font-weight: 600;
+  line-height: 1.35;
+  color: #f8fafc;
+  flex: 1;
+  min-width: 0;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* Cacher le résumé textuel en mode liste */
 .articles-grid.list-layout .card-summary {
-  display: none;
+  display: none !important;
+}
+
+/* Cacher la rangée d'entités en mode liste pour garder un alignement parfait */
+.articles-grid.list-layout .card-entities-row {
+  display: none !important;
+}
+
+/* Actions rapides et métadonnées à droite */
+.articles-grid.list-layout .card-footer {
+  margin: 0 0 0 auto;
+  padding: 0;
+  border-top: none;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.articles-grid.list-layout .card-footer .card-footer-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.articles-grid.list-layout .card-read-time {
+  font-size: 0.74rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.articles-grid.list-layout .btn-translate-card {
+  padding: 3px 8px;
+  font-size: 0.72rem;
+  font-weight: 500;
+  border-radius: 5px;
+  white-space: nowrap;
+  height: 25px;
+  display: inline-flex;
+  align-items: center;
+  background: rgba(59, 130, 246, 0.12);
+  border: 1px solid rgba(59, 130, 246, 0.25);
+  color: #93c5fd;
+  transition: all 0.15s ease;
+}
+
+.articles-grid.list-layout .btn-translate-card:hover {
+  background: rgba(59, 130, 246, 0.25);
+  border-color: rgba(59, 130, 246, 0.5);
+}
+
+.articles-grid.list-layout .btn-native-fr {
+  background: rgba(16, 185, 129, 0.12) !important;
+  border-color: rgba(16, 185, 129, 0.25) !important;
+  color: #6ee7b7 !important;
+}
+
+.articles-grid.list-layout .card-direct-source-btn {
+  padding: 3px 8px;
+  font-size: 0.72rem;
+  font-weight: 500;
+  border-radius: 5px;
+  white-space: nowrap;
+  height: 25px;
+  display: inline-flex;
+  align-items: center;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: #cbd5e1;
+  text-decoration: none;
+  transition: all 0.15s ease;
+}
+
+.articles-grid.list-layout .card-direct-source-btn:hover {
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+}
+
+.articles-grid.list-layout .card-action-hint {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--accent-blue);
+  white-space: nowrap;
+  display: flex;
+  align-items: center;
+  padding: 3px 8px;
+  border-radius: 5px;
+  background: rgba(59, 130, 246, 0.08);
+  border: 1px solid transparent;
+  transition: all 0.15s ease;
+}
+
+.articles-grid.list-layout .article-card:hover .card-action-hint {
+  background: rgba(59, 130, 246, 0.18);
+  border-color: rgba(59, 130, 246, 0.3);
+  color: #60a5fa;
+}
+
+/* Responsivité et volet 3 colonnes */
+@media (max-width: 1200px) {
+  .articles-grid.list-layout .card-action-hint {
+    display: none !important;
+  }
+}
+
+@media (max-width: 960px) {
+  .articles-grid.list-layout .card-read-time {
+    display: none !important;
+  }
+  .articles-grid.list-layout .card-source-bar {
+    width: 160px;
+    min-width: 160px;
+    max-width: 160px;
+  }
+}
+
+.inoreader-workspace:has(.reader-pane.open) .articles-grid.list-layout .card-action-hint {
+  display: none !important;
+}
+
+.inoreader-workspace:has(.reader-pane.open) .articles-grid.list-layout .card-read-time {
+  display: none !important;
+}
+
+.inoreader-workspace:has(.reader-pane.open) .articles-grid.list-layout .card-source-bar {
+  width: 155px;
+  min-width: 155px;
+  max-width: 155px;
 }
 
 /* ARTICLE AVEC FOCUS CLAVIER (j/k Inoreader Navigation) */
