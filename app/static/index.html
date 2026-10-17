@@ -268,25 +268,35 @@
               <span class="nav-label">Tous les moteurs</span>
               <span class="nav-badge" id="engineCountAll">0</span>
             </div>
-            <div class="sidebar-nav-item" data-engine="google">
-              <span class="nav-icon">🇬</span>
-              <span class="nav-label">Google News</span>
-              <span class="nav-badge" id="engineCountGoogle">0</span>
+            <div class="sidebar-nav-item" data-engine="gdelt">
+              <span class="nav-icon">🌐</span>
+              <span class="nav-label">GDELT Doc 2.0</span>
+              <span class="nav-badge" id="engineCountGdelt">0</span>
+            </div>
+            <div class="sidebar-nav-item" data-engine="telegram">
+              <span class="nav-icon">✈️</span>
+              <span class="nav-label">Telegram OSINT</span>
+              <span class="nav-badge" id="engineCountTelegram">0</span>
             </div>
             <div class="sidebar-nav-item" data-engine="bing">
               <span class="nav-icon">🇧</span>
               <span class="nav-label">Bing News</span>
               <span class="nav-badge" id="engineCountBing">0</span>
             </div>
-            <div class="sidebar-nav-item" data-engine="yahoo" style="display: none;">
-              <span class="nav-icon">🇾</span>
-              <span class="nav-label">Yahoo News</span>
-              <span class="nav-badge" id="engineCountYahoo">0</span>
+            <div class="sidebar-nav-item" data-engine="google">
+              <span class="nav-icon">🇬</span>
+              <span class="nav-label">Google News</span>
+              <span class="nav-badge" id="engineCountGoogle">0</span>
             </div>
             <div class="sidebar-nav-item" data-engine="direct">
               <span class="nav-icon">📡</span>
               <span class="nav-label">Flux Directs</span>
               <span class="nav-badge" id="engineCountDirect">0</span>
+            </div>
+            <div class="sidebar-nav-item" data-engine="yahoo" style="display: none;">
+              <span class="nav-icon">🇾</span>
+              <span class="nav-label">Yahoo News</span>
+              <span class="nav-badge" id="engineCountYahoo">0</span>
             </div>
           </div>
         </div>
@@ -363,12 +373,52 @@
             <span>✓ Marquer tout lu</span>
           </button>
 
+          <!-- Bouton Revue de Presse SDAT (Chantier 3 - Directement accessible) -->
+          <button class="btn-sdat-bulletin" id="streamBulletinBtn" title="Générer la Revue de Presse officielle SDAT (A4 / PDF / Word)">
+            <span>📑 Revue SDAT</span>
+          </button>
+
           <!-- Bouton ergonomique d'affichage/masquage du volet de lecture -->
           <button class="btn-toggle-pane" id="btnToggleReaderPane" title="Afficher / Masquer le volet de lecture (o)">
             <span class="pane-icon">📖</span>
             <span class="pane-label" id="btnToggleReaderPaneLabel">Volet</span>
           </button>
         </div>
+      </div>
+
+      <!-- Ruban sélecteur de moteurs géopolitiques (Chantier 3 - GDELT 2.0 / Telegram / Bing / Google / Direct) -->
+      <div class="engines-ribbon-bar" id="enginesRibbonBar">
+        <span class="engines-ribbon-label">Moteurs :</span>
+        <button type="button" class="engine-ribbon-btn active" data-engine="">
+          <span class="engine-icon">🌐</span>
+          <span class="engine-name">Tous</span>
+          <span class="engine-badge" id="ribbonCountAll">0</span>
+        </button>
+        <button type="button" class="engine-ribbon-btn" data-engine="gdelt" title="GDELT Project Doc 2.0 (Couverture Géopolitique Mondiale)">
+          <span class="engine-icon">🌐</span>
+          <span class="engine-name">GDELT 2.0</span>
+          <span class="engine-badge" id="ribbonCountGdelt">0</span>
+        </button>
+        <button type="button" class="engine-ribbon-btn" data-engine="telegram" title="Canaux Telegram OSINT / Terrain">
+          <span class="engine-icon">✈️</span>
+          <span class="engine-name">Telegram</span>
+          <span class="engine-badge" id="ribbonCountTelegram">0</span>
+        </button>
+        <button type="button" class="engine-ribbon-btn" data-engine="bing" title="Bing News">
+          <span class="engine-icon">🇧</span>
+          <span class="engine-name">Bing News</span>
+          <span class="engine-badge" id="ribbonCountBing">0</span>
+        </button>
+        <button type="button" class="engine-ribbon-btn" data-engine="google" title="Google News">
+          <span class="engine-icon">🇬</span>
+          <span class="engine-name">Google News</span>
+          <span class="engine-badge" id="ribbonCountGoogle">0</span>
+        </button>
+        <button type="button" class="engine-ribbon-btn" data-engine="direct" title="Flux RSS Directs d'Autorité">
+          <span class="engine-icon">📡</span>
+          <span class="engine-name">Flux Directs</span>
+          <span class="engine-badge" id="ribbonCountDirect">0</span>
+        </button>
       </div>
 
       <!-- Conteneur défilant des articles (pleine largeur quand le volet est fermé) -->
@@ -1131,6 +1181,8 @@
         </div>
       </form>
     </div>
+  </div>
+
   <!-- MODAL REVUE DE PRESSE SDAT (Axe 7 & Correction 2) -->
   <div class="modal-overlay" id="sdatBulletinModal" style="display: none; z-index: 2400;">
     <div class="sdat-modal-container">

@@ -14,6 +14,7 @@ import json
 import logging
 import random
 import re
+import time
 import urllib.parse
 from datetime import datetime, timezone, timedelta
 from email.utils import parsedate_to_datetime
@@ -1047,11 +1048,16 @@ async def fetch_yahoo_news(term: str, language: str = "all") -> List[Any]:
     return entries
 
 
+_gdelt_lock = asyncio.Lock()
+_last_gdelt_call = 0.0
+
 async def fetch_gdelt_news(term: str, language: str = "all") -> List[GdeltEntry]:
     """
     Interroge l'API mondiale GDELT Project Doc 2.0 (Axe 1 - Chantier 3).
     Gratuit, sans clé d'API, renvoie les dépêches géopolitiques mondiales en temps réel.
+    Respecte scrupuleusement la limite d'1 requête toutes les 5 secondes imposée par GDELT.
     """
+    global _last_gdelt_call
     clean_term = term.strip()
     encoded_query = urllib.parse.quote(clean_term)
     url = f"https://api.gdeltproject.org/api/v2/doc/doc?query={encoded_query}&mode=ArtList&maxrecords=50&format=json"
@@ -1061,6 +1067,13 @@ async def fetch_gdelt_news(term: str, language: str = "all") -> List[GdeltEntry]
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36",
         "Accept": "application/json"
     }
+
+    async with _gdelt_lock:
+        now = time.time()
+        elapsed = now - _last_gdelt_call
+        if elapsed < 5.2:
+            await asyncio.sleep(5.2 - elapsed)
+        _last_gdelt_call = time.time()
 
     try:
         data = None

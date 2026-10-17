@@ -171,12 +171,21 @@ document.addEventListener("DOMContentLoaded", () => {
   const opmlFileName = document.getElementById("opmlFileName");
   const btnSubmitOpml = document.getElementById("btnSubmitOpml");
 
-  // Chantier 2 : Éléments DOM Multi-Moteurs
+  // Chantier 2 & 3 : Éléments DOM Multi-Moteurs
   const engineCountAll = document.getElementById("engineCountAll");
+  const engineCountGdelt = document.getElementById("engineCountGdelt");
+  const engineCountTelegram = document.getElementById("engineCountTelegram");
   const engineCountGoogle = document.getElementById("engineCountGoogle");
   const engineCountBing = document.getElementById("engineCountBing");
   const engineCountYahoo = document.getElementById("engineCountYahoo");
   const engineCountDirect = document.getElementById("engineCountDirect");
+
+  const ribbonCountAll = document.getElementById("ribbonCountAll");
+  const ribbonCountGdelt = document.getElementById("ribbonCountGdelt");
+  const ribbonCountTelegram = document.getElementById("ribbonCountTelegram");
+  const ribbonCountBing = document.getElementById("ribbonCountBing");
+  const ribbonCountGoogle = document.getElementById("ribbonCountGoogle");
+  const ribbonCountDirect = document.getElementById("ribbonCountDirect");
   const readerEngineBadge = document.getElementById("readerEngineBadge");
 
   const timeButtons = document.querySelectorAll(".time-btn[data-period]");
@@ -677,11 +686,21 @@ document.addEventListener("DOMContentLoaded", () => {
         // Mise à jour des compteurs par moteur d'acquisition
         if (state.stats.by_engine) {
           const be = state.stats.by_engine;
-          if (engineCountAll) engineCountAll.textContent = state.stats.articles_total || 0;
+          const totalArt = state.stats.articles_total || 0;
+          if (engineCountAll) engineCountAll.textContent = totalArt;
+          if (engineCountGdelt) engineCountGdelt.textContent = be.gdelt || 0;
+          if (engineCountTelegram) engineCountTelegram.textContent = be.telegram || 0;
           if (engineCountGoogle) engineCountGoogle.textContent = be.google || 0;
           if (engineCountBing) engineCountBing.textContent = be.bing || 0;
           if (engineCountYahoo) engineCountYahoo.textContent = be.yahoo || 0;
           if (engineCountDirect) engineCountDirect.textContent = be.direct || 0;
+
+          if (ribbonCountAll) ribbonCountAll.textContent = totalArt;
+          if (ribbonCountGdelt) ribbonCountGdelt.textContent = be.gdelt || 0;
+          if (ribbonCountTelegram) ribbonCountTelegram.textContent = be.telegram || 0;
+          if (ribbonCountBing) ribbonCountBing.textContent = be.bing || 0;
+          if (ribbonCountGoogle) ribbonCountGoogle.textContent = be.google || 0;
+          if (ribbonCountDirect) ribbonCountDirect.textContent = be.direct || 0;
         }
 
         updateBadgesPeriod();
@@ -1116,7 +1135,7 @@ document.addEventListener("DOMContentLoaded", () => {
       const activeKw = state.keywords.find(k => String(k.id) === String(state.keywordId));
       title = activeKw ? `Veille sur : ${activeKw.term}` : "Sujet sélectionné";
     } else if (state.engine) {
-      const engMap = { google: "Google News", bing: "Bing News", yahoo: "Yahoo News", direct: "Flux Directs" };
+      const engMap = { google: "Google News", bing: "Bing News", gdelt: "GDELT Doc 2.0", telegram: "Telegram OSINT", yahoo: "Yahoo News", direct: "Flux Directs" };
       title = `🌐 Flux ${engMap[state.engine] || state.engine}`;
     } else {
       title = "Flux global de la Cellule de Veille";
@@ -1129,7 +1148,7 @@ document.addEventListener("DOMContentLoaded", () => {
     }
 
     if (state.engine && (state.keywordId || state.sourceId || state.folderId || state.tagId)) {
-      const engMap = { google: "Google News", bing: "Bing News", yahoo: "Yahoo News", direct: "Flux Direct" };
+      const engMap = { google: "Google News", bing: "Bing News", gdelt: "GDELT Doc 2.0", telegram: "Telegram OSINT", yahoo: "Yahoo News", direct: "Flux Direct" };
       periodLabel += ` • Moteur : ${engMap[state.engine] || state.engine}`;
     }
 
@@ -1218,7 +1237,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
     // 3. Filtre Moteur
     if (state.engine) {
-      const engMap = { google: "Google News", bing: "Bing News", yahoo: "Yahoo News", direct: "Flux Direct" };
+      const engMap = { google: "Google News", bing: "Bing News", gdelt: "GDELT Doc 2.0", telegram: "Telegram OSINT", yahoo: "Yahoo News", direct: "Flux Direct" };
       activeFilters.push({
         type: "engine",
         label: "Moteur",
@@ -1479,12 +1498,18 @@ document.addEventListener("DOMContentLoaded", () => {
     badgeOverlay.appendChild(dot);
     badgeOverlay.appendChild(badgeText);
 
-    // Badge Sanctuarisé si présent localement
-    if (art.local_image_path || art.is_sanctuarized) {
+    // Badge de sélection officielle SDAT
+    if (art.is_bookmarked) {
+      const sdatBadge = document.createElement("span");
+      sdatBadge.className = "badge-sdat-selected";
+      sdatBadge.innerHTML = "⭐ SDAT";
+      sdatBadge.title = art.sdat_rubrique ? `Retenu pour la revue SDAT : ${art.sdat_rubrique}` : "Retenu pour la revue de presse SDAT";
+      badgeOverlay.appendChild(sdatBadge);
+    } else if (art.local_image_path) {
       const sancBadge = document.createElement("span");
       sancBadge.className = "badge-sanctuarized";
-      sancBadge.innerHTML = "📸 SDAT";
-      sancBadge.title = "Preuve image sanctuarisée en JPEG local";
+      sancBadge.innerHTML = "💾 Local";
+      sancBadge.title = "Image archivée localement";
       badgeOverlay.appendChild(sancBadge);
     }
 
@@ -2689,7 +2714,7 @@ document.addEventListener("DOMContentLoaded", () => {
     // Génération automatique d'un libellé clair
     const parts = [];
     if (state.engine) {
-      const engMap = { google: "Google News", bing: "Bing News", yahoo: "Yahoo News", direct: "Direct RSS" };
+      const engMap = { google: "Google News", bing: "Bing News", gdelt: "GDELT Doc 2.0", telegram: "Telegram OSINT", yahoo: "Yahoo News", direct: "Direct RSS" };
       parts.push(engMap[state.engine] || state.engine);
     }
     if (state.folderId) {
@@ -3540,14 +3565,14 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
-  // Filtre par Moteur d'Acquisition (Chantier 2 : Google, Bing, Yahoo, Direct)
+  // Filtre par Moteur d'Acquisition (Chantier 2 & 3 : Google, Bing, GDELT 2.0, Telegram, Direct)
   function setEngineFilter(engine) {
     state.engine = engine || "";
-    if (state.engine === "bing" || state.engine === "yahoo") {
+    if (state.engine === "bing" || state.engine === "yahoo" || state.engine === "gdelt" || state.engine === "telegram") {
       state.folderId = null;
       state.sourceId = "";
     }
-    document.querySelectorAll(".engine-filter-chip").forEach(chip => {
+    document.querySelectorAll(".engine-filter-chip, .engine-ribbon-btn").forEach(chip => {
       chip.classList.toggle("active", (chip.dataset.engine || "") === (state.engine || ""));
     });
     document.querySelectorAll(".sidebar-nav-item[data-engine]").forEach(el => {
@@ -3556,7 +3581,7 @@ document.addEventListener("DOMContentLoaded", () => {
     loadArticles();
   }
 
-  document.querySelectorAll(".engine-filter-chip").forEach(chip => {
+  document.querySelectorAll(".engine-filter-chip, .engine-ribbon-btn").forEach(chip => {
     chip.addEventListener("click", () => {
       const eng = chip.dataset.engine || "";
       setEngineFilter(eng);
@@ -4647,6 +4672,10 @@ document.addEventListener("DOMContentLoaded", () => {
 
   if (openBulletinModalBtn) {
     openBulletinModalBtn.addEventListener("click", openSdatBulletinModal);
+  }
+  const streamBulletinBtn = document.getElementById("streamBulletinBtn");
+  if (streamBulletinBtn) {
+    streamBulletinBtn.addEventListener("click", openSdatBulletinModal);
   }
   if (closeSdatBulletinModalBtn) {
     closeSdatBulletinModalBtn.addEventListener("click", closeSdatBulletinModal);
