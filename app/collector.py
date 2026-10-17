@@ -809,6 +809,17 @@ async def parse_and_insert_feed_entries(
 
         source_favicon = f"https://www.google.com/s2/favicons?domain={urllib.parse.urlparse(raw_url).netloc}&sz=32"
         published_at = parse_published_date(entry)
+        if published_at:
+            try:
+                pub_dt = datetime.fromisoformat(published_at)
+                if pub_dt.tzinfo is None:
+                    pub_dt = pub_dt.replace(tzinfo=timezone.utc)
+                cutoff_48h = datetime.now(timezone.utc) - timedelta(hours=48)
+                if pub_dt < cutoff_48h:
+                    # Rétention 48h stricte : Rejeter immédiatement toute dépêche expirée
+                    continue
+            except Exception:
+                pass
         raw_summary = getattr(entry, "summary", "")
 
         # Extraction d'image native moteur (Bing NewsImage, Yahoo image ou media:content)
@@ -941,9 +952,9 @@ async def fetch_bing_news(term: str, language: str = "all") -> List[Any]:
     async with httpx.AsyncClient(headers=YAHOO_BING_HEADERS, follow_redirects=True, timeout=8.0, verify=False) as client:
         for mkt, lng in markets:
             if mkt:
-                url = f"https://www.bing.com/news/search?q={encoded_term}&format=rss&setmkt={mkt}&setlang={lng}"
+                url = f"https://www.bing.com/news/search?q={encoded_term}&format=rss&setmkt={mkt}&setlang={lng}&qft=sortbydate%3d\"1\""
             else:
-                url = f"https://www.bing.com/news/search?q={encoded_term}&format=rss"
+                url = f"https://www.bing.com/news/search?q={encoded_term}&format=rss&qft=sortbydate%3d\"1\""
             try:
                 resp = await client.get(url)
                 if resp.status_code == 200:
@@ -1060,7 +1071,7 @@ async def fetch_gdelt_news(term: str, language: str = "all") -> List[GdeltEntry]
     global _last_gdelt_call
     clean_term = term.strip()
     encoded_query = urllib.parse.quote(clean_term)
-    url = f"https://api.gdeltproject.org/api/v2/doc/doc?query={encoded_query}&mode=ArtList&maxrecords=50&format=json"
+    url = f"https://api.gdeltproject.org/api/v2/doc/doc?query={encoded_query}&mode=ArtList&maxrecords=50&format=json&timespan=48h"
 
     entries = []
     headers = {
@@ -1388,6 +1399,15 @@ async def run_sync_all_active_keywords() -> Dict[str, Any]:
     total_added += src_res.get("articles_added", 0)
     results["_direct_sources"] = src_res.get("articles_added", 0)
 
+    # Purge automatique 48h immédiate post-collecte pour garantir la fraîcheur et la légèreté de la base
+    try:
+        from app.database import purge_old_articles
+        purged = purge_old_articles(hours=48)
+        if purged > 0:
+            logger.info(f"Purge automatique post-synchronisation : {purged} anciens articles expirés supprimés.")
+    except Exception as e:
+        logger.warning(f"Erreur purge post-collecte : {e}")
+
     return {"total_added": total_added, "details": results}
 
 
@@ -1500,6 +1520,18 @@ async def poll_direct_source(source_id: int) -> Tuple[int, Optional[str]]:
             title = re.sub(r"[\s\-\–\—\:\.\,]+$", "", title).strip()
             if not is_valid_article(title, raw_url, source_name):
                 continue
+
+            # Règle de rétention 48h stricte : Rejeter les dépêches publiées il y a plus de 48 heures
+            pub_date_str = entry.published_iso if isinstance(entry, TelegramEntry) else parse_published_date(entry)
+            if pub_date_str:
+                try:
+                    pub_dt = datetime.fromisoformat(pub_date_str)
+                    if pub_dt.tzinfo is None:
+                        pub_dt = pub_dt.replace(tzinfo=timezone.utc)
+                    if pub_dt < datetime.now(timezone.utc) - timedelta(hours=48):
+                        continue
+                except Exception:
+                    pass
 
             guid_hash = hashlib.sha256(raw_url.encode("utf-8")).hexdigest()
             if guid_hash in existing_hashes:
