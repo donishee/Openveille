@@ -40,7 +40,8 @@ document.addEventListener("DOMContentLoaded", () => {
     totalCount: 0,
     activeArticle: null,
     selectedIndex: -1, // Pour la navigation clavier j/k
-    isSpeaking: false
+    isSpeaking: false,
+    readerShowingFr: false
   };
 
   // ÉLÉMENTS DU DOM
@@ -93,9 +94,12 @@ document.addEventListener("DOMContentLoaded", () => {
   // Panneau de lecture immédiat et ergonomique (Volet latéral / 3e colonne)
   const readerPane = document.getElementById("readerPane");
   const readerPaneContent = document.getElementById("readerPaneContent");
+  const readerScrollableBody = document.getElementById("readerScrollableBody");
   const readerPaneBookmarkBtn = document.getElementById("readerPaneBookmarkBtn");
   const readerPaneReadBtn = document.getElementById("readerPaneReadBtn");
   const readerPaneTagBtn = document.getElementById("readerPaneTagBtn");
+  const readerPaneTranslateBtn = document.getElementById("readerPaneTranslateBtn");
+  const readerPaneTranslateText = document.getElementById("readerPaneTranslateText");
   const readerPaneTtsBtn = document.getElementById("readerPaneTtsBtn");
   const readerPaneTopSourceBtn = document.getElementById("readerPaneTopSourceBtn");
   const readerPaneZenBtn = document.getElementById("readerPaneZenBtn");
@@ -1613,34 +1617,9 @@ document.addEventListener("DOMContentLoaded", () => {
     transBtn.className = `btn-translate-card ${isShowingFr ? "translated" : ""}`;
     transBtn.innerHTML = isShowingFr ? "<span>🇫🇷 VF</span>" : "<span>🇫🇷 Traduire</span>";
     transBtn.title = isShowingFr ? "Bascule VF (Français) / VO (Original)" : "Traduire en français à la volée";
-    transBtn.addEventListener("click", async (e) => {
+    transBtn.addEventListener("click", (e) => {
       e.stopPropagation();
-      if (art.title_fr) {
-        isShowingFr = !isShowingFr;
-        title.textContent = isShowingFr ? art.title_fr : art.title;
-        summary.textContent = isShowingFr && art.content_fr ? (art.content_fr.slice(0, 200) + '...') : art.summary;
-        transBtn.innerHTML = isShowingFr ? "<span>🇫🇷 VF</span>" : "<span>🌐 VO</span>";
-        return;
-      }
-      transBtn.innerHTML = "<span>⏳ ...</span>";
-      try {
-        const trResp = await fetch(`/api/articles/${art.id}/translate`, { method: "POST" });
-        if (trResp.ok) {
-          const trData = await trResp.json();
-          art.title_fr = trData.title_fr;
-          art.content_fr = trData.content_fr;
-          isShowingFr = true;
-          title.textContent = art.title_fr;
-          if (art.content_fr) summary.textContent = art.content_fr.slice(0, 200) + '...';
-          transBtn.className = "btn-translate-card translated";
-          transBtn.innerHTML = "<span>🇫🇷 VF</span>";
-          showToast("Traduction française appliquée.", "success");
-        } else {
-          transBtn.innerHTML = "<span>❌ Erreur</span>";
-        }
-      } catch (err) {
-        transBtn.innerHTML = "<span>❌ Erreur</span>";
-      }
+      toggleArticleTranslation(art.id);
     });
 
     const directLinkBtn = document.createElement("a");
@@ -1673,9 +1652,9 @@ document.addEventListener("DOMContentLoaded", () => {
     card.appendChild(media);
     card.appendChild(body);
 
-    // Clic carte -> Définir index actif + Ouvrir dans le panneau de lecture 3 colonnes
+    // Clic carte -> Définir index actif + Ouvrir dans le panneau de lecture 3 colonnes sans scroll parasite
     card.addEventListener("click", () => {
-      setKeyboardActiveIndex(index, true);
+      setKeyboardActiveIndex(index, true, true);
     });
 
     return card;
@@ -1726,7 +1705,7 @@ document.addEventListener("DOMContentLoaded", () => {
   // --------------------------------------------------------------------------
   // 5. NAVIGATION CLAVIER (j / k STYLE INOREADER / GOOGLE READER)
   // --------------------------------------------------------------------------
-  function setKeyboardActiveIndex(newIndex, autoOpen = true) {
+  function setKeyboardActiveIndex(newIndex, autoOpen = true, isUserClick = false) {
     const cards = articlesContainer.querySelectorAll(".article-card");
     if (cards.length === 0) return;
 
@@ -1739,7 +1718,9 @@ document.addEventListener("DOMContentLoaded", () => {
       if (idx === newIndex) {
         card.classList.add("keyboard-active");
         card.classList.add("active-article");
-        card.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        if (!isUserClick) {
+          card.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        }
       } else {
         card.classList.remove("keyboard-active");
         card.classList.remove("active-article");
@@ -1827,6 +1808,12 @@ document.addEventListener("DOMContentLoaded", () => {
         e.preventDefault();
         const artT = state.activeArticle || getActiveCardArticle();
         if (artT) openAssignTagModal(artT.id);
+        break;
+
+      case "f": // Traduire en français à la volée (VF / VO)
+        e.preventDefault();
+        const artF = state.activeArticle || getActiveCardArticle();
+        if (artF) toggleArticleTranslation(artF.id);
         break;
 
       case "[": // Masquer / Afficher barre latérale
@@ -2041,7 +2028,116 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   }
 
-  // Ouverture instantanée de la dépêche dans la 3e colonne (Panneau latéral)
+  // --------------------------------------------------------------------------
+  // TRADUCTION ERGONOMIQUE VF / VO (CARD + READER PANE SYNCHRONISÉS)
+  // --------------------------------------------------------------------------
+  function updateReaderContentTranslation(art) {
+    if (!art) return;
+    const isFr = Boolean(state.readerShowingFr && art.title_fr && art.title_fr !== art.title);
+
+    if (readerPaneTitle) {
+      readerPaneTitle.textContent = isFr ? art.title_fr : art.title;
+    }
+    if (readerPaneTranslateBtn) {
+      readerPaneTranslateBtn.classList.toggle("translated", isFr);
+      if (readerPaneTranslateText) {
+        readerPaneTranslateText.textContent = isFr ? "VF" : (art.title_fr ? "VO" : "Traduire");
+      }
+      readerPaneTranslateBtn.title = isFr ? "Afficher version originale (VO)" : "Traduire en français (VF)";
+    }
+
+    if (readerPaneBodyText) {
+      readerPaneBodyText.replaceChildren();
+      let rawText = (isFr && art.content_fr) ? art.content_fr : (art.content_clean || art.summary || "Contenu textuel indisponible.");
+      const tLow = rawText.toLowerCase();
+      if (tLow.includes("avant d'accéder à google") || tLow.includes("nous utilisons des cookies") || tLow.includes("françaisfrance")) {
+        rawText = (art.summary && !art.summary.toLowerCase().includes("cookies"))
+          ? art.summary
+          : `Dépêche d'actualité : « ${isFr && art.title_fr ? art.title_fr : art.title} ». Consultez le site officiel d'origine pour accéder à l'intégralité du reportage.`;
+      }
+      const paragraphs = rawText.split("\n").filter(p => p.trim().length > 0);
+      paragraphs.forEach(pText => {
+        const p = document.createElement("p");
+        p.textContent = pText.trim();
+        readerPaneBodyText.appendChild(p);
+      });
+    }
+  }
+
+  function updateCardTranslationUI(articleId, isFr) {
+    const card = articlesContainer.querySelector(`.article-card[data-article-id="${articleId}"]`);
+    if (!card) return;
+    const art = state.articles.find(a => String(a.id) === String(articleId));
+    if (!art) return;
+
+    const titleEl = card.querySelector(".card-title");
+    const summaryEl = card.querySelector(".card-summary");
+    const transBtn = card.querySelector(".btn-translate-card");
+
+    if (titleEl) {
+      titleEl.textContent = (isFr && art.title_fr) ? art.title_fr : art.title;
+    }
+    if (summaryEl) {
+      summaryEl.textContent = (isFr && art.content_fr) ? (art.content_fr.slice(0, 200) + '...') : (art.summary || "");
+    }
+    if (transBtn) {
+      transBtn.className = `btn-translate-card ${isFr ? "translated" : ""}`;
+      transBtn.innerHTML = isFr ? "<span>🇫🇷 VF</span>" : (art.title_fr ? "<span>🌐 VO</span>" : "<span>🇫🇷 Traduire</span>");
+    }
+  }
+
+  async function toggleArticleTranslation(articleId) {
+    const art = state.articles.find(a => String(a.id) === String(articleId)) || state.activeArticle;
+    if (!art) return;
+
+    // Si déjà traduit et différent du titre original, basculer simplement entre VO et VF
+    if (art.title_fr && art.title_fr !== art.title) {
+      state.readerShowingFr = !state.readerShowingFr;
+      if (state.activeArticle && String(state.activeArticle.id) === String(art.id)) {
+        updateReaderContentTranslation(art);
+      }
+      updateCardTranslationUI(art.id, state.readerShowingFr);
+      return;
+    }
+
+    // Sinon, déclencher la traduction via l'API
+    if (readerPaneTranslateText && state.activeArticle && String(state.activeArticle.id) === String(art.id)) {
+      readerPaneTranslateText.textContent = "⏳ ...";
+    }
+    const card = articlesContainer.querySelector(`.article-card[data-article-id="${articleId}"]`);
+    const cardTransBtn = card ? card.querySelector(".btn-translate-card") : null;
+    if (cardTransBtn) cardTransBtn.innerHTML = "<span>⏳ ...</span>";
+
+    try {
+      const trResp = await fetch(`/api/articles/${art.id}/translate`, { method: "POST" });
+      if (trResp.ok) {
+        const trData = await trResp.json();
+        if (trData.status === "failed") {
+          showToast("Traduction non disponible pour cette source", "warning");
+          if (readerPaneTranslateText) readerPaneTranslateText.textContent = "Erreur";
+          if (cardTransBtn) cardTransBtn.innerHTML = "<span>❌ Erreur</span>";
+          return;
+        }
+        art.title_fr = trData.title_fr;
+        art.content_fr = trData.content_fr;
+        state.readerShowingFr = true;
+        if (state.activeArticle && String(state.activeArticle.id) === String(art.id)) {
+          updateReaderContentTranslation(art);
+        }
+        updateCardTranslationUI(art.id, true);
+        showToast("Traduction française appliquée.", "success");
+      } else {
+        if (readerPaneTranslateText) readerPaneTranslateText.textContent = "Erreur";
+        if (cardTransBtn) cardTransBtn.innerHTML = "<span>❌ Erreur</span>";
+        showToast("Échec du service de traduction", "error");
+      }
+    } catch (err) {
+      if (readerPaneTranslateText) readerPaneTranslateText.textContent = "Erreur";
+      if (cardTransBtn) cardTransBtn.innerHTML = "<span>❌ Erreur</span>";
+      showToast("Échec du service de traduction", "error");
+    }
+  }
+
   // Ouverture instantanée et ergonomique de la dépêche dans le volet latéral (3e colonne)
   async function openReaderPane(articleId) {
     try {
@@ -2059,7 +2155,11 @@ document.addEventListener("DOMContentLoaded", () => {
       if (btnToggleReaderPaneLabel) btnToggleReaderPaneLabel.textContent = "Fermer";
       if (readerPaneContent) readerPaneContent.style.display = "flex";
 
-      if (readerPaneTitle) readerPaneTitle.textContent = art.title;
+      // Réinitialiser le défilement vertical du volet tout en haut
+      if (readerScrollableBody) {
+        readerScrollableBody.scrollTop = 0;
+      }
+
       if (readerPaneSource) readerPaneSource.textContent = art.source_name || "Presse";
       if (readerPaneFavicon) {
         if (art.source_favicon) {
@@ -2162,23 +2262,10 @@ document.addEventListener("DOMContentLoaded", () => {
         readerPaneReadBtn.classList.toggle("active", Boolean(art.is_read));
       }
 
-      // Texte complet
-      if (readerPaneBodyText) {
-        readerPaneBodyText.replaceChildren();
-        let rawText = art.content_clean || art.summary || "Contenu textuel indisponible.";
-        const tLow = rawText.toLowerCase();
-        if (tLow.includes("avant d'accéder à google") || tLow.includes("nous utilisons des cookies") || tLow.includes("françaisfrance")) {
-          rawText = (art.summary && !art.summary.toLowerCase().includes("cookies"))
-            ? art.summary
-            : `Dépêche d'actualité : « ${art.title} ». Consultez le site officiel d'origine pour accéder à l'intégralité du reportage.`;
-        }
-        const paragraphs = rawText.split("\n").filter(p => p.trim().length > 0);
-        paragraphs.forEach(pText => {
-          const p = document.createElement("p");
-          p.textContent = pText.trim();
-          readerPaneBodyText.appendChild(p);
-        });
-      }
+      // Rendu du texte et du titre (avec prise en compte automatique de la traduction française VF si disponible)
+      const hasFr = Boolean(art.title_fr && art.title_fr !== art.title);
+      state.readerShowingFr = hasFr;
+      updateReaderContentTranslation(art);
 
       // Surbrillance de la carte active dans le flux central
       const cards = articlesContainer.querySelectorAll(".article-card");
@@ -2268,6 +2355,12 @@ document.addEventListener("DOMContentLoaded", () => {
   if (readerPaneTagBtn) {
     readerPaneTagBtn.addEventListener("click", () => {
       if (state.activeArticle) openAssignTagModal(state.activeArticle.id);
+    });
+  }
+  if (readerPaneTranslateBtn) {
+    readerPaneTranslateBtn.addEventListener("click", () => {
+      const art = state.activeArticle || getActiveCardArticle();
+      if (art) toggleArticleTranslation(art.id);
     });
   }
   if (readerPaneTtsBtn) {

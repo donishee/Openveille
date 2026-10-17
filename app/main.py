@@ -1641,9 +1641,9 @@ class AddTelegramPayload(BaseModel):
 
 
 @app.post("/api/articles/{article_id}/translate")
-async def translate_article_endpoint(article_id: int):
+async def translate_article_endpoint(article_id: int, force: bool = False):
     """Traduit à la volée en français le titre et le contenu de l'article (Axe 4)."""
-    result = translate_article_to_french(article_id)
+    result = translate_article_to_french(article_id, force=force)
     if "error" in result:
         raise HTTPException(status_code=404, detail=result["error"])
     return result
