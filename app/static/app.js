@@ -1313,6 +1313,84 @@ document.addEventListener("DOMContentLoaded", () => {
     container.appendChild(clearAllBtn);
   }
 
+  // --------------------------------------------------------------------------
+  // DÉTECTION LINGUISTIQUE & AUTO-TRADUCTION IMMÉDIATE (Axe 4 & Bilingue)
+  // --------------------------------------------------------------------------
+  function detectSourceLanguage(text) {
+    if (!text || typeof text !== "string") return "unknown";
+    const s = text.trim();
+    if (!s) return "unknown";
+
+    // 1. Arabe
+    if (/[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/.test(s)) return "ar";
+
+    // 2. Amharique / Ge'ez
+    if (/[\u1200-\u137F]/.test(s)) return "am";
+
+    // 3. Somali (mots clés caractéristiques)
+    if (/\b(iyo|kuwaas|waxaa|sida|madaxweynaha|ciidamada|ayaa|somalia|soomaaliya|dagaal|waxay|hay'adda|wasaaradda|kulan|gobolka|degmada)\b/i.test(s)) return "so";
+
+    // 4. Français natif (marqueurs forts)
+    const lower = s.toLowerCase();
+    const frCount = (lower.match(/\b(le|la|les|un|une|des|du|dans|pour|avec|sur|sont|cette|mais|nous|vous|leur|d'un|d'une|qu'un|l'armée|gouvernement|ministère|président)\b/gi) || []).length;
+    const frAccents = (lower.match(/[éèêàâôûîïç]/g) || []).length;
+    if (frCount >= 2 || frAccents >= 2) return "fr";
+
+    // 5. Anglais (marqueurs forts)
+    const enCount = (lower.match(/\b(the|and|is|in|at|which|on|for|from|with|this|that|have|has|been|said|after|president|military|forces|attack|security)\b/gi) || []).length;
+    if (enCount >= 2) return "en";
+
+    return "unknown";
+  }
+
+  function isLikelyForeignArticle(art) {
+    if (!art) return false;
+    if (art.title_fr && art.title_fr !== art.title) return true;
+    if (art.language && !art.language.toLowerCase().startsWith("fr")) return true;
+    const sample = `${art.title || ""} ${art.summary || ""}`;
+    const lang = detectSourceLanguage(sample);
+    return lang !== "fr" && lang !== "unknown";
+  }
+
+  async function autoTranslateArticlesBatch(articlesList) {
+    if (!articlesList || articlesList.length === 0) return;
+    const ids = articlesList.map(a => a.id).filter(Boolean);
+    if (ids.length === 0) return;
+
+    try {
+      const resp = await fetch("/api/articles/translate-batch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ article_ids: ids })
+      });
+      if (!resp.ok) return;
+      const data = await resp.json();
+      const translatedMap = data.translated || {};
+
+      Object.keys(translatedMap).forEach(idStr => {
+        const item = translatedMap[idStr];
+        if (item && item.title_fr) {
+          const art = state.articles.find(a => String(a.id) === String(idStr));
+          if (art) {
+            art.title_fr = item.title_fr;
+            art.content_fr = item.content_fr;
+            art.translation_status = item.status;
+            // Met à jour la carte dans le flux pour afficher immédiatement la VF
+            updateCardTranslationUI(art.id, !art._showingOriginal);
+          }
+          if (state.activeArticle && String(state.activeArticle.id) === String(idStr)) {
+            state.activeArticle.title_fr = item.title_fr;
+            state.activeArticle.content_fr = item.content_fr;
+            state.activeArticle.translation_status = item.status;
+            updateReaderContentTranslation(state.activeArticle);
+          }
+        }
+      });
+    } catch (err) {
+      console.warn("Échec silencieux auto-traduction batch:", err);
+    }
+  }
+
   function renderArticles() {
     articlesContainer.replaceChildren();
 
@@ -1374,6 +1452,12 @@ document.addEventListener("DOMContentLoaded", () => {
       const card = createArticleCard(art, index);
       articlesContainer.appendChild(card);
     });
+
+    // Auto-traduction immédiate en tâche de fond des dépêches étrangères visibles
+    const pendingForeign = state.articles.filter(a => !a.title_fr && isLikelyForeignArticle(a));
+    if (pendingForeign.length > 0) {
+      autoTranslateArticlesBatch(pendingForeign.slice(0, 30));
+    }
   }
 
   function appendArticleCards(newItems, startIndex) {
@@ -1396,6 +1480,11 @@ document.addEventListener("DOMContentLoaded", () => {
       const card = createArticleCard(art, startIndex + i);
       articlesContainer.appendChild(card);
     });
+
+    const pendingNewForeign = newItems.filter(a => !a.title_fr && isLikelyForeignArticle(a));
+    if (pendingNewForeign.length > 0) {
+      autoTranslateArticlesBatch(pendingNewForeign.slice(0, 20));
+    }
   }
 
   function createArticleCard(art, index) {
@@ -1571,16 +1660,20 @@ document.addEventListener("DOMContentLoaded", () => {
     sourceBar.appendChild(timeText);
     sourceBar.appendChild(extLink);
 
-    // Titre (Supporte la bascule VF/VO Axe 4)
-    let isShowingFr = Boolean(art.title_fr);
+    // Titre et Résumé (Affichage en français VF par défaut dès disponible)
+    const isForeign = Boolean((art.title_fr && art.title_fr !== art.title) || isLikelyForeignArticle(art));
+    const showFr = Boolean(art.title_fr && !art._showingOriginal);
+
     const title = document.createElement("h3");
     title.className = "card-title";
-    title.textContent = isShowingFr ? art.title_fr : art.title;
+    title.textContent = (showFr && art.title_fr) ? art.title_fr : art.title;
 
-    // Résumé
+    // Résumé (Priorité à la version française)
     const summary = document.createElement("p");
     summary.className = "card-summary";
-    summary.textContent = isShowingFr && art.content_fr ? (art.content_fr.slice(0, 200) + '...') : (art.summary || "Consultez l'article pour le point complet.");
+    summary.textContent = (showFr && art.content_fr)
+      ? (art.content_fr.slice(0, 200) + '...')
+      : (art.summary || "Consultez l'article pour le point complet.");
 
     // Entités détectées (Axe 5)
     if (art.detected_entities_json) {
@@ -1601,7 +1694,7 @@ document.addEventListener("DOMContentLoaded", () => {
       } catch (e) {}
     }
 
-    // Pied de carte ergonomique avec bouton traduction à la volée
+    // Pied de carte ergonomique avec bouton de langue originale / version française
     const footer = document.createElement("div");
     footer.className = "card-footer";
 
@@ -1612,15 +1705,41 @@ document.addEventListener("DOMContentLoaded", () => {
     readTime.className = "card-read-time";
     readTime.textContent = `⏱️ ${art.reading_time_min || 2} min`;
 
-    // Bouton de traduction à la volée (Axe 4)
+    // Bouton de langue originale / traduction (Axe 4 & Demande utilisateur)
     const transBtn = document.createElement("button");
-    transBtn.className = `btn-translate-card ${isShowingFr ? "translated" : ""}`;
-    transBtn.innerHTML = isShowingFr ? "<span>🇫🇷 VF</span>" : "<span>🇫🇷 Traduire</span>";
-    transBtn.title = isShowingFr ? "Bascule VF (Français) / VO (Original)" : "Traduire en français à la volée";
-    transBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      toggleArticleTranslation(art.id);
-    });
+    transBtn.className = "btn-translate-card";
+
+    if (!isForeign) {
+      transBtn.classList.add("btn-native-fr");
+      transBtn.innerHTML = "<span>🇫🇷 Original (FR)</span>";
+      transBtn.title = "Article rédigé nativement en français";
+      transBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        showToast("Cet article est déjà dans sa langue d'origine (Français natif).", "info");
+      });
+    } else if (art.title_fr) {
+      if (art._showingOriginal) {
+        transBtn.classList.add("btn-showing-orig");
+        transBtn.innerHTML = "<span>🇫🇷 Version française</span>";
+        transBtn.title = "Basculer sur la traduction française (VF)";
+      } else {
+        transBtn.classList.add("btn-lang-orig");
+        transBtn.innerHTML = "<span>🌐 Langue originale</span>";
+        transBtn.title = "Consulter le texte dans sa langue d'origine";
+      }
+      transBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        toggleArticleTranslation(art.id);
+      });
+    } else {
+      transBtn.classList.add("loading");
+      transBtn.innerHTML = "<span>⏳ Traduction FR...</span>";
+      transBtn.title = "Traduction automatique en cours...";
+      transBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        toggleArticleTranslation(art.id);
+      });
+    }
 
     const directLinkBtn = document.createElement("a");
     directLinkBtn.href = cleanUrl;
@@ -2033,17 +2152,36 @@ document.addEventListener("DOMContentLoaded", () => {
   // --------------------------------------------------------------------------
   function updateReaderContentTranslation(art) {
     if (!art) return;
-    const isFr = Boolean(state.readerShowingFr && art.title_fr && art.title_fr !== art.title);
+    const isForeign = Boolean((art.title_fr && art.title_fr !== art.title) || isLikelyForeignArticle(art));
+    const isFr = Boolean(art.title_fr && !art._showingOriginal);
 
     if (readerPaneTitle) {
-      readerPaneTitle.textContent = isFr ? art.title_fr : art.title;
+      readerPaneTitle.textContent = (isFr && art.title_fr) ? art.title_fr : art.title;
     }
     if (readerPaneTranslateBtn) {
-      readerPaneTranslateBtn.classList.toggle("translated", isFr);
-      if (readerPaneTranslateText) {
-        readerPaneTranslateText.textContent = isFr ? "VF" : (art.title_fr ? "VO" : "Traduire");
+      const iconSpan = readerPaneTranslateBtn.querySelector(".tool-icon");
+      if (!isForeign) {
+        readerPaneTranslateBtn.classList.remove("active");
+        if (iconSpan) iconSpan.textContent = "🇫🇷";
+        if (readerPaneTranslateText) readerPaneTranslateText.textContent = "Original (FR)";
+        readerPaneTranslateBtn.title = "Article rédigé nativement en français";
+      } else if (art.title_fr) {
+        if (isFr) {
+          readerPaneTranslateBtn.classList.remove("active");
+          if (iconSpan) iconSpan.textContent = "🌐";
+          if (readerPaneTranslateText) readerPaneTranslateText.textContent = "Langue originale";
+          readerPaneTranslateBtn.title = "Afficher la dépêche en langue originale";
+        } else {
+          readerPaneTranslateBtn.classList.add("active");
+          if (iconSpan) iconSpan.textContent = "🇫🇷";
+          if (readerPaneTranslateText) readerPaneTranslateText.textContent = "Version française";
+          readerPaneTranslateBtn.title = "Revenir à la traduction en français";
+        }
+      } else {
+        if (iconSpan) iconSpan.textContent = "⏳";
+        if (readerPaneTranslateText) readerPaneTranslateText.textContent = "Traduire";
+        readerPaneTranslateBtn.title = "Traduire en français";
       }
-      readerPaneTranslateBtn.title = isFr ? "Afficher version originale (VO)" : "Traduire en français (VF)";
     }
 
     if (readerPaneBodyText) {
@@ -2073,16 +2211,35 @@ document.addEventListener("DOMContentLoaded", () => {
     const titleEl = card.querySelector(".card-title");
     const summaryEl = card.querySelector(".card-summary");
     const transBtn = card.querySelector(".btn-translate-card");
+    const isForeign = Boolean((art.title_fr && art.title_fr !== art.title) || isLikelyForeignArticle(art));
 
     if (titleEl) {
       titleEl.textContent = (isFr && art.title_fr) ? art.title_fr : art.title;
     }
     if (summaryEl) {
-      summaryEl.textContent = (isFr && art.content_fr) ? (art.content_fr.slice(0, 200) + '...') : (art.summary || "");
+      summaryEl.textContent = (isFr && art.content_fr)
+        ? (art.content_fr.slice(0, 200) + '...')
+        : (art.summary || "");
     }
     if (transBtn) {
-      transBtn.className = `btn-translate-card ${isFr ? "translated" : ""}`;
-      transBtn.innerHTML = isFr ? "<span>🇫🇷 VF</span>" : (art.title_fr ? "<span>🌐 VO</span>" : "<span>🇫🇷 Traduire</span>");
+      if (!isForeign) {
+        transBtn.className = "btn-translate-card btn-native-fr";
+        transBtn.innerHTML = "<span>🇫🇷 Original (FR)</span>";
+        transBtn.title = "Article rédigé nativement en français";
+      } else if (art.title_fr) {
+        if (!isFr) {
+          transBtn.className = "btn-translate-card btn-showing-orig";
+          transBtn.innerHTML = "<span>🇫🇷 Version française</span>";
+          transBtn.title = "Basculer sur la traduction française (VF)";
+        } else {
+          transBtn.className = "btn-translate-card btn-lang-orig";
+          transBtn.innerHTML = "<span>🌐 Langue originale</span>";
+          transBtn.title = "Consulter le texte dans sa langue d'origine";
+        }
+      } else {
+        transBtn.className = "btn-translate-card loading";
+        transBtn.innerHTML = "<span>⏳ Traduction FR...</span>";
+      }
     }
   }
 
@@ -2090,13 +2247,22 @@ document.addEventListener("DOMContentLoaded", () => {
     const art = state.articles.find(a => String(a.id) === String(articleId)) || state.activeArticle;
     if (!art) return;
 
-    // Si déjà traduit et différent du titre original, basculer simplement entre VO et VF
-    if (art.title_fr && art.title_fr !== art.title) {
-      state.readerShowingFr = !state.readerShowingFr;
+    const isForeign = Boolean((art.title_fr && art.title_fr !== art.title) || isLikelyForeignArticle(art));
+    if (!isForeign && !art.title_fr) {
+      showToast("Cet article est déjà dans sa langue d'origine (Français natif).", "info");
+      return;
+    }
+
+    // Si déjà traduit, bascule instantanée entre VO (Langue originale) et VF (Français)
+    if (art.title_fr) {
+      art._showingOriginal = !art._showingOriginal;
+      const isFr = !art._showingOriginal;
       if (state.activeArticle && String(state.activeArticle.id) === String(art.id)) {
-        updateReaderContentTranslation(art);
+        state.activeArticle._showingOriginal = art._showingOriginal;
+        updateReaderContentTranslation(state.activeArticle);
       }
-      updateCardTranslationUI(art.id, state.readerShowingFr);
+      updateCardTranslationUI(art.id, isFr);
+      showToast(isFr ? "Version française affichée." : "Version originale affichée.", "info");
       return;
     }
 
@@ -2106,7 +2272,10 @@ document.addEventListener("DOMContentLoaded", () => {
     }
     const card = articlesContainer.querySelector(`.article-card[data-article-id="${articleId}"]`);
     const cardTransBtn = card ? card.querySelector(".btn-translate-card") : null;
-    if (cardTransBtn) cardTransBtn.innerHTML = "<span>⏳ ...</span>";
+    if (cardTransBtn) {
+      cardTransBtn.className = "btn-translate-card loading";
+      cardTransBtn.innerHTML = "<span>⏳ Traduction...</span>";
+    }
 
     try {
       const trResp = await fetch(`/api/articles/${art.id}/translate`, { method: "POST" });
@@ -2115,25 +2284,28 @@ document.addEventListener("DOMContentLoaded", () => {
         if (trData.status === "failed") {
           showToast("Traduction non disponible pour cette source", "warning");
           if (readerPaneTranslateText) readerPaneTranslateText.textContent = "Erreur";
-          if (cardTransBtn) cardTransBtn.innerHTML = "<span>❌ Erreur</span>";
+          if (cardTransBtn) cardTransBtn.innerHTML = "<span>❌ Échec</span>";
           return;
         }
         art.title_fr = trData.title_fr;
         art.content_fr = trData.content_fr;
-        state.readerShowingFr = true;
+        art._showingOriginal = false;
         if (state.activeArticle && String(state.activeArticle.id) === String(art.id)) {
-          updateReaderContentTranslation(art);
+          state.activeArticle.title_fr = trData.title_fr;
+          state.activeArticle.content_fr = trData.content_fr;
+          state.activeArticle._showingOriginal = false;
+          updateReaderContentTranslation(state.activeArticle);
         }
         updateCardTranslationUI(art.id, true);
         showToast("Traduction française appliquée.", "success");
       } else {
         if (readerPaneTranslateText) readerPaneTranslateText.textContent = "Erreur";
-        if (cardTransBtn) cardTransBtn.innerHTML = "<span>❌ Erreur</span>";
+        if (cardTransBtn) cardTransBtn.innerHTML = "<span>❌ Échec</span>";
         showToast("Échec du service de traduction", "error");
       }
     } catch (err) {
       if (readerPaneTranslateText) readerPaneTranslateText.textContent = "Erreur";
-      if (cardTransBtn) cardTransBtn.innerHTML = "<span>❌ Erreur</span>";
+      if (cardTransBtn) cardTransBtn.innerHTML = "<span>❌ Échec</span>";
       showToast("Échec du service de traduction", "error");
     }
   }
@@ -2262,9 +2434,11 @@ document.addEventListener("DOMContentLoaded", () => {
         readerPaneReadBtn.classList.toggle("active", Boolean(art.is_read));
       }
 
-      // Rendu du texte et du titre (avec prise en compte automatique de la traduction française VF si disponible)
-      const hasFr = Boolean(art.title_fr && art.title_fr !== art.title);
-      state.readerShowingFr = hasFr;
+      // Rendu du texte et du titre (avec affichage en français VF par défaut)
+      if (typeof art._showingOriginal === "undefined") {
+        art._showingOriginal = false;
+      }
+      state.activeArticle._showingOriginal = art._showingOriginal;
       updateReaderContentTranslation(art);
 
       // Surbrillance de la carte active dans le flux central

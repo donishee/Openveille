@@ -44,7 +44,7 @@ from app.feed_engine import (
     CURATED_SOURCES_CATALOG
 )
 from app.media_manager import sanctuarize_article_media, MEDIA_DIR
-from app.translator import translate_article_to_french
+from app.translator import translate_article_to_french, auto_translate_pending_batch
 from app.bulletin_engine import (
     generate_sdat_bulletin_docx,
     render_sdat_bulletin_html,
@@ -117,12 +117,22 @@ async def lifespan(app: FastAPI):
         id="weekly_vacuum_job",
         replace_existing=True
     )
+    # - Auto-traduction multilingue continue des dépêches étrangères en arrière-plan (Axe 4)
+    scheduler.add_job(
+        auto_translate_pending_batch,
+        trigger="interval",
+        minutes=2,
+        id="auto_translate_job",
+        replace_existing=True
+    )
 
     scheduler.start()
-    logger.info("Planificateur APScheduler actif (Collecte 45min, Purge 6h, Backup 24h, Vacuum Dimanche 03h00).")
+    logger.info("Planificateur APScheduler actif (Collecte 45min, Purge 6h, Backup 24h, Vacuum Dimanche 03h00, Auto-Traduction 2min).")
 
     # Lancement d'une première collecte en tâche de fond au démarrage si la base est vide
     asyncio.create_task(run_sync_all_active_keywords())
+    # Lancement d'une première passe d'auto-traduction des dépêches en tâche de fond
+    asyncio.create_task(asyncio.to_thread(auto_translate_pending_batch, 50))
 
     yield
 
@@ -1640,10 +1650,27 @@ class AddTelegramPayload(BaseModel):
     category: Optional[str] = "OSINT Terrain"
 
 
+class TranslateBatchRequest(BaseModel):
+    article_ids: List[int]
+
+
+@app.post("/api/articles/translate-batch")
+async def translate_batch_endpoint(req: TranslateBatchRequest):
+    """Traduit un lot d'articles en tâche asynchrone non-bloquante pour affichage instantané."""
+    if not req.article_ids:
+        return {"translated": {}}
+    results = {}
+    target_ids = req.article_ids[:30]
+    for art_id in target_ids:
+        res = await asyncio.to_thread(translate_article_to_french, art_id)
+        results[str(art_id)] = res
+    return {"translated": results}
+
+
 @app.post("/api/articles/{article_id}/translate")
 async def translate_article_endpoint(article_id: int, force: bool = False):
     """Traduit à la volée en français le titre et le contenu de l'article (Axe 4)."""
-    result = translate_article_to_french(article_id, force=force)
+    result = await asyncio.to_thread(translate_article_to_french, article_id, force=force)
     if "error" in result:
         raise HTTPException(status_code=404, detail=result["error"])
     return result

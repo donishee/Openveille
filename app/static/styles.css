@@ -4321,7 +4321,7 @@ input:checked + .toggle-slider:before {
   border-radius: 4px;
   font-size: 0.72rem;
   font-weight: 600;
-  padding: 2px 8px;
+  padding: 3px 8px;
   cursor: pointer;
   transition: all 0.15s ease;
   display: inline-flex;
@@ -4334,10 +4334,41 @@ input:checked + .toggle-slider:before {
   color: #ffffff;
 }
 
-.btn-translate-card.translated {
-  background: rgba(16, 185, 129, 0.15);
-  border-color: rgba(16, 185, 129, 0.4);
-  color: #6ee7b7;
+.btn-translate-card.btn-lang-orig {
+  background: rgba(148, 163, 184, 0.12);
+  border-color: rgba(148, 163, 184, 0.28);
+  color: #e2e8f0;
+}
+
+.btn-translate-card.btn-lang-orig:hover {
+  background: rgba(148, 163, 184, 0.25);
+  color: #ffffff;
+  border-color: rgba(148, 163, 184, 0.45);
+}
+
+.btn-translate-card.btn-showing-orig {
+  background: rgba(245, 158, 11, 0.16);
+  border-color: rgba(245, 158, 11, 0.4);
+  color: #fcd34d;
+}
+
+.btn-translate-card.btn-showing-orig:hover {
+  background: rgba(245, 158, 11, 0.28);
+  color: #ffffff;
+}
+
+.btn-translate-card.btn-native-fr {
+  background: rgba(255, 255, 255, 0.04);
+  border-color: rgba(255, 255, 255, 0.08);
+  color: #94a3b8;
+  cursor: default;
+}
+
+.btn-translate-card.loading {
+  background: rgba(59, 130, 246, 0.15);
+  border-color: rgba(59, 130, 246, 0.4);
+  color: #93c5fd;
+  opacity: 0.85;
 }
 
 .badge-source-type {
