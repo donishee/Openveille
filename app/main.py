@@ -34,6 +34,7 @@ from app.collector import (
     run_sync_all_active_keywords,
     preview_keyword_stream,
     sanitize_existing_articles_in_db,
+    sanctuary_french_articles_in_db,
     poll_direct_source,
     poll_all_active_sources
 )
@@ -73,6 +74,9 @@ async def lifespan(app: FastAPI):
 
     # Assainissement automatique immédiat des articles pollués par le bandeau Google Consent
     sanitize_existing_articles_in_db()
+
+    # Sanctuarisation inconditionnelle de tous les articles en langue française
+    sanctuary_french_articles_in_db()
 
     # Purge automatique 48h immédiate au démarrage pour garantir la rétention stricte
     purged_init = purge_old_articles(hours=48)
@@ -190,6 +194,7 @@ class CreateSourcePayload(BaseModel):
     favicon_url: Optional[str] = None
     category: Optional[str] = Field("Général", max_length=50)
     color: Optional[str] = Field("#3b82f6", max_length=10)
+    folder_id: Optional[int] = None
 
 
 class DiscoverFeedPayload(BaseModel):
@@ -628,6 +633,10 @@ async def create_source(payload: CreateSourcePayload, background_tasks: Backgrou
             VALUES (?, ?, ?, ?, ?, ?, 1)
         """, (payload.name, payload.feed_url, payload.site_url, payload.favicon_url, payload.category, payload.color))
         new_id = cursor.lastrowid
+
+        if payload.folder_id and payload.folder_id > 0:
+            cursor.execute("INSERT OR IGNORE INTO source_folders (source_id, folder_id) VALUES (?, ?)", (new_id, payload.folder_id))
+
         conn.commit()
 
         background_tasks.add_task(poll_direct_source, new_id)
@@ -946,18 +955,58 @@ async def list_folders():
             f_dict["sources"] = [dict(s) for s in sources_rows]
             f_dict["sources_count"] = len(sources_rows)
 
-            # Compteurs d'articles pour ce dossier
-            counts = conn.execute("""
-                SELECT 
-                    COUNT(a.id) as total_articles,
-                    SUM(CASE WHEN a.is_read = 0 THEN 1 ELSE 0 END) as unread_articles
-                FROM articles a
-                JOIN source_folders sf ON sf.source_id = a.source_id
-                WHERE sf.folder_id = ?
-            """, (f["id"],)).fetchone()
+            # Compteurs unifiés pour ce dossier (sources directes + veille mondiale par mot-clé)
+            f_name_clean = f["name"].strip()
+            kw_terms = set()
+            if "Corne" in f_name_clean:
+                kw_terms.update(['Djibouti', 'Éthiopie', 'Somalie', 'Somaliland', "Corne de l'Afrique"])
+            elif "Djibouti" in f_name_clean:
+                kw_terms.add('Djibouti')
+            elif "Éthiopie" in f_name_clean or "Ethiopie" in f_name_clean:
+                kw_terms.update(['Éthiopie', 'Tigré', 'Amhara'])
+            elif "Somaliland" in f_name_clean and "Somalie" not in f_name_clean:
+                kw_terms.add('Somaliland')
+            elif "Somalie" in f_name_clean or "Somalia" in f_name_clean:
+                kw_terms.update(['Somalie', 'Somaliland'])
+            elif "Yémen" in f_name_clean or "Yemen" in f_name_clean or "Mer Rouge" in f_name_clean:
+                kw_terms.update(['Yémen', 'Houthis / Mer Rouge'])
+            elif "Terrorisme" in f_name_clean or "Shabaab" in f_name_clean:
+                kw_terms.update(['Terrorisme', 'Al-Shabaab / Terrorisme'])
+            else:
+                kw_rows = conn.execute("SELECT term FROM keywords WHERE lower(term) = lower(?) OR lower(?) LIKE '%' || lower(term) || '%'", (f_name_clean, f_name_clean)).fetchall()
+                for kr in kw_rows:
+                    kw_terms.add(kr["term"])
+
+            if kw_terms:
+                placeholders = ", ".join("?" for _ in kw_terms)
+                c_sql = f"""
+                    SELECT 
+                        COUNT(DISTINCT a.id) as total_articles,
+                        SUM(CASE WHEN a.is_read = 0 THEN 1 ELSE 0 END) as unread_articles,
+                        SUM(CASE WHEN a.published_at >= datetime('now', '-24 hours') THEN 1 ELSE 0 END) as count_24h,
+                        SUM(CASE WHEN a.published_at >= datetime('now', '-48 hours') THEN 1 ELSE 0 END) as count_48h
+                    FROM articles a
+                    WHERE (a.source_id IN (SELECT source_id FROM source_folders WHERE folder_id = ?) OR a.keyword_term IN ({placeholders}))
+                """
+                c_params = [f["id"]] + list(kw_terms)
+            else:
+                c_sql = """
+                    SELECT 
+                        COUNT(a.id) as total_articles,
+                        SUM(CASE WHEN a.is_read = 0 THEN 1 ELSE 0 END) as unread_articles,
+                        SUM(CASE WHEN a.published_at >= datetime('now', '-24 hours') THEN 1 ELSE 0 END) as count_24h,
+                        SUM(CASE WHEN a.published_at >= datetime('now', '-48 hours') THEN 1 ELSE 0 END) as count_48h
+                    FROM articles a
+                    WHERE a.source_id IN (SELECT source_id FROM source_folders WHERE folder_id = ?)
+                """
+                c_params = [f["id"]]
+
+            counts = conn.execute(c_sql, c_params).fetchone()
 
             f_dict["articles_count"] = counts["total_articles"] or 0
             f_dict["unread_count"] = counts["unread_articles"] or 0
+            f_dict["count_24h"] = counts["count_24h"] or 0
+            f_dict["count_48h"] = counts["count_48h"] or 0
             result.append(f_dict)
         return result
     finally:
@@ -1328,43 +1377,35 @@ async def get_articles(
         if folder_id:
             folder_row = conn.execute("SELECT name FROM folders WHERE id = ?", (folder_id,)).fetchone()
             if folder_row:
-                f_name = folder_row["name"]
-                if "Corne" in f_name:
-                    where_clauses.append("""(
+                f_name_clean = folder_row["name"].strip()
+                kw_terms = set()
+                if "Corne" in f_name_clean:
+                    kw_terms.update(['Djibouti', 'Éthiopie', 'Somalie', 'Somaliland', "Corne de l'Afrique"])
+                elif "Djibouti" in f_name_clean:
+                    kw_terms.add('Djibouti')
+                elif "Éthiopie" in f_name_clean or "Ethiopie" in f_name_clean:
+                    kw_terms.update(['Éthiopie', 'Tigré', 'Amhara'])
+                elif "Somaliland" in f_name_clean and "Somalie" not in f_name_clean:
+                    kw_terms.add('Somaliland')
+                elif "Somalie" in f_name_clean or "Somalia" in f_name_clean:
+                    kw_terms.update(['Somalie', 'Somaliland'])
+                elif "Yémen" in f_name_clean or "Yemen" in f_name_clean or "Mer Rouge" in f_name_clean:
+                    kw_terms.update(['Yémen', 'Houthis / Mer Rouge'])
+                elif "Terrorisme" in f_name_clean or "Shabaab" in f_name_clean:
+                    kw_terms.update(['Terrorisme', 'Al-Shabaab / Terrorisme'])
+                else:
+                    kw_rows = conn.execute("SELECT term FROM keywords WHERE lower(term) = lower(?) OR lower(?) LIKE '%' || lower(term) || '%'", (f_name_clean, f_name_clean)).fetchall()
+                    for kr in kw_rows:
+                        kw_terms.add(kr["term"])
+
+                if kw_terms:
+                    placeholders = ", ".join("?" for _ in kw_terms)
+                    where_clauses.append(f"""(
                         a.source_id IN (SELECT source_id FROM source_folders WHERE folder_id = ?)
-                        OR a.keyword_term IN ('Djibouti', 'Éthiopie', 'Somalie', 'Somaliland', "Corne de l'Afrique")
+                        OR a.keyword_term IN ({placeholders})
                     )""")
                     params.append(folder_id)
-                elif "Djibouti" in f_name:
-                    where_clauses.append("""(
-                        a.source_id IN (SELECT source_id FROM source_folders WHERE folder_id = ?)
-                        OR a.keyword_term = 'Djibouti'
-                    )""")
-                    params.append(folder_id)
-                elif "Éthiopie" in f_name or "Ethiopie" in f_name:
-                    where_clauses.append("""(
-                        a.source_id IN (SELECT source_id FROM source_folders WHERE folder_id = ?)
-                        OR a.keyword_term IN ('Éthiopie', 'Tigré', 'Amhara')
-                    )""")
-                    params.append(folder_id)
-                elif "Somalie" in f_name or "Somalia" in f_name:
-                    where_clauses.append("""(
-                        a.source_id IN (SELECT source_id FROM source_folders WHERE folder_id = ?)
-                        OR a.keyword_term IN ('Somalie', 'Somaliland')
-                    )""")
-                    params.append(folder_id)
-                elif "Yémen" in f_name or "Yemen" in f_name:
-                    where_clauses.append("""(
-                        a.source_id IN (SELECT source_id FROM source_folders WHERE folder_id = ?)
-                        OR a.keyword_term IN ('Yémen', 'Houthis / Mer Rouge')
-                    )""")
-                    params.append(folder_id)
-                elif "Terrorisme" in f_name:
-                    where_clauses.append("""(
-                        a.source_id IN (SELECT source_id FROM source_folders WHERE folder_id = ?)
-                        OR a.keyword_term IN ('Terrorisme', 'Al-Shabaab / Terrorisme')
-                    )""")
-                    params.append(folder_id)
+                    params.extend(list(kw_terms))
                 else:
                     where_clauses.append("a.source_id IN (SELECT source_id FROM source_folders WHERE folder_id = ?)")
                     params.append(folder_id)
@@ -1648,6 +1689,7 @@ class AddTelegramPayload(BaseModel):
     channel: str
     name: Optional[str] = None
     category: Optional[str] = "OSINT Terrain"
+    folder_id: Optional[int] = None
 
 
 class TranslateBatchRequest(BaseModel):
@@ -1674,6 +1716,13 @@ async def translate_article_endpoint(article_id: int, force: bool = False):
     if "error" in result:
         raise HTTPException(status_code=404, detail=result["error"])
     return result
+
+
+@app.post("/api/admin/sanctuary-french")
+async def trigger_sanctuary_french():
+    """Sanctuarise immédiatement et de façon définitive tous les articles francophones."""
+    stats = await asyncio.to_thread(sanctuary_french_articles_in_db)
+    return {"status": "ok", "stats": stats}
 
 
 @app.post("/api/articles/{article_id}/sanctuarize")
@@ -1768,6 +1817,10 @@ async def api_add_telegram_source(payload: AddTelegramPayload, background_tasks:
             VALUES (?, ?, ?, '#0284c7', 1, 'osint_terrain')
         """, (source_name, feed_url, payload.category))
         new_id = cur.lastrowid
+
+        if payload.folder_id and payload.folder_id > 0:
+            cur.execute("INSERT OR IGNORE INTO source_folders (source_id, folder_id) VALUES (?, ?)", (new_id, payload.folder_id))
+
         conn.commit()
 
     background_tasks.add_task(poll_direct_source, new_id)

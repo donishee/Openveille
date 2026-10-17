@@ -20,71 +20,95 @@ logger = logging.getLogger("openveille.translator")
 NON_LATIN_PATTERN = re.compile(r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\u1200-\u137F]")
 
 
-def detect_source_language(text: str) -> str:
+# Mots-clés et marqueurs caractéristiques du français
+FRENCH_ACCENTS = re.compile(r"[éèêëàâîïôùûçœæÉÈÊËÀÂÎÏÔÙÛÇ]")
+FRENCH_ELISIONS = re.compile(r"\b[cjdlsmnqu]['’][a-zA-Z\u00C0-\u017F]")
+
+FRENCH_STOP_WORDS = {
+    "le", "la", "les", "un", "une", "des", "du", "de", "d", "en", "dans", "pour",
+    "avec", "sur", "par", "est", "sont", "était", "étaient", "été", "sera", "seront",
+    "cette", "ces", "ce", "cet", "qui", "que", "quoi", "dont", "où", "mais", "ou",
+    "et", "donc", "or", "ni", "car", "au", "aux", "à", "sa", "son", "ses", "leur",
+    "leurs", "notre", "nos", "votre", "vos", "lui", "elle", "elles", "ils", "nous",
+    "vous", "ont", "fait", "faire", "après", "avant", "entre", "selon", "vers",
+    "contre", "sans", "sous", "afin", "ainsi", "alors", "aussi", "autre", "autres",
+    "comme", "depuis", "encore", "même", "moins", "plus", "plusieurs", "près", "puis",
+    "quand", "quelque", "si", "toujours", "tous", "tout", "toute", "toutes", "très",
+    "pays", "ministre", "président", "gouvernement", "armée", "sécurité", "décision",
+    "dépêche", "accord", "enquête", "rapport", "africaine", "djiboutienne"
+}
+
+ENGLISH_STRONG_STOP = {
+    "the", "and", "is", "are", "was", "were", "been", "has", "have", "had",
+    "with", "from", "this", "that", "these", "those", "they", "their", "which",
+    "about", "would", "could", "should", "said", "says", "statement", "forces", "military",
+    "for", "in", "at", "on", "to", "of", "by", "after", "trade", "businesses", "security",
+    "president", "minister", "ministers", "attack", "governance", "player", "report", "news"
+}
+
+SPANISH_EXCLUSIVE = {
+    "el", "los", "las", "del", "por", "para", "con", "sobre", "este", "esta", "estos", "estas",
+    "pero", "gobierno", "se", "su", "sus", "sumó", "rechazo", "embajada", "nuevo", "nueva",
+    "acuerdo", "seguridad", "relaciones", "exteriores"
+}
+
+SOMALI_STOP = {
+    "iyo", "ee", "ka", "ku", "oo", "ah", "waxaa", "ayaa", "madaxweyne",
+    "dowladda", "gobolka", "dalka", "ciidanka", "socdaalkii", "xasan", "sheekh",
+    "caddeeyey", "mowqifka", "dowladdiisa", "xiisadda", "soomaaliya", "dagaal"
+}
+
+
+def detect_source_language(text: str, source_name: str = "", source_url: str = "") -> str:
     """
-    Détecte précisément la langue source d'une dépêche géopolitique
-    (ar, so, am, ru, tr, ro, es, en, fr).
+    Détecte précisément la langue source d'une dépêche géopolitique par scoring déterministe.
+    Sanctuarise le français natif tout en identifiant fidèlement l'anglais, l'espagnol, l'arabe et le somali.
     """
     if not text or not text.strip():
         return "fr"
     t = text.strip()
 
-    # 1. Caractères arabes (très fréquents sur Yémen / Moyen-Orient)
+    # 1. Caractères arabes (incontestables)
     if re.search(r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]", t):
         return "ar"
-    # 2. Caractères amhariques / éthiopiens (Ge'ez)
+
+    # 2. Caractères amhariques / Ge'ez (incontestables)
     if re.search(r"[\u1200-\u137F]", t):
         return "am"
-    # 3. Caractères cyrilliques
+
+    # 3. Caractères cyrilliques (incontestables)
     if re.search(r"[\u0400-\u04FF]", t):
         return "ru"
 
-    words = set(re.findall(r"\b[a-zA-Z\u00C0-\u017F]{2,}\b", t.lower()))
+    # 4. Caractères chinois (incontestables)
+    if re.search(r"[\u4e00-\u9fff]", t):
+        return "zh"
 
-    # 4. Somali (termes très caractéristiques)
-    so_stop = {
-        "iyo", "ee", "ka", "ku", "oo", "ah", "la", "waxaa", "ayaa", "madaxweyne",
-        "dowladda", "gobolka", "dalka", "ciidanka", "socdaalkii", "xasan", "sheekh",
-        "caddeeyey", "mowqifka", "dowladdiisa", "xiisadda"
-    }
-    if len(words.intersection(so_stop)) >= 2:
-        return "so"
+    # 5. Vérification du nom de source ou URL si fourni
+    combined_meta = f"{source_name} {source_url}".lower()
+    if any(m in combined_meta for m in ["lanation.dj", "adi.dj", "rfi.fr", "france24", "lemonde", "lefigaro", "jeuneafrique", "afrik.com", "gabonmediatime", "agence djiboutienne"]):
+        return "fr"
 
-    # 5. Turc
-    tr_stop = {
-        "ve", "ile", "bir", "bu", "da", "de", "için", "olan", "olarak", "son",
-        "saatte", "öldü", "yaralandı", "hükümeti", "ordusu", "bakanı", "maaşik"
-    }
-    if len(words.intersection(tr_stop)) >= 2:
+    # 6. Turc (caractères spécifiques)
+    if re.search(r"[ğışĞİŞ]", t):
         return "tr"
 
-    # 6. Roumain
-    ro_stop = {"și", "în", "de", "cu", "la", "din", "pe", "au", "fost", "morți", "răniți", "atac"}
-    if len(words.intersection(ro_stop)) >= 2:
-        return "ro"
+    words = set(re.findall(r"\b[a-zA-Z\u00C0-\u017F]{2,}\b", t.lower()))
 
-    # 7. Espagnol
-    es_stop = {"el", "la", "los", "las", "un", "una", "en", "de", "con", "por", "para", "rechazo", "sumó", "embajada"}
-    if len(words.intersection(es_stop)) >= 2:
-        return "es"
+    # 7. Somali (très distinctif, aucun accent latin)
+    if len(words.intersection(SOMALI_STOP)) >= 2:
+        return "so"
 
-    # 8. Détection français natif
-    fr_stop = {
-        "le", "la", "les", "des", "un", "une", "du", "dans", "pour", "avec", "sur",
-        "par", "est", "sont", "cette", "ces", "qui", "que", "nous", "vous", "ils",
-        "elles", "au", "aux", "dépêche", "actualité", "guerre", "ministre", "président",
-        "sécurité", "armée", "diplomatie"
-    }
-    fr_matches = len(words.intersection(fr_stop))
-    en_stop = {"the", "and", "in", "of", "to", "with", "is", "for", "on", "at", "from", "by", "after", "say", "said"}
-    if fr_matches >= 2 and not any(w in words for w in en_stop):
+    # 8. Scoring pondéré haute précision
+    fr_score = len(FRENCH_ACCENTS.findall(t)) * 3 + len(FRENCH_ELISIONS.findall(t)) * 3 + len(words.intersection(FRENCH_STOP_WORDS))
+    en_score = len(words.intersection(ENGLISH_STRONG_STOP)) * 2
+    es_score = len(words.intersection(SPANISH_EXCLUSIVE)) * 2 + (3 if re.search(r"[ñ¿¡]", t) else 0)
+
+    scores = {"fr": fr_score, "en": en_score, "es": es_score}
+    best = max(scores, key=scores.get)
+    if scores[best] == 0:
         return "fr"
-
-    if fr_matches >= 3:
-        return "fr"
-
-    # 9. Dépêche internationale anglophone par défaut
-    return "en"
+    return best
 
 
 def _translate_single_chunk(text: str) -> Optional[str]:
@@ -210,15 +234,16 @@ def translate_text_to_french(text: Optional[str]) -> str:
 
 def translate_article_to_french(article_id: int, force: bool = False) -> Dict[str, Any]:
     """
-    Traduit le titre et le contenu d'un article en français,
-    met à jour SQLite (ce qui déclenche automatiquement la mise à jour FTS5)
-    et renvoie le dictionnaire avec title_fr et content_fr.
+    Traduit le titre et le contenu d'un article étranger en français.
+    Si l'article est déjà en français, sanctuarise le texte d'origine sans aucune modification.
     """
     with get_db_connection() as conn:
         row = conn.execute("""
-            SELECT id, title, summary, content_clean, title_fr, content_fr, translation_status
-            FROM articles
-            WHERE id = ?
+            SELECT a.id, a.title, a.summary, a.content_clean, a.title_fr, a.content_fr, a.translation_status,
+                   s.name as source_name, s.feed_url
+            FROM articles a
+            LEFT JOIN sources s ON a.source_id = s.id
+            WHERE a.id = ?
         """, (article_id,)).fetchone()
 
         if not row:
@@ -226,32 +251,46 @@ def translate_article_to_french(article_id: int, force: bool = False) -> Dict[st
 
         title_orig = row["title"] or ""
         content_orig = row["content_clean"] or row["summary"] or ""
+        src_name = row["source_name"] or ""
+        feed_url = row["feed_url"] or ""
 
-        # Déjà traduit et mis en cache
-        if not force and row["title_fr"] and row["translation_status"] in ("completed", "french_native"):
+        # Si l'article a déjà été identifié comme français natif, ne rien modifier
+        if not force and row["translation_status"] == "french_native":
+            return {
+                "id": article_id,
+                "title_fr": title_orig,
+                "content_fr": content_orig,
+                "status": "french_native"
+            }
+
+        # Détection haute précision de la langue source
+        sample = f"{title_orig} {content_orig[:300]}"
+        src_lang = detect_source_language(sample, src_name, feed_url)
+
+        # SI DÉJÀ EN FRANÇAIS : SANCTUARISATION IMMÉDIATE (AUCUNE TRADUCTION !)
+        if src_lang == "fr":
+            with get_db_connection() as conn_w:
+                conn_w.execute("""
+                    UPDATE articles
+                    SET title_fr = ?, content_fr = ?, translation_status = 'french_native'
+                    WHERE id = ?
+                """, (title_orig, content_orig, article_id))
+                conn_w.commit()
+            return {
+                "id": article_id,
+                "title_fr": title_orig,
+                "content_fr": content_orig,
+                "status": "french_native"
+            }
+
+        # Déjà traduit et mis en cache pour une langue étrangère
+        if not force and row["title_fr"] and row["translation_status"] == "completed":
             return {
                 "id": article_id,
                 "title_fr": row["title_fr"],
                 "content_fr": row["content_fr"] or "",
                 "status": row["translation_status"]
             }
-
-    # Détection si la dépêche est nativement en français
-    src_lang = detect_source_language(title_orig)
-    if src_lang == "fr":
-        with get_db_connection() as conn:
-            conn.execute("""
-                UPDATE articles
-                SET title_fr = ?, content_fr = ?, translation_status = 'french_native'
-                WHERE id = ?
-            """, (title_orig, content_orig, article_id))
-            conn.commit()
-        return {
-            "id": article_id,
-            "title_fr": title_orig,
-            "content_fr": content_orig,
-            "status": "french_native"
-        }
 
     # Traduction fidèle du titre
     title_fr = translate_text_to_french(title_orig)
@@ -295,15 +334,16 @@ def translate_article_to_french(article_id: int, force: bool = False) -> Dict[st
 def auto_translate_pending_batch(limit: int = 25) -> int:
     """
     Traduit automatiquement un lot d'articles étrangers en attente de traduction.
-    Appelé en tâche de fond pour garantir que le flux soit toujours pré-traduit en français.
+    Sanctuarise immédiatement en français natif les articles déjà francophones sans appel réseau.
     """
     with get_db_connection() as conn:
         rows = conn.execute("""
-            SELECT id, title, published_at
-            FROM articles
-            WHERE (translation_status IS NULL OR translation_status IN ('none', 'pending', 'failed'))
-              AND (title_fr IS NULL OR title_fr = '')
-            ORDER BY published_at DESC
+            SELECT a.id, a.title, a.summary, a.content_clean, a.published_at, s.name as source_name, s.feed_url
+            FROM articles a
+            LEFT JOIN sources s ON a.source_id = s.id
+            WHERE (a.translation_status IS NULL OR a.translation_status IN ('none', 'pending', 'failed'))
+              AND (a.title_fr IS NULL OR a.title_fr = '')
+            ORDER BY a.published_at DESC
             LIMIT ?
         """, (limit,)).fetchall()
 
@@ -314,6 +354,18 @@ def auto_translate_pending_batch(limit: int = 25) -> int:
     for r in rows:
         try:
             art_id = r["id"]
+            sample = f"{r['title'] or ''} {(r['content_clean'] or r['summary'] or '')[:300]}"
+            src_lang = detect_source_language(sample, r["source_name"] or "", r["feed_url"] or "")
+            if src_lang == "fr":
+                with get_db_connection() as conn_w:
+                    conn_w.execute("""
+                        UPDATE articles
+                        SET title_fr = ?, content_fr = ?, translation_status = 'french_native'
+                        WHERE id = ?
+                    """, (r["title"], r["content_clean"] or r["summary"] or "", art_id))
+                    conn_w.commit()
+                continue
+
             res = translate_article_to_french(art_id)
             if res.get("status") in ("completed", "french_native"):
                 count += 1
@@ -321,5 +373,5 @@ def auto_translate_pending_batch(limit: int = 25) -> int:
             logger.debug(f"Erreur auto-traduction article #{r['id']}: {e}")
 
     if count > 0:
-        logger.info(f"Auto-traduction en arrière-plan : {count}/{len(rows)} article(s) traités avec succès.")
+        logger.info(f"Auto-traduction en arrière-plan : {count} article(s) étranger(s) traduits avec succès.")
     return count

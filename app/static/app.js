@@ -676,6 +676,9 @@ document.addEventListener("DOMContentLoaded", () => {
         }
       }
     });
+
+    // Mise à jour synchrone des compteurs des théâtres d'opérations
+    renderSidebarFolders();
   }
 
   async function loadStats() {
@@ -1071,7 +1074,7 @@ document.addEventListener("DOMContentLoaded", () => {
       title = "⭐ Sélection pour la Revue de Presse";
     } else if (state.folderId) {
       const f = state.folders.find(x => String(x.id) === String(state.folderId));
-      title = f ? `📁 Dossier : ${f.name}` : "Dossier de flux";
+      title = f ? `🌍 Théâtre : ${f.name}` : "Théâtre d'opérations";
     } else if (state.tagId) {
       const t = state.tags.find(x => String(x.id) === String(state.tagId));
       title = t ? `🏷️ Tag : #${t.name}` : "Tag d'investigation";
@@ -1317,9 +1320,9 @@ document.addEventListener("DOMContentLoaded", () => {
   // DÉTECTION LINGUISTIQUE & AUTO-TRADUCTION IMMÉDIATE (Axe 4 & Bilingue)
   // --------------------------------------------------------------------------
   function detectSourceLanguage(text) {
-    if (!text || typeof text !== "string") return "unknown";
+    if (!text || typeof text !== "string") return "fr";
     const s = text.trim();
-    if (!s) return "unknown";
+    if (!s) return "fr";
 
     // 1. Arabe
     if (/[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/.test(s)) return "ar";
@@ -1327,29 +1330,62 @@ document.addEventListener("DOMContentLoaded", () => {
     // 2. Amharique / Ge'ez
     if (/[\u1200-\u137F]/.test(s)) return "am";
 
-    // 3. Somali (mots clés caractéristiques)
+    // 3. Cyrillique
+    if (/[\u0400-\u04FF]/.test(s)) return "ru";
+
+    // 4. Chinois
+    if (/[\u4e00-\u9fff]/.test(s)) return "zh";
+
+    // 5. Somali (mots clés caractéristiques)
     if (/\b(iyo|kuwaas|waxaa|sida|madaxweynaha|ciidamada|ayaa|somalia|soomaaliya|dagaal|waxay|hay'adda|wasaaradda|kulan|gobolka|degmada)\b/i.test(s)) return "so";
 
-    // 4. Français natif (marqueurs forts)
+    // 6. Turc
+    if (/[ğışĞİŞ]/.test(s)) return "tr";
+
+    // 7. Scoring pondéré haute précision
+    const hasFrAccents = (s.match(/[éèêëàâîïôùûçœæÉÈÊËÀÂÎÏÔÙÛÇ]/g) || []).length;
+    const hasFrElisions = (s.match(/\b[cjdlsmnqu]['’][a-zA-Z\u00C0-\u017F]/gi) || []).length;
     const lower = s.toLowerCase();
-    const frCount = (lower.match(/\b(le|la|les|un|une|des|du|dans|pour|avec|sur|sont|cette|mais|nous|vous|leur|d'un|d'une|qu'un|l'armée|gouvernement|ministère|président)\b/gi) || []).length;
-    const frAccents = (lower.match(/[éèêàâôûîïç]/g) || []).length;
-    if (frCount >= 2 || frAccents >= 2) return "fr";
+    const frWords = (lower.match(/\b(le|la|les|un|une|des|du|de|dans|pour|avec|sur|par|est|sont|cette|ces|ce|cet|qui|que|quoi|dont|où|mais|ou|et|donc|au|aux|à|sa|son|ses|leur|leurs|nous|vous|ils|elles|ont|fait|faire|après|avant|entre|selon|vers|contre|sans|sous|plus|très|pays|ministre|président|gouvernement|armée|sécurité|décision|dépêche|accord|djiboutienne)\b/gi) || []).length;
+    const enWords = (lower.match(/\b(the|and|is|are|was|were|been|has|have|had|with|from|this|that|these|those|they|their|which|about|would|could|should|said|says|statement|forces|military|for|in|at|on|to|of|by|after|trade|businesses|security|president|minister|ministers|attack|governance|player|report|news)\b/gi) || []).length;
+    const esWords = (lower.match(/\b(el|los|las|del|por|para|con|sobre|este|esta|estos|estas|pero|gobierno|se|su|sus|sumó|rechazo|embajada|nuevo|nueva|acuerdo|seguridad|relaciones|exteriores)\b/gi) || []).length;
+    const esSpecial = (s.match(/[ñ¿¡]/g) || []).length;
 
-    // 5. Anglais (marqueurs forts)
-    const enCount = (lower.match(/\b(the|and|is|in|at|which|on|for|from|with|this|that|have|has|been|said|after|president|military|forces|attack|security)\b/gi) || []).length;
-    if (enCount >= 2) return "en";
+    const frScore = hasFrAccents * 3 + hasFrElisions * 3 + frWords;
+    const enScore = enWords * 2;
+    const esScore = esWords * 2 + esSpecial * 3;
 
-    return "unknown";
+    if (frScore > enScore && frScore > esScore) return "fr";
+    if (enScore > frScore && enScore > esScore) return "en";
+    if (esScore > frScore && esScore > enScore) return "es";
+
+    if (enScore > 0 && enScore >= frScore) return "en";
+    if (esScore > 0 && esScore >= frScore) return "es";
+
+    return "fr";
   }
 
   function isLikelyForeignArticle(art) {
     if (!art) return false;
-    if (art.title_fr && art.title_fr !== art.title) return true;
-    if (art.language && !art.language.toLowerCase().startsWith("fr")) return true;
+    // Si explicitement marqué comme français natif, ce n'est PAS un article étranger
+    if (art.translation_status === "french_native") return false;
+    // Si la source est une source francophone connue
+    const src = (art.source_name || "").toLowerCase();
+    const url = (art.url || "").toLowerCase();
+    if (src.includes("djiboutienne") || src.includes("nation djibouti") || src.includes("france 24") || src.includes("rfi") || src.includes("lemonde") || src.includes("jeune afrique") || src.includes("gabon media") || url.includes(".dj") || url.includes("france24.com") || url.includes("rfi.fr")) {
+      return false;
+    }
+    // Si le titre contient des caractères non-latins (arabe, amharique, cyrillique, chinois)
+    if (/[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\u1200-\u137F\u0400-\u04FF\u4e00-\u9fff]/.test(art.title || "")) {
+      return true;
+    }
     const sample = `${art.title || ""} ${art.summary || ""}`;
     const lang = detectSourceLanguage(sample);
-    return lang !== "fr" && lang !== "unknown";
+    if (lang === "fr") return false;
+    if (lang === "ar" || lang === "so" || lang === "am" || lang === "en" || lang === "tr" || lang === "es" || lang === "ru" || lang === "zh") {
+      return true;
+    }
+    return false;
   }
 
   async function autoTranslateArticlesBatch(articlesList) {
@@ -1660,20 +1696,22 @@ document.addEventListener("DOMContentLoaded", () => {
     sourceBar.appendChild(timeText);
     sourceBar.appendChild(extLink);
 
-    // Titre et Résumé (Affichage en français VF par défaut dès disponible)
-    const isForeign = Boolean((art.title_fr && art.title_fr !== art.title) || isLikelyForeignArticle(art));
-    const showFr = Boolean(art.title_fr && !art._showingOriginal);
+    // Détermination stricte : Français natif certifié vs Article étranger à traduire
+    const isNativeFrench = (art.translation_status === "french_native") || (!isLikelyForeignArticle(art));
+    const isForeign = !isNativeFrench;
+    const showFr = Boolean(isForeign && art.title_fr && !art._showingOriginal);
 
     const title = document.createElement("h3");
     title.className = "card-title";
-    title.textContent = (showFr && art.title_fr) ? art.title_fr : art.title;
+    // Pour le français natif : texte STRICTEMENT d'origine sans aucune altération !
+    title.textContent = isNativeFrench ? art.title : (showFr && art.title_fr ? art.title_fr : art.title);
 
-    // Résumé (Priorité à la version française)
+    // Résumé
     const summary = document.createElement("p");
     summary.className = "card-summary";
-    summary.textContent = (showFr && art.content_fr)
-      ? (art.content_fr.slice(0, 200) + '...')
-      : (art.summary || "Consultez l'article pour le point complet.");
+    summary.textContent = isNativeFrench
+      ? (art.summary || "Consultez l'article pour le point complet.")
+      : (showFr && art.content_fr ? (art.content_fr.slice(0, 200) + '...') : (art.summary || "Consultez l'article pour le point complet."));
 
     // Entités détectées (Axe 5)
     if (art.detected_entities_json) {
@@ -1709,13 +1747,15 @@ document.addEventListener("DOMContentLoaded", () => {
     const transBtn = document.createElement("button");
     transBtn.className = "btn-translate-card";
 
-    if (!isForeign) {
+    if (isNativeFrench) {
+      // Si c'est en français, c'est en français : badge sobre indicatif sans altération
       transBtn.classList.add("btn-native-fr");
-      transBtn.innerHTML = "<span>🇫🇷 Original (FR)</span>";
-      transBtn.title = "Article rédigé nativement en français";
+      transBtn.innerHTML = "<span>🇫🇷 FR</span>";
+      transBtn.title = "Article rédigé nativement en français — Aucun changement";
+      transBtn.style.cursor = "default";
+      transBtn.style.opacity = "0.75";
       transBtn.addEventListener("click", (e) => {
         e.stopPropagation();
-        showToast("Cet article est déjà dans sa langue d'origine (Français natif).", "info");
       });
     } else if (art.title_fr) {
       if (art._showingOriginal) {
@@ -2152,46 +2192,50 @@ document.addEventListener("DOMContentLoaded", () => {
   // --------------------------------------------------------------------------
   function updateReaderContentTranslation(art) {
     if (!art) return;
-    const isForeign = Boolean((art.title_fr && art.title_fr !== art.title) || isLikelyForeignArticle(art));
-    const isFr = Boolean(art.title_fr && !art._showingOriginal);
+    const isNativeFrench = (art.translation_status === "french_native") || (!isLikelyForeignArticle(art));
+    const isForeign = !isNativeFrench;
+    const isFr = Boolean(isForeign && art.title_fr && !art._showingOriginal);
 
     if (readerPaneTitle) {
-      readerPaneTitle.textContent = (isFr && art.title_fr) ? art.title_fr : art.title;
+      readerPaneTitle.textContent = isNativeFrench ? art.title : (isFr && art.title_fr ? art.title_fr : art.title);
     }
     if (readerPaneTranslateBtn) {
       const iconSpan = readerPaneTranslateBtn.querySelector(".tool-icon");
-      if (!isForeign) {
-        readerPaneTranslateBtn.classList.remove("active");
-        if (iconSpan) iconSpan.textContent = "🇫🇷";
-        if (readerPaneTranslateText) readerPaneTranslateText.textContent = "Original (FR)";
-        readerPaneTranslateBtn.title = "Article rédigé nativement en français";
-      } else if (art.title_fr) {
-        if (isFr) {
-          readerPaneTranslateBtn.classList.remove("active");
-          if (iconSpan) iconSpan.textContent = "🌐";
-          if (readerPaneTranslateText) readerPaneTranslateText.textContent = "Langue originale";
-          readerPaneTranslateBtn.title = "Afficher la dépêche en langue originale";
-        } else {
-          readerPaneTranslateBtn.classList.add("active");
-          if (iconSpan) iconSpan.textContent = "🇫🇷";
-          if (readerPaneTranslateText) readerPaneTranslateText.textContent = "Version française";
-          readerPaneTranslateBtn.title = "Revenir à la traduction en français";
-        }
+      if (isNativeFrench) {
+        // En français natif : masquer le bouton de traduction pour éliminer toute confusion
+        readerPaneTranslateBtn.style.display = "none";
       } else {
-        if (iconSpan) iconSpan.textContent = "⏳";
-        if (readerPaneTranslateText) readerPaneTranslateText.textContent = "Traduire";
-        readerPaneTranslateBtn.title = "Traduire en français";
+        readerPaneTranslateBtn.style.display = "inline-flex";
+        if (art.title_fr) {
+          if (isFr) {
+            readerPaneTranslateBtn.classList.remove("active");
+            if (iconSpan) iconSpan.textContent = "🌐";
+            if (readerPaneTranslateText) readerPaneTranslateText.textContent = "Langue originale";
+            readerPaneTranslateBtn.title = "Afficher la dépêche en langue originale";
+          } else {
+            readerPaneTranslateBtn.classList.add("active");
+            if (iconSpan) iconSpan.textContent = "🇫🇷";
+            if (readerPaneTranslateText) readerPaneTranslateText.textContent = "Version française";
+            readerPaneTranslateBtn.title = "Revenir à la traduction en français";
+          }
+        } else {
+          if (iconSpan) iconSpan.textContent = "⏳";
+          if (readerPaneTranslateText) readerPaneTranslateText.textContent = "Traduire";
+          readerPaneTranslateBtn.title = "Traduire en français";
+        }
       }
     }
 
     if (readerPaneBodyText) {
       readerPaneBodyText.replaceChildren();
-      let rawText = (isFr && art.content_fr) ? art.content_fr : (art.content_clean || art.summary || "Contenu textuel indisponible.");
+      let rawText = isNativeFrench
+        ? (art.content_clean || art.summary || "Contenu textuel indisponible.")
+        : (isFr && art.content_fr ? art.content_fr : (art.content_clean || art.summary || "Contenu textuel indisponible."));
       const tLow = rawText.toLowerCase();
       if (tLow.includes("avant d'accéder à google") || tLow.includes("nous utilisons des cookies") || tLow.includes("françaisfrance")) {
         rawText = (art.summary && !art.summary.toLowerCase().includes("cookies"))
           ? art.summary
-          : `Dépêche d'actualité : « ${isFr && art.title_fr ? art.title_fr : art.title} ». Consultez le site officiel d'origine pour accéder à l'intégralité du reportage.`;
+          : `Dépêche d'actualité : « ${isNativeFrench ? art.title : (isFr && art.title_fr ? art.title_fr : art.title)} ». Consultez le site officiel d'origine pour accéder à l'intégralité du reportage.`;
       }
       const paragraphs = rawText.split("\n").filter(p => p.trim().length > 0);
       paragraphs.forEach(pText => {
@@ -2208,24 +2252,26 @@ document.addEventListener("DOMContentLoaded", () => {
     const art = state.articles.find(a => String(a.id) === String(articleId));
     if (!art) return;
 
+    const isNativeFrench = (art.translation_status === "french_native") || (!isLikelyForeignArticle(art));
     const titleEl = card.querySelector(".card-title");
     const summaryEl = card.querySelector(".card-summary");
     const transBtn = card.querySelector(".btn-translate-card");
-    const isForeign = Boolean((art.title_fr && art.title_fr !== art.title) || isLikelyForeignArticle(art));
 
     if (titleEl) {
-      titleEl.textContent = (isFr && art.title_fr) ? art.title_fr : art.title;
+      titleEl.textContent = isNativeFrench ? art.title : ((isFr && art.title_fr) ? art.title_fr : art.title);
     }
     if (summaryEl) {
-      summaryEl.textContent = (isFr && art.content_fr)
-        ? (art.content_fr.slice(0, 200) + '...')
-        : (art.summary || "");
+      summaryEl.textContent = isNativeFrench 
+        ? (art.summary || "") 
+        : ((isFr && art.content_fr) ? (art.content_fr.slice(0, 200) + '...') : (art.summary || ""));
     }
     if (transBtn) {
-      if (!isForeign) {
+      if (isNativeFrench) {
         transBtn.className = "btn-translate-card btn-native-fr";
-        transBtn.innerHTML = "<span>🇫🇷 Original (FR)</span>";
-        transBtn.title = "Article rédigé nativement en français";
+        transBtn.innerHTML = "<span>🇫🇷 FR</span>";
+        transBtn.title = "Article rédigé nativement en français — Aucun changement";
+        transBtn.style.cursor = "default";
+        transBtn.style.opacity = "0.75";
       } else if (art.title_fr) {
         if (!isFr) {
           transBtn.className = "btn-translate-card btn-showing-orig";
@@ -2247,9 +2293,9 @@ document.addEventListener("DOMContentLoaded", () => {
     const art = state.articles.find(a => String(a.id) === String(articleId)) || state.activeArticle;
     if (!art) return;
 
-    const isForeign = Boolean((art.title_fr && art.title_fr !== art.title) || isLikelyForeignArticle(art));
-    if (!isForeign && !art.title_fr) {
-      showToast("Cet article est déjà dans sa langue d'origine (Français natif).", "info");
+    const isNativeFrench = (art.translation_status === "french_native") || (!isLikelyForeignArticle(art));
+    if (isNativeFrench) {
+      showToast("Cet article est déjà rédigé nativement en français.", "info");
       return;
     }
 
@@ -2610,9 +2656,38 @@ document.addEventListener("DOMContentLoaded", () => {
       if (!resp.ok) return;
       state.folders = await resp.json();
       renderSidebarFolders();
+      populateFolderDropdowns();
     } catch (e) {
       console.error("Erreur chargement dossiers:", e);
     }
+  }
+
+  function populateFolderDropdowns() {
+    const selects = [
+      document.getElementById("discoverFolderSelect"),
+      document.getElementById("telegramFolderSelect"),
+      document.getElementById("catalogFolderSelect")
+    ];
+
+    selects.forEach(sel => {
+      if (!sel) return;
+      const prevVal = sel.value;
+      sel.replaceChildren();
+
+      const optNone = document.createElement("option");
+      optNone.value = "";
+      optNone.textContent = "📁 Choisir un théâtre / liste...";
+      sel.appendChild(optNone);
+
+      (state.folders || []).forEach(f => {
+        const opt = document.createElement("option");
+        opt.value = f.id;
+        opt.textContent = `🌍 ${f.name}`;
+        sel.appendChild(opt);
+      });
+
+      if (prevVal) sel.value = prevVal;
+    });
   }
 
   function resetNavActiveStates() {
@@ -2656,6 +2731,7 @@ document.addEventListener("DOMContentLoaded", () => {
         "Djibouti": "🇩🇯",
         "Éthiopie": "🇪🇹",
         "Somalie": "🇸🇴",
+        "Somaliland": "🇸🇴",
         "Somalie & Somaliland": "🇸🇴",
         "Yémen": "🇾🇪",
         "Yémen & Mer Rouge": "🇾🇪",
@@ -2684,9 +2760,20 @@ document.addEventListener("DOMContentLoaded", () => {
       name.className = "nav-label";
       name.textContent = folder.name;
 
+      // Compteur unifié dynamique (sources directes + veille mondiale Google News/GDELT/Bing)
+      let count = folder.articles_count || 0;
+      if (state.period === "24h" && folder.count_24h !== undefined) {
+        count = folder.count_24h;
+      } else if (state.period === "48h" && folder.count_48h !== undefined) {
+        count = folder.count_48h;
+      } else if (state.period === "15m" || state.period === "1h" || state.period === "8h") {
+        count = folder.count_24h !== undefined ? folder.count_24h : (folder.articles_count || 0);
+      }
+
       const badge = document.createElement("span");
-      badge.className = `nav-badge ${folder.unread_count > 0 ? "unread-badge" : ""}`;
-      badge.textContent = folder.unread_count || folder.articles_count || 0;
+      badge.className = `nav-badge ${count > 0 ? "unread-badge" : ""}`;
+      badge.textContent = count;
+      badge.title = `${folder.count_24h || 0} dépêches sur 24h • ${folder.count_48h || 0} sur 48h • ${folder.articles_count || 0} au total unifié (${folder.sources_count || 0} flux direct(s))`;
 
       header.appendChild(arrow);
       header.appendChild(icon);
@@ -4332,6 +4419,7 @@ document.addEventListener("DOMContentLoaded", () => {
           btn.addEventListener("click", async () => {
             btn.disabled = true;
             btn.textContent = "Installation...";
+            const chosenCatalogFolder = document.getElementById("catalogFolderSelect")?.value;
             try {
               const res = await fetch("/api/sources", {
                 method: "POST",
@@ -4341,14 +4429,15 @@ document.addEventListener("DOMContentLoaded", () => {
                   feed_url: item.feed_url,
                   site_url: item.site_url,
                   category: item.category,
-                  color: item.color
+                  color: item.color,
+                  folder_id: chosenCatalogFolder ? parseInt(chosenCatalogFolder, 10) : null
                 })
               });
               if (res.ok) {
                 showToast(`Flux '${item.name}' activé avec succès !`, "success");
                 btn.className = "btn-catalog-add installed";
                 btn.textContent = "Abonné ✓";
-                await Promise.all([loadSources(), loadArticles(true)]);
+                await Promise.all([loadFolders(), loadSources(), loadArticles(true)]);
               } else {
                 const err = await res.json();
                 showToast(err.detail || "Erreur d'ajout.", "error");
@@ -4458,7 +4547,7 @@ document.addEventListener("DOMContentLoaded", () => {
             top.appendChild(badge);
             feedCard.appendChild(top);
 
-            // Bouton d'abonnement immédiat
+            // Bouton d'abonnement immédiat avec affectation au théâtre choisi
             const subBtn = document.createElement("button");
             subBtn.type = "button";
             subBtn.className = "btn-subscribe-feed";
@@ -4466,6 +4555,7 @@ document.addEventListener("DOMContentLoaded", () => {
             subBtn.addEventListener("click", async () => {
               subBtn.disabled = true;
               subBtn.textContent = "Abonnement...";
+              const chosenFolderId = document.getElementById("discoverFolderSelect")?.value;
               try {
                 const addRes = await fetch("/api/sources", {
                   method: "POST",
@@ -4476,7 +4566,8 @@ document.addEventListener("DOMContentLoaded", () => {
                     site_url: data.site_url,
                     favicon_url: data.favicon_url,
                     category: "Presse Directe",
-                    color: "#10b981"
+                    color: "#10b981",
+                    folder_id: chosenFolderId ? parseInt(chosenFolderId, 10) : null
                   })
                 });
                 if (addRes.ok) {
@@ -4484,7 +4575,7 @@ document.addEventListener("DOMContentLoaded", () => {
                   subBtn.textContent = "Abonné ✓";
                   discoverUrlInput.value = "";
                   feedDiscoveryResult.style.display = "none";
-                  await Promise.all([loadSources(), loadArticles(true)]);
+                  await Promise.all([loadFolders(), loadSources(), loadArticles(true)]);
                 } else {
                   const errD = await addRes.json();
                   showToast(errD.detail || "Erreur lors de l'abonnement.", "error");
@@ -4622,6 +4713,7 @@ document.addEventListener("DOMContentLoaded", () => {
     openSourcesModalBtn.addEventListener("click", () => {
       sourcesModal.style.display = "flex";
       loadSources();
+      populateFolderDropdowns();
     });
     closeSourcesModalBtn.addEventListener("click", () => {
       sourcesModal.style.display = "none";
@@ -4730,18 +4822,24 @@ document.addEventListener("DOMContentLoaded", () => {
         btnAddTelegramBtn.textContent = "Abonnement...";
       }
 
+      const chosenTelegramFolder = document.getElementById("telegramFolderSelect")?.value;
       try {
         const resp = await fetch("/api/sources/telegram/add", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ channel, name: name || null, category: "OSINT Terrain" })
+          body: JSON.stringify({
+            channel,
+            name: name || null,
+            category: "OSINT Terrain",
+            folder_id: chosenTelegramFolder ? parseInt(chosenTelegramFolder, 10) : null
+          })
         });
         const data = await resp.json();
         if (resp.ok) {
           showToast(data.message || "Canal Telegram abonné avec succès !", "success");
           telegramChannelInput.value = "";
           if (telegramNameInput) telegramNameInput.value = "";
-          await Promise.all([loadSources(), loadArticles(true)]);
+          await Promise.all([loadFolders(), loadSources(), loadArticles(true)]);
         } else {
           showToast(data.detail || "Erreur ajout Telegram.", "error");
         }

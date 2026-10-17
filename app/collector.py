@@ -417,6 +417,76 @@ def sanitize_existing_articles_in_db() -> int:
         conn.close()
 
 
+def sanctuary_french_articles_in_db() -> Dict[str, int]:
+    """
+    Sanctuarise immédiatement et de façon définitive tous les articles en français :
+    1. Si la source est francophone (ADI, La Nation, France 24, RFI, Le Monde, Jeune Afrique, Gabon Media, Afrik.com, .dj, etc.)
+       OU si le texte est détecté comme du français natif :
+       -> translation_status = 'french_native'
+       -> title_fr = title (strictement le texte d'origine)
+       -> content_fr = COALESCE(content_clean, summary, '') (strictement le texte d'origine)
+    2. Si un article est en langue étrangère (arabe, somali, amharique, anglais, espagnol...) mais avait été marqué
+       par erreur comme 'french_native' :
+       -> réinitialise translation_status = NULL, title_fr = NULL, content_fr = NULL pour permettre la vraie traduction.
+    """
+    from app.translator import detect_source_language
+
+    conn = get_db_connection()
+    stats = {"french_sanctified": 0, "foreign_reset": 0}
+    try:
+        rows = conn.execute("""
+            SELECT a.id, a.title, a.summary, a.content_clean, a.translation_status, a.url,
+                   s.name as source_name, s.feed_url
+            FROM articles a
+            LEFT JOIN sources s ON a.source_id = s.id
+        """).fetchall()
+
+        for r in rows:
+            art_id = r["id"]
+            title = r["title"] or ""
+            summary = r["summary"] or ""
+            src_name = (r["source_name"] or "").lower()
+            url = (r["url"] or "").lower()
+            feed_url = (r["feed_url"] or "").lower()
+
+            is_known_french_source = any(m in src_name or m in url or m in feed_url for m in [
+                "djiboutienne", "nation djibouti", "france 24", "france24", "rfi", "lemonde",
+                "lefigaro", "jeuneafrique", "jeune afrique", "afrik.com", "gabon media", "lanation.dj", "adi.dj", ".dj"
+            ])
+
+            sample = f"{title} {summary[:300]}"
+            lang = "fr" if is_known_french_source else detect_source_language(sample, src_name, url or feed_url)
+
+            if lang == "fr":
+                conn.execute("""
+                    UPDATE articles
+                    SET translation_status = 'french_native',
+                        title_fr = title,
+                        content_fr = COALESCE(content_clean, summary, '')
+                    WHERE id = ?
+                """, (art_id,))
+                stats["french_sanctified"] += 1
+            else:
+                if r["translation_status"] == "french_native":
+                    conn.execute("""
+                        UPDATE articles
+                        SET translation_status = NULL,
+                            title_fr = NULL,
+                            content_fr = NULL
+                        WHERE id = ?
+                    """, (art_id,))
+                    stats["foreign_reset"] += 1
+
+        conn.commit()
+        logger.info(f"Sanctuarisation terminée : {stats['french_sanctified']} dépêche(s) en français sanctuarisée(s), {stats['foreign_reset']} dépêche(s) étrangère(s) réinitialisée(s).")
+        return stats
+    except Exception as e:
+        logger.error(f"Erreur lors de la sanctuarisation des articles français: {e}")
+        return stats
+    finally:
+        conn.close()
+
+
 def parse_published_date(entry: Any) -> str:
     """Parse et convertit la date de publication en chaîne ISO-8601 UTC standard."""
     try:

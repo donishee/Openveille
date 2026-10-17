@@ -229,16 +229,16 @@
           </div>
         </div>
 
-        <div class="sidebar-divider"></div>
+        <div class="sidebar-divider" style="display: none;"></div>
 
-        <!-- Section 3 : Cibles & Alertes de Veille Thématique -->
-        <div class="sidebar-section">
+        <!-- Section 3 : Cibles & Alertes de Veille (Masquée pour liste unique unifiée) -->
+        <div class="sidebar-section" style="display: none;">
           <div class="sidebar-section-header">
             <span class="section-title">⚡ Cibles de Veille</span>
             <button class="btn-sidebar-add" id="btnQuickAddKeyword" title="Ajouter une cible de veille">+</button>
           </div>
           <div class="sidebar-keywords-list" id="keywordsChipsContainer">
-            <!-- Injecté dynamiquement par JS -->
+            <!-- Injecté dynamiquement par JS (conservé pour rétrocompatibilité) -->
           </div>
         </div>
 
@@ -770,9 +770,15 @@
             <p class="add-kw-hint">Collez l'URL de n'importe quel site web. Le moteur détecte automatiquement le flux RSS.</p>
             <form id="discoverFeedForm" class="add-keyword-form">
               <div class="form-row">
-                <div class="form-group flex-3">
+                <div class="form-group flex-2">
                   <label for="discoverUrlInput">URL du site *</label>
                   <input type="url" id="discoverUrlInput" placeholder="https://addisstandard.com" required autocomplete="off">
+                </div>
+                <div class="form-group flex-2">
+                  <label for="discoverFolderSelect">Théâtre / Liste d'affectation</label>
+                  <select id="discoverFolderSelect" class="form-select" style="height: 42px; background: rgba(15,23,42,0.9); border: 1px solid rgba(255,255,255,0.15); border-radius: 6px; color: #fff; padding: 0 10px; width: 100%;">
+                    <!-- Injecté dynamiquement par JS -->
+                  </select>
                 </div>
                 <div class="form-group flex-1">
                   <label>&nbsp;</label>
@@ -800,6 +806,12 @@
                   <label for="telegramNameInput">Nom affiché (optionnel)</label>
                   <input type="text" id="telegramNameInput" placeholder="Al Jazeera Direct" autocomplete="off">
                 </div>
+                <div class="form-group flex-2">
+                  <label for="telegramFolderSelect">Théâtre / Liste d'affectation</label>
+                  <select id="telegramFolderSelect" class="form-select" style="height: 42px; background: rgba(15,23,42,0.9); border: 1px solid rgba(255,255,255,0.15); border-radius: 6px; color: #fff; padding: 0 10px; width: 100%;">
+                    <!-- Injecté dynamiquement par JS -->
+                  </select>
+                </div>
                 <div class="form-group flex-1">
                   <label>&nbsp;</label>
                   <button type="submit" class="btn-preview-keyword" id="btnAddTelegramBtn" style="width: 100%; height: 42px;">
@@ -817,9 +829,14 @@
               <h3 style="margin-bottom: 4px;">Catalogue Recommandé</h3>
               <p class="add-kw-hint" style="margin: 0;">Sélection de sources régionales et internationales pré-qualifiées.</p>
             </div>
-            <button class="btn-install-all-catalog" id="btnInstallAllCatalog">
-              <span>⚡ Tout installer</span>
-            </button>
+            <div style="display: flex; align-items: center; gap: 10px;">
+              <select id="catalogFolderSelect" class="form-select" style="height: 38px; background: rgba(15,23,42,0.9); border: 1px solid rgba(255,255,255,0.15); border-radius: 6px; color: #fff; padding: 0 10px; min-width: 180px;">
+                <!-- Injecté dynamiquement par JS -->
+              </select>
+              <button class="btn-install-all-catalog" id="btnInstallAllCatalog">
+                <span>⚡ Tout installer</span>
+              </button>
+            </div>
           </div>
           <div class="catalog-grid" id="catalogGrid"></div>
         </div>
