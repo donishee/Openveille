@@ -591,10 +591,22 @@ def is_valid_article(title: str, url: str, source_name: str) -> bool:
     return True
 
 
+KEYWORD_ALIASES: Dict[str, List[str]] = {
+    "éthiopie": ["ethiopia", "éthiopie", "ethiopian", "éthiopien", "addis ababa", "addis-abeba"],
+    "somalie": ["somalia", "somalie", "somali", "mogadishu", "mogadiscio", "puntland"],
+    "somaliland": ["somaliland", "hargeisa"],
+    "djibouti": ["djibouti", "djiboutien", "guelleh", "doraleh"],
+    "yémen": ["yemen", "yémen", "yemeni", "yéménite", "sanaa", "aden"],
+    "houthis / mer rouge": ["houthi", "houthis", "red sea", "mer rouge", "ansarallah", "bab-el-mandeb", "mandeb"],
+    "corne de l'afrique": ["corne de l'afrique", "horn of africa", "igad"],
+    "al-shabaab / terrorisme": ["shabaab", "al-shabaab", "chabab", "al-chabab", "aqpa", "daesh", "terrorist", "terrorisme", "attentat", "shebab"],
+}
+
+
 def is_relevant_to_keyword(title: str, summary: str, content: str, term: str) -> bool:
     """
     Vérifie rigoureusement que le titre, le résumé ou le contenu contient bien
-    le mot-clé recherché ou ses racines directes.
+    le mot-clé recherché ou ses racines directes / alias multilingues (support de l'index GDELT).
     Empêche formellement l'ingestion d'articles hors-sujet renvoyés comme 'trending' ou 'fallback'.
     """
     if not term:
@@ -602,6 +614,12 @@ def is_relevant_to_keyword(title: str, summary: str, content: str, term: str) ->
 
     term_clean = term.strip().lower()
     full_text = f"{title or ''} {summary or ''} {content or ''}".lower()
+
+    # 0. Correspondance via alias multilingues (support de l'index international GDELT et dépêches anglaises)
+    if term_clean in KEYWORD_ALIASES:
+        for alias in KEYWORD_ALIASES[term_clean]:
+            if alias in full_text:
+                return True
 
     # 1. Correspondance exacte du mot-clé
     if term_clean in full_text:
@@ -1059,6 +1077,17 @@ async def fetch_yahoo_news(term: str, language: str = "all") -> List[Any]:
     return entries
 
 
+GDELT_QUERY_MAP: Dict[str, str] = {
+    "djibouti": "Djibouti",
+    "éthiopie": "(Ethiopia OR Éthiopie)",
+    "somalie": "(Somalia OR Somalie)",
+    "somaliland": "Somaliland",
+    "yémen": "(Yemen OR Yémen)",
+    "houthis / mer rouge": "(Houthi OR Houthis OR \"Red Sea\")",
+    "corne de l'afrique": "(\"Horn of Africa\" OR \"Corne de l'Afrique\")",
+    "al-shabaab / terrorisme": "(Al-Shabaab OR Shabaab OR \"Al Chabab\")",
+}
+
 _gdelt_lock = asyncio.Lock()
 _last_gdelt_call = 0.0
 
@@ -1066,11 +1095,13 @@ async def fetch_gdelt_news(term: str, language: str = "all") -> List[GdeltEntry]
     """
     Interroge l'API mondiale GDELT Project Doc 2.0 (Axe 1 - Chantier 3).
     Gratuit, sans clé d'API, renvoie les dépêches géopolitiques mondiales en temps réel.
-    Respecte scrupuleusement la limite d'1 requête toutes les 5 secondes imposée par GDELT.
+    Respecte scrupuleusement la limite d'1 requête toutes les 5 secondes imposée par GDELT
+    et traduit/étend les requêtes françaises vers l'index international anglophone.
     """
     global _last_gdelt_call
-    clean_term = term.strip()
-    encoded_query = urllib.parse.quote(clean_term)
+    term_key = term.strip().lower()
+    clean_query = GDELT_QUERY_MAP.get(term_key, re.sub(r'[/|+]', ' ', term.strip()))
+    encoded_query = urllib.parse.quote(clean_query)
     url = f"https://api.gdeltproject.org/api/v2/doc/doc?query={encoded_query}&mode=ArtList&maxrecords=50&format=json&timespan=48h"
 
     entries = []
@@ -1082,66 +1113,78 @@ async def fetch_gdelt_news(term: str, language: str = "all") -> List[GdeltEntry]
     async with _gdelt_lock:
         now = time.time()
         elapsed = now - _last_gdelt_call
-        if elapsed < 5.2:
-            await asyncio.sleep(5.2 - elapsed)
-        _last_gdelt_call = time.time()
+        if elapsed < 6.0:
+            await asyncio.sleep(6.0 - elapsed)
 
-    try:
-        data = None
-        # Tentative avec HTTPX
         try:
-            async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
-                resp = await client.get(url, headers=headers)
-                if resp.status_code == 200:
-                    data = resp.json()
-        except Exception:
-            pass
-
-        # Secours avec curl_cffi si échec
-        if not data:
+            data = None
+            # Tentative principale avec HTTPX
             try:
-                from curl_cffi.requests import AsyncSession
-                async with AsyncSession(impersonate="chrome131") as s:
-                    r = await s.get(url, headers=headers, timeout=12)
-                    if r.status_code == 200:
-                        data = r.json()
-            except Exception:
-                pass
+                async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
+                    resp = await client.get(url, headers=headers)
+                    if resp.status_code == 200:
+                        if "Please limit requests" in resp.text:
+                            logger.warning(f"GDELT rate-limit textuel détecté pour '{term}'. Pause 6s...")
+                            await asyncio.sleep(6.0)
+                            return []
+                        try:
+                            data = resp.json()
+                        except Exception:
+                            pass
+                    elif resp.status_code == 429:
+                        logger.warning(f"GDELT HTTP 429 pour '{term}'. Pause 6s...")
+                        await asyncio.sleep(6.0)
+                        return []
+            except Exception as e_http:
+                logger.debug(f"GDELT HTTPX pour '{term}' : {e_http}")
 
-        if not data or not isinstance(data, dict):
-            return []
-
-        articles = data.get("articles", [])
-        for art in articles:
-            raw_title = art.get("title", "").strip()
-            raw_url = art.get("url", "").strip()
-            domain = art.get("domain", "GDELT Global")
-            seendate = art.get("seendate", "")
-            img_url = art.get("socialimage")
-
-            if not raw_title or not raw_url:
-                continue
-
-            pub_iso = datetime.now(timezone.utc).isoformat()
-            if seendate and len(seendate) >= 15:
+            # Secours avec curl_cffi UNIQUEMENT si échec réseau standard (pas rate-limit)
+            if not data:
                 try:
-                    dt = datetime.strptime(seendate[:15], "%Y%m%dT%H%M%S").replace(tzinfo=timezone.utc)
-                    pub_iso = dt.isoformat()
+                    from curl_cffi.requests import AsyncSession
+                    async with AsyncSession(impersonate="chrome131") as s:
+                        r = await s.get(url, headers=headers, timeout=12)
+                        if r.status_code == 200 and "Please limit requests" not in r.text:
+                            data = r.json()
                 except Exception:
                     pass
 
-            entry = GdeltEntry(
-                title=raw_title,
-                link=raw_url,
-                summary=f"Dépêche internationale indexée par GDELT Project ({domain}).",
-                source_name=domain,
-                image_url=img_url if img_url and img_url.startswith("http") else None,
-                published_iso=pub_iso
-            )
-            entries.append(entry)
+            if not data or not isinstance(data, dict):
+                return []
 
-    except Exception as e:
-        logger.warning(f"Erreur lors de l'appel API GDELT pour '{term}': {e}")
+            articles = data.get("articles", [])
+            for art in articles:
+                raw_title = art.get("title", "").strip()
+                raw_url = art.get("url", "").strip()
+                domain = art.get("domain", "GDELT Global")
+                seendate = art.get("seendate", "")
+                img_url = art.get("socialimage")
+
+                if not raw_title or not raw_url:
+                    continue
+
+                pub_iso = datetime.now(timezone.utc).isoformat()
+                if seendate and len(seendate) >= 15:
+                    try:
+                        dt = datetime.strptime(seendate[:15], "%Y%m%dT%H%M%S").replace(tzinfo=timezone.utc)
+                        pub_iso = dt.isoformat()
+                    except Exception:
+                        pass
+
+                entry = GdeltEntry(
+                    title=raw_title,
+                    link=raw_url,
+                    summary=f"Dépêche internationale indexée par GDELT Project ({domain}).",
+                    source_name=domain,
+                    image_url=img_url if img_url and img_url.startswith("http") else None,
+                    published_iso=pub_iso
+                )
+                entries.append(entry)
+
+        except Exception as e:
+            logger.warning(f"Erreur lors de l'appel API GDELT pour '{term}': {e}")
+        finally:
+            _last_gdelt_call = time.time()
 
     return entries
 
