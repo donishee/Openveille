@@ -141,6 +141,7 @@ body.dark-theme {
   letter-spacing: 0.1em;
   background: linear-gradient(90deg, #ffffff, #93c5fd);
   -webkit-background-clip: text;
+  background-clip: text;
   -webkit-text-fill-color: transparent;
   line-height: 1.1;
 }
@@ -1115,6 +1116,7 @@ body.dark-theme {
   margin-bottom: 10px;
   display: -webkit-box;
   -webkit-line-clamp: 3;
+  line-clamp: 3;
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
@@ -1125,6 +1127,7 @@ body.dark-theme {
   line-height: 1.5;
   display: -webkit-box;
   -webkit-line-clamp: 3;
+  line-clamp: 3;
   -webkit-box-orient: vertical;
   overflow: hidden;
   margin-bottom: 16px;
@@ -1191,6 +1194,7 @@ body.dark-theme {
   margin-bottom: 0;
   font-size: 0.95rem;
   -webkit-line-clamp: 2;
+  line-clamp: 2;
   flex: 1;
 }
 
@@ -1240,12 +1244,14 @@ body.dark-theme {
   font-size: 0.98rem;
   line-height: 1.35;
   -webkit-line-clamp: 2;
+  line-clamp: 2;
 }
 
 .articles-grid.cards-layout .card-summary {
   font-size: 0.82rem;
   line-height: 1.4;
   -webkit-line-clamp: 2;
+  line-clamp: 2;
   margin-bottom: 10px;
 }
 
