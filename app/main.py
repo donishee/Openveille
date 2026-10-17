@@ -1319,37 +1319,37 @@ async def get_articles(
             folder_row = conn.execute("SELECT name FROM folders WHERE id = ?", (folder_id,)).fetchone()
             if folder_row:
                 f_name = folder_row["name"]
-                if f_name == "Corne de l'Afrique":
+                if "Corne" in f_name:
                     where_clauses.append("""(
                         a.source_id IN (SELECT source_id FROM source_folders WHERE folder_id = ?)
                         OR a.keyword_term IN ('Djibouti', 'Éthiopie', 'Somalie', 'Somaliland', "Corne de l'Afrique")
                     )""")
                     params.append(folder_id)
-                elif f_name == "Djibouti":
+                elif "Djibouti" in f_name:
                     where_clauses.append("""(
                         a.source_id IN (SELECT source_id FROM source_folders WHERE folder_id = ?)
                         OR a.keyword_term = 'Djibouti'
                     )""")
                     params.append(folder_id)
-                elif f_name == "Éthiopie":
+                elif "Éthiopie" in f_name or "Ethiopie" in f_name:
                     where_clauses.append("""(
                         a.source_id IN (SELECT source_id FROM source_folders WHERE folder_id = ?)
                         OR a.keyword_term IN ('Éthiopie', 'Tigré', 'Amhara')
                     )""")
                     params.append(folder_id)
-                elif f_name == "Somalie":
+                elif "Somalie" in f_name or "Somalia" in f_name:
                     where_clauses.append("""(
                         a.source_id IN (SELECT source_id FROM source_folders WHERE folder_id = ?)
                         OR a.keyword_term IN ('Somalie', 'Somaliland')
                     )""")
                     params.append(folder_id)
-                elif f_name == "Yémen":
+                elif "Yémen" in f_name or "Yemen" in f_name:
                     where_clauses.append("""(
                         a.source_id IN (SELECT source_id FROM source_folders WHERE folder_id = ?)
                         OR a.keyword_term IN ('Yémen', 'Houthis / Mer Rouge')
                     )""")
                     params.append(folder_id)
-                elif f_name == "Terrorisme":
+                elif "Terrorisme" in f_name:
                     where_clauses.append("""(
                         a.source_id IN (SELECT source_id FROM source_folders WHERE folder_id = ?)
                         OR a.keyword_term IN ('Terrorisme', 'Al-Shabaab / Terrorisme')

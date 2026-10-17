@@ -730,62 +730,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
     const currentPeriod = state.period;
 
-    // Chip "Tous les sujets"
-    const allChip = document.createElement("button");
-    allChip.type = "button";
-    allChip.className = `keyword-chip ${state.keywordId === "" ? "active" : ""}`;
-    allChip.dataset.keywordId = "";
-
-    const allLeft = document.createElement("div");
-    allLeft.className = "chip-left";
-
-    const allDot = document.createElement("span");
-    allDot.className = "chip-color-dot";
-    allDot.style.backgroundColor = "#3b82f6";
-
-    const allText = document.createElement("span");
-    allText.className = "chip-text";
-    allText.textContent = "Tous les sujets";
-
-    allLeft.appendChild(allDot);
-    allLeft.appendChild(allText);
-
-    const allCount = document.createElement("span");
-    allCount.className = "chip-count";
-    allCount.id = "totalArticlesBadge";
-    const totalCurrent = state.stats ? getCountForPeriod(state.stats, currentPeriod) : (state.totalCount || 0);
-    allCount.textContent = totalCurrent;
-    const totalAll = state.stats ? state.stats.articles_total : totalCurrent;
-    allCount.title = `${totalCurrent} dépêche(s) sur ${currentPeriod === "all" ? "toute la base" : currentPeriod} (${totalAll} au total en base)`;
-
-    allChip.appendChild(allLeft);
-    allChip.appendChild(allCount);
-
-    allChip.addEventListener("click", (e) => {
-      e.preventDefault();
-      resetNavActiveStates();
-      state.keywordId = "";
-      state.sourceId = "";
-      state.folderId = null;
-      state.tagId = null;
-      state.engine = "";
-      state.bookmarkedOnly = false;
-      state.unreadOnly = false;
-      if (bookmarkFilterBtn) bookmarkFilterBtn.classList.remove("active");
-      if (allSourcesChip) allSourcesChip.classList.add("active");
-      if (sourcesChipsContainer) {
-        sourcesChipsContainer.querySelectorAll(".source-chip").forEach(c => c.classList.remove("active"));
-      }
-      document.querySelectorAll(".engine-filter-chip").forEach(c => {
-        c.classList.toggle("active", (c.dataset.engine || "") === "");
-      });
-      updateActiveChip();
-      loadArticles();
-    });
-
-    keywordsChipsContainer.appendChild(allChip);
-
-    // Chips pour chaque mot-clé actif
+    // Chips pour chaque mot-clé actif (Cibles de veille ciblées)
     state.keywords.forEach(kw => {
       if (!kw.is_active) return;
 
@@ -2444,9 +2389,13 @@ document.addEventListener("DOMContentLoaded", () => {
         "Djibouti": "🇩🇯",
         "Éthiopie": "🇪🇹",
         "Somalie": "🇸🇴",
+        "Somalie & Somaliland": "🇸🇴",
         "Yémen": "🇾🇪",
+        "Yémen & Mer Rouge": "🇾🇪",
         "Terrorisme": "🚨",
+        "Terrorisme & Menaces": "🚨",
         "Corne de l'Afrique": "🧭",
+        "Corne de l'Afrique (Régional)": "🧭",
         "International": "🌐"
       };
       const iconMap = { 
@@ -4709,7 +4658,6 @@ document.addEventListener("DOMContentLoaded", () => {
   loadFolders();
   loadTags();
   loadRules();
-  loadSavedViews();
   loadArticles();
   loadStats();
   triggerBackgroundSync();

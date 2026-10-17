@@ -27,13 +27,14 @@ DEFAULT_KEYWORDS = [
     {"term": "Al-Shabaab / Terrorisme", "category": "Sécurité & Menaces", "color": "#b91c1c", "language": "fr"},
 ]
 
-# Dossiers initiaux de classement des flux (5 Pôles Stratégiques Inoreader)
+# Dossiers initiaux de classement des flux (Théâtres d'Opérations)
 DEFAULT_FOLDERS = [
-    {"name": "Éthiopie & Tigré", "icon": "flag", "position": 1},
-    {"name": "Somalie & Corne", "icon": "compass", "position": 2},
-    {"name": "Yémen & Mer Rouge", "icon": "shield", "position": 3},
-    {"name": "Terrorisme & Sécurité", "icon": "alert-triangle", "position": 4},
-    {"name": "International & Diplomatie", "icon": "globe", "position": 5},
+    {"name": "Djibouti", "icon": "flag", "position": 1},
+    {"name": "Éthiopie", "icon": "layers", "position": 2},
+    {"name": "Somalie & Somaliland", "icon": "compass", "position": 3},
+    {"name": "Yémen & Mer Rouge", "icon": "shield", "position": 4},
+    {"name": "Terrorisme & Menaces", "icon": "alert-triangle", "position": 5},
+    {"name": "Corne de l'Afrique (Régional)", "icon": "globe", "position": 6},
 ]
 
 # Tags initiaux de qualification de l'analyste

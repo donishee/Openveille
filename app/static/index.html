@@ -218,24 +218,11 @@
 
         <div class="sidebar-divider"></div>
 
-        <!-- Section Vues Sauvegardées (Saved Views / Inoreader Pro) -->
-        <div class="sidebar-section" id="sidebarSavedViewsSection">
-          <div class="sidebar-section-header">
-            <span class="section-title">🔖 Vues Sauvegardées</span>
-            <button class="btn-sidebar-add" id="btnOpenSaveViewModal" title="Sauvegarder la vue active">+</button>
-          </div>
-          <div class="sidebar-saved-views-list" id="sidebarSavedViewsList">
-            <!-- Injecté dynamiquement par JS -->
-          </div>
-        </div>
-
-        <div class="sidebar-divider"></div>
-
-        <!-- Section 2 : Catégories Géopolitiques & Théâtres -->
+        <!-- Section 2 : Théâtres Géopolitiques & Dossiers Stratégiques -->
         <div class="sidebar-section">
           <div class="sidebar-section-header">
-            <span class="section-title">📍 Catégories</span>
-            <button class="btn-sidebar-add" id="btnOpenNewFolderModal" title="Créer une nouvelle catégorie">+</button>
+            <span class="section-title">🌍 Théâtres d'Opérations</span>
+            <button class="btn-sidebar-add" id="btnOpenNewFolderModal" title="Créer un nouveau dossier de veille">+</button>
           </div>
           <div class="sidebar-folders-tree" id="sidebarFoldersTree">
             <!-- Injecté dynamiquement par JS -->
@@ -244,72 +231,26 @@
 
         <div class="sidebar-divider"></div>
 
-        <!-- Section 3 : Tags d'organisation -->
+        <!-- Section 3 : Cibles & Alertes de Veille Thématique -->
         <div class="sidebar-section">
           <div class="sidebar-section-header">
-            <span class="section-title">🏷️ Tags</span>
-            <button class="btn-sidebar-add" id="btnOpenNewTagModal" title="Créer un nouveau tag">+</button>
+            <span class="section-title">⚡ Cibles de Veille</span>
+            <button class="btn-sidebar-add" id="btnQuickAddKeyword" title="Ajouter une cible de veille">+</button>
           </div>
-          <div class="sidebar-tags-list" id="sidebarTagsList">
+          <div class="sidebar-keywords-list" id="keywordsChipsContainer">
             <!-- Injecté dynamiquement par JS -->
           </div>
         </div>
 
         <div class="sidebar-divider"></div>
 
-        <!-- Section 4 : Moteurs d'Acquisition Multi-moteurs -->
+        <!-- Section 4 : Statuts & Tags d'Investigation -->
         <div class="sidebar-section">
           <div class="sidebar-section-header">
-            <span class="section-title">🌐 Moteurs</span>
+            <span class="section-title">🏷️ Statuts d'Analyse</span>
+            <button class="btn-sidebar-add" id="btnOpenNewTagModal" title="Créer un nouveau statut d'analyse">+</button>
           </div>
-          <div class="sidebar-engines-list">
-            <div class="sidebar-nav-item" data-engine="">
-              <span class="nav-icon">🌐</span>
-              <span class="nav-label">Tous les moteurs</span>
-              <span class="nav-badge" id="engineCountAll">0</span>
-            </div>
-            <div class="sidebar-nav-item" data-engine="gdelt">
-              <span class="nav-icon">🌐</span>
-              <span class="nav-label">GDELT Doc 2.0</span>
-              <span class="nav-badge" id="engineCountGdelt">0</span>
-            </div>
-            <div class="sidebar-nav-item" data-engine="telegram">
-              <span class="nav-icon">✈️</span>
-              <span class="nav-label">Telegram OSINT</span>
-              <span class="nav-badge" id="engineCountTelegram">0</span>
-            </div>
-            <div class="sidebar-nav-item" data-engine="bing">
-              <span class="nav-icon">🇧</span>
-              <span class="nav-label">Bing News</span>
-              <span class="nav-badge" id="engineCountBing">0</span>
-            </div>
-            <div class="sidebar-nav-item" data-engine="google">
-              <span class="nav-icon">🇬</span>
-              <span class="nav-label">Google News</span>
-              <span class="nav-badge" id="engineCountGoogle">0</span>
-            </div>
-            <div class="sidebar-nav-item" data-engine="direct">
-              <span class="nav-icon">📡</span>
-              <span class="nav-label">Flux Directs</span>
-              <span class="nav-badge" id="engineCountDirect">0</span>
-            </div>
-            <div class="sidebar-nav-item" data-engine="yahoo" style="display: none;">
-              <span class="nav-icon">🇾</span>
-              <span class="nav-label">Yahoo News</span>
-              <span class="nav-badge" id="engineCountYahoo">0</span>
-            </div>
-          </div>
-        </div>
-
-        <div class="sidebar-divider"></div>
-
-        <!-- Section 5 : Mots-clés de veille -->
-        <div class="sidebar-section">
-          <div class="sidebar-section-header">
-            <span class="section-title">⚡ Sujets Suivis</span>
-            <button class="btn-sidebar-add" id="btnQuickAddKeyword" title="Ajouter un mot-clé">+</button>
-          </div>
-          <div class="sidebar-keywords-list" id="keywordsChipsContainer">
+          <div class="sidebar-tags-list" id="sidebarTagsList">
             <!-- Injecté dynamiquement par JS -->
           </div>
         </div>
@@ -363,11 +304,6 @@
               </svg>
             </button>
           </div>
-
-          <!-- Bouton Sauvegarder la vue active -->
-          <button type="button" class="btn-save-current-view" id="btnSaveCurrentViewBar" title="Enregistrer cette configuration de filtres comme vue sauvegardée">
-            <span>💾 Mémoriser</span>
-          </button>
 
           <button class="btn-mark-all-read" id="markAllReadBtn" title="Tout marquer comme lu (Shift + A)">
             <span>✓ Marquer tout lu</span>
@@ -1130,53 +1066,6 @@
           <button type="button" class="btn btn-secondary" id="cancelSourceEditBtn">Annuler</button>
           <button type="submit" class="btn btn-primary" id="saveSourceEditBtn">
             <span>💾 Enregistrer les modifications</span>
-          </button>
-        </div>
-      </form>
-    </div>
-  </div>
-
-  <!-- MODAL SAUVEGARDE DE VUE (SAVED VIEW) -->
-  <div class="modal-overlay" id="modalSaveView" style="display: none;">
-    <div class="save-view-modal-container">
-      <div class="modal-header">
-        <div class="modal-title-wrap">
-          <span style="font-size: 1.25rem;">🔖</span>
-          <h2>Sauvegarder la vue active</h2>
-        </div>
-        <button class="modal-close-btn" id="closeSaveViewModalBtn">&times;</button>
-      </div>
-      <form id="saveViewForm" class="save-view-form">
-        <div class="form-group" style="margin-bottom: 14px;">
-          <label for="saveViewName" style="display: block; font-size: 0.82rem; font-weight: 600; color: #cbd5e1; margin-bottom: 6px;">Nom de la vue personnalisée</label>
-          <input type="text" id="saveViewName" class="form-control" style="width: 100%; box-sizing: border-box;" placeholder="Ex: Mer Rouge • 8h • Bing" required />
-        </div>
-
-        <div class="form-group" style="margin-bottom: 14px;">
-          <label style="display: block; font-size: 0.82rem; font-weight: 600; color: #cbd5e1; margin-bottom: 6px;">Icône de l'onglet</label>
-          <div class="view-icon-picker" id="viewIconPicker" style="display: flex; gap: 8px; flex-wrap: wrap;">
-            <button type="button" class="icon-chip active" data-icon="🔖">🔖</button>
-            <button type="button" class="icon-chip" data-icon="📌">📌</button>
-            <button type="button" class="icon-chip" data-icon="⚡">⚡</button>
-            <button type="button" class="icon-chip" data-icon="🚢">🚢</button>
-            <button type="button" class="icon-chip" data-icon="🚨">🚨</button>
-            <button type="button" class="icon-chip" data-icon="🎯">🎯</button>
-            <button type="button" class="icon-chip" data-icon="🌐">🌐</button>
-            <button type="button" class="icon-chip" data-icon="📡">📡</button>
-          </div>
-        </div>
-
-        <div class="form-group" style="margin-bottom: 20px;">
-          <label style="display: block; font-size: 0.82rem; font-weight: 600; color: #cbd5e1; margin-bottom: 6px;">Filtres actifs qui seront mémorisés :</label>
-          <div class="view-filters-preview" id="viewFiltersPreview" style="background: rgba(15,23,42,0.6); border: 1px solid rgba(255,255,255,0.08); border-radius: 6px; padding: 10px; display: flex; flex-wrap: wrap; gap: 6px;">
-            <!-- Aperçu des filtres actuels généré par JS -->
-          </div>
-        </div>
-
-        <div class="save-view-actions" style="display: flex; justify-content: flex-end; gap: 10px;">
-          <button type="button" class="btn btn-secondary" id="cancelSaveViewBtn">Annuler</button>
-          <button type="submit" class="btn btn-primary" id="confirmSaveViewBtn">
-            <span>Enregistrer dans la barre latérale</span>
           </button>
         </div>
       </form>
