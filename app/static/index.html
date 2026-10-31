@@ -182,6 +182,10 @@
           </svg>
         </button>
 
+        <button class="btn-action-icon" id="openEntitiesModalBtn" title="Gérer les Cibles d'Intérêt & Factions (NER FlashText)">
+          <span style="font-size: 14px;">🎯</span>
+        </button>
+
         <button class="btn-action-icon" id="shortcutsHelpBtn" title="Raccourcis clavier (?)">
           <svg viewBox="0 0 24 24" width="15" height="15" stroke="currentColor" stroke-width="2" fill="none">
             <rect x="2" y="4" width="20" height="16" rx="2"></rect>
@@ -287,6 +291,21 @@
           <div class="active-filter-tags" id="activeFilterTags"></div>
         </div>
         <div class="status-right">
+          <!-- Filtres de Qualification SDAT (Cote OTAN & Notes) -->
+          <div class="sdat-filter-group" style="display: flex; align-items: center; gap: 6px;">
+            <select id="filterReliabilitySelect" style="background: #0f172a; color: #f8fafc; border: 1px solid #334155; border-radius: 6px; padding: 4px 8px; font-size: 0.78rem; font-weight: 600;" title="Filtrer par Cotation Renseignement OTAN">
+              <option value="">Cotation OTAN : Tout</option>
+              <option value="graded">★ Toutes les cotées</option>
+              <option value="A1">A1 — Certain & Confirmé</option>
+              <option value="B2">B2 — Probable & Fiable</option>
+              <option value="C3">C3 — Possible</option>
+              <option value="D4">D4 — Douteux</option>
+            </select>
+            <button type="button" class="view-btn" id="filterHasNoteBtn" title="Filtrer les articles annotés par l'officier" style="width: auto; padding: 0 8px; font-size: 0.78rem; font-weight: 600;">
+              <span>📝 Annotés</span>
+            </button>
+          </div>
+
           <!-- Sélecteur de quantité d'affichage / densité -->
           <div class="limit-switch-group" id="limitSwitchGroup" title="Quantité de dépêches affichées">
             <span class="limit-switch-label">Densité :</span>
@@ -451,6 +470,10 @@
             <button class="btn-tool" id="readerCopyFlashBtn" title="Copier la fiche de renseignement formatée pour WhatsApp / Telegram / Note (c)">
               <span class="tool-icon">📋</span>
               <span class="tool-text" id="readerCopyFlashText">Fiche Flash</span>
+            </button>
+            <button class="btn-tool" id="readerFicheA4Btn" title="Ouvrir la Fiche d'Incident A4 officielle DGPN/SDAT prête à imprimer (p)">
+              <span class="tool-icon">📄</span>
+              <span class="tool-text">Fiche A4</span>
             </button>
             <button class="btn-tool" id="readerExtractFullBtn" title="Décoder l'URL et extraire le texte intégral + traduction FR (e)">
               <span class="tool-icon">⚡</span>
@@ -623,6 +646,87 @@
               </thead>
               <tbody id="rulesTableBody">
                 <!-- Injecté par JS -->
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL CIBLES D'INTÉRÊT & FACTIONS (NER FLASHTEXT) -->
+  <div class="modal-overlay" id="entitiesModal" style="display: none;">
+    <div class="manage-modal-container">
+      <div class="modal-header">
+        <div class="modal-title-wrap">
+          <span style="font-size: 1.3rem;">🎯</span>
+          <h2>Cibles d'Intérêt & Factions Stratégiques (Reconnaissance NER)</h2>
+        </div>
+        <button class="modal-close-btn" id="closeEntitiesModalBtn">&times;</button>
+      </div>
+
+      <div class="manage-modal-body">
+        <div class="add-keyword-card">
+          <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
+            <div>
+              <h3>+ Ajouter une Cible d'Intérêt / Alias</h3>
+              <p class="add-kw-hint">Les entités détectées sont instantanément surlignées dans le lecteur et indexées pour le Cockpit SITREP.</p>
+            </div>
+            <button type="button" class="btn btn-secondary" id="btnReindexEntities" style="background: #1e3a8a; color: #fff; border: none; padding: 7px 14px; border-radius: 6px; font-weight: 700; font-size: 12px; cursor: pointer;">
+              🔄 Ré-indexer toutes les dépêches
+            </button>
+          </div>
+          
+          <form id="createEntityForm" class="add-keyword-form" style="margin-top: 10px;">
+            <div class="form-row">
+              <div class="form-group flex-2">
+                <label for="entityCanonicalInput">Nom Canonique / Organisation *</label>
+                <input type="text" id="entityCanonicalInput" placeholder="Ex: Houthis / Ansar Allah, Port de Doraleh..." required>
+              </div>
+              <div class="form-group flex-2">
+                <label for="entityAliasInput">Alias / Terme exact détecté *</label>
+                <input type="text" id="entityAliasInput" placeholder="Ex: Yahya Saree, SGTD, FANO..." required>
+              </div>
+              <div class="form-group flex-1">
+                <label for="entityCategorySelect">Catégorie</label>
+                <select id="entityCategorySelect">
+                  <option value="Faction">Faction / Groupe armé</option>
+                  <option value="Leader">Leader / Dirigeant</option>
+                  <option value="Infrastructure">Infrastructure / Port</option>
+                  <option value="Organisation">Organisation / Force</option>
+                  <option value="Région">Région / Ville clé</option>
+                </select>
+              </div>
+              <div class="form-group flex-1">
+                <label for="entityColorInput">Couleur</label>
+                <input type="color" id="entityColorInput" value="#ef4444" style="height: 38px; padding: 2px; width: 100%;">
+              </div>
+            </div>
+            <div class="form-actions">
+              <button type="submit" class="btn-submit-keyword">
+                <span>✓ Enregistrer la cible</span>
+              </button>
+            </div>
+          </form>
+        </div>
+
+        <div class="existing-keywords-section" style="margin-top: 1.5rem;">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+            <h3>Cibles enregistrées (<span id="entitiesCountBadge">0</span>)</h3>
+            <input type="text" id="searchEntitiesInput" placeholder="Filtrer les cibles..." style="padding: 4px 10px; font-size: 12px; background: #0f172a; color: #fff; border: 1px solid #334155; border-radius: 6px;">
+          </div>
+          <div class="keywords-table-wrap">
+            <table class="keywords-table">
+              <thead>
+                <tr>
+                  <th>Nom Canonique</th>
+                  <th>Alias détecté</th>
+                  <th>Catégorie</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="entitiesTableBody">
+                <!-- Rempli dynamiquement par JS -->
               </tbody>
             </table>
           </div>

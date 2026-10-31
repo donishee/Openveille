@@ -19,6 +19,9 @@ document.addEventListener("DOMContentLoaded", () => {
     engine: "", // Filtre par moteur d'acquisition (google, bing, yahoo, direct)
     bookmarkedOnly: false,
     corroboratedOnly: false,
+    reliability: "", // Filtre par cotation OTAN (ex: A1, B2, graded)
+    hasNote: null, // Filtre par dépêches annotées (true / null)
+    entity: "", // Filtre par entité stratégique (NER FlashText)
     lastPriorityAlertId: null,
     layout: (function() {
       try {
@@ -105,6 +108,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const readerPaneTtsBtn = document.getElementById("readerPaneTtsBtn");
   const readerCopyFlashBtn = document.getElementById("readerCopyFlashBtn");
   const readerCopyFlashText = document.getElementById("readerCopyFlashText");
+  const readerFicheA4Btn = document.getElementById("readerFicheA4Btn");
   const readerExtractFullBtn = document.getElementById("readerExtractFullBtn");
   const readerExtractFullText = document.getElementById("readerExtractFullText");
   const readerToggleNoteBtn = document.getElementById("readerToggleNoteBtn");
@@ -169,6 +173,22 @@ document.addEventListener("DOMContentLoaded", () => {
   const ruleTagSelectWrap = document.getElementById("ruleTagSelectWrap");
   const ruleTagSelect = document.getElementById("ruleTagSelect");
   const rulesTableBody = document.getElementById("rulesTableBody");
+
+  // Chantier 5 V4 : Éléments DOM Cibles d'Intérêt (NER FlashText) & Filtres Qualification
+  const openEntitiesModalBtn = document.getElementById("openEntitiesModalBtn");
+  const entitiesModal = document.getElementById("entitiesModal");
+  const closeEntitiesModalBtn = document.getElementById("closeEntitiesModalBtn");
+  const createEntityForm = document.getElementById("createEntityForm");
+  const entityCanonicalInput = document.getElementById("entityCanonicalInput");
+  const entityAliasInput = document.getElementById("entityAliasInput");
+  const entityCategorySelect = document.getElementById("entityCategorySelect");
+  const entityColorInput = document.getElementById("entityColorInput");
+  const entitiesTableBody = document.getElementById("entitiesTableBody");
+  const entitiesCountBadge = document.getElementById("entitiesCountBadge");
+  const searchEntitiesInput = document.getElementById("searchEntitiesInput");
+  const btnReindexEntities = document.getElementById("btnReindexEntities");
+  const filterReliabilitySelect = document.getElementById("filterReliabilitySelect");
+  const filterHasNoteBtn = document.getElementById("filterHasNoteBtn");
 
   // Chantier 1 : Éléments DOM Sources & OPML
   const openSourcesModalBtn = document.getElementById("openSourcesModalBtn");
@@ -1027,6 +1047,15 @@ document.addEventListener("DOMContentLoaded", () => {
       }
       if (state.corroboratedOnly) {
         params.set("corroborated_only", "true");
+      }
+      if (state.reliability) {
+        params.set("reliability", state.reliability);
+      }
+      if (state.hasNote !== null && state.hasNote !== undefined) {
+        params.set("has_note", state.hasNote ? "true" : "false");
+      }
+      if (state.entity) {
+        params.set("entity", state.entity);
       }
 
       let fetchLimit = 48;
@@ -2043,6 +2072,16 @@ document.addEventListener("DOMContentLoaded", () => {
         }
         break;
 
+      case "p": // Fiche d'incident A4 officielle (DGPN/SDAT)
+        e.preventDefault();
+        const artP = state.activeArticle || getActiveCardArticle();
+        if (artP) {
+          window.open(`/api/articles/${artP.id}/fiche`, "_blank");
+        } else {
+          showToast("Sélectionnez d'abord un article", "info");
+        }
+        break;
+
       case "[": // Masquer / Afficher barre latérale
         e.preventDefault();
         if (inoreaderSidebar) {
@@ -2478,7 +2517,7 @@ document.addEventListener("DOMContentLoaded", () => {
         readerPaneEngineBadge.style.display = "inline-flex";
       }
 
-      // Rendu des tags et entités stratégiques de l'article (Axe 5)
+      // Rendu des tags et entités stratégiques de l'article (Axe 5 & V4 Traçabilité)
       if (readerPaneTagsWrap) {
         readerPaneTagsWrap.replaceChildren();
         if (art.tags && art.tags.length > 0) {
@@ -2486,7 +2525,15 @@ document.addEventListener("DOMContentLoaded", () => {
             const chip = document.createElement("span");
             chip.className = "reader-tag-chip";
             chip.style.backgroundColor = t.color || "#3b82f6";
-            chip.textContent = `#${t.name}`;
+            if (t.matched_term) {
+              chip.textContent = `#${t.name} (⚡ ${t.matched_term})`;
+              chip.title = t.rule_name
+                ? `Alerte automatique [${t.rule_name}] — Terme détecté : « ${t.matched_term} »`
+                : `Détecté automatiquement : « ${t.matched_term} »`;
+            } else {
+              chip.textContent = `#${t.name}`;
+              chip.title = "Tag attribué manuellement";
+            }
             readerPaneTagsWrap.appendChild(chip);
           });
         }
@@ -2728,6 +2775,17 @@ document.addEventListener("DOMContentLoaded", () => {
     readerCopyFlashBtn.addEventListener("click", () => {
       const art = state.activeArticle || getActiveCardArticle();
       if (art) copyFlashIntelNote(art);
+    });
+  }
+
+  if (readerFicheA4Btn) {
+    readerFicheA4Btn.addEventListener("click", () => {
+      const art = state.activeArticle || getActiveCardArticle();
+      if (!art) {
+        showToast("Sélectionnez d'abord un article", "info");
+        return;
+      }
+      window.open(`/api/articles/${art.id}/fiche`, "_blank");
     });
   }
 
@@ -4114,6 +4172,204 @@ document.addEventListener("DOMContentLoaded", () => {
       } catch (e) {
         showToast("Erreur réseau", "error");
       }
+    });
+  }
+
+  // -------------------------------------------------------------
+  // CHANTIER 5 V4 : CIBLES D'INTÉRÊT (NER FLASHTEXT) & QUALIFICATION
+  // -------------------------------------------------------------
+  let entityAliasesList = [];
+
+  async function loadEntityAliases() {
+    try {
+      const res = await fetch("/api/entities/aliases");
+      if (res.ok) {
+        entityAliasesList = await res.json();
+        renderEntityAliasesTable(searchEntitiesInput ? searchEntitiesInput.value : "");
+      }
+    } catch (e) {
+      console.error("Erreur chargement entités:", e);
+    }
+  }
+
+  function renderEntityAliasesTable(filterText = "") {
+    if (!entitiesTableBody) return;
+    entitiesTableBody.replaceChildren();
+
+    const q = (filterText || "").trim().toLowerCase();
+    const filtered = q
+      ? entityAliasesList.filter(e => (e.canonical_name || "").toLowerCase().includes(q) || (e.alias || "").toLowerCase().includes(q) || (e.category || "").toLowerCase().includes(q))
+      : entityAliasesList;
+
+    if (entitiesCountBadge) entitiesCountBadge.textContent = filtered.length;
+
+    if (filtered.length === 0) {
+      const tr = document.createElement("tr");
+      const td = document.createElement("td");
+      td.colSpan = 4;
+      td.style.textAlign = "center";
+      td.style.color = "var(--text-muted)";
+      td.style.padding = "20px";
+      td.textContent = "Aucune cible d'intérêt trouvée.";
+      tr.appendChild(td);
+      entitiesTableBody.appendChild(tr);
+      return;
+    }
+
+    filtered.forEach(ent => {
+      const tr = document.createElement("tr");
+
+      const tdCanon = document.createElement("td");
+      tdCanon.style.fontWeight = "700";
+      tdCanon.style.color = "var(--text-main)";
+      tdCanon.textContent = ent.canonical_name;
+
+      const tdAlias = document.createElement("td");
+      const badge = document.createElement("span");
+      badge.style.display = "inline-block";
+      badge.style.padding = "2px 8px";
+      badge.style.borderRadius = "4px";
+      badge.style.fontSize = "11.5px";
+      badge.style.fontWeight = "700";
+      badge.style.background = ent.color || "#475569";
+      badge.style.color = "#fff";
+      badge.textContent = `🎯 ${ent.alias}`;
+      tdAlias.appendChild(badge);
+
+      const tdCat = document.createElement("td");
+      tdCat.style.fontSize = "12px";
+      tdCat.style.color = "var(--text-muted)";
+      tdCat.textContent = ent.category || "Faction";
+
+      const tdAct = document.createElement("td");
+      const delBtn = document.createElement("button");
+      delBtn.className = "btn-action-delete";
+      delBtn.title = "Supprimer cette cible";
+      delBtn.textContent = "🗑️";
+      delBtn.style.background = "transparent";
+      delBtn.style.border = "none";
+      delBtn.style.cursor = "pointer";
+      delBtn.addEventListener("click", async () => {
+        const ok = await showConfirmDialog({
+          title: "Supprimer la cible d'intérêt",
+          message: `Confirmer la suppression de l'alias « ${ent.alias} » (${ent.canonical_name}) ?`
+        });
+        if (ok) {
+          try {
+            const resp = await fetch(`/api/entities/aliases/${ent.id}`, { method: "DELETE" });
+            if (resp.ok) {
+              showToast(`Cible « ${ent.alias} » supprimée`, "info");
+              loadEntityAliases();
+            }
+          } catch (err) {
+            showToast("Erreur lors de la suppression de la cible", "error");
+          }
+        }
+      });
+      tdAct.appendChild(delBtn);
+
+      tr.appendChild(tdCanon);
+      tr.appendChild(tdAlias);
+      tr.appendChild(tdCat);
+      tr.appendChild(tdAct);
+      entitiesTableBody.appendChild(tr);
+    });
+  }
+
+  if (openEntitiesModalBtn && entitiesModal) {
+    openEntitiesModalBtn.addEventListener("click", () => {
+      entitiesModal.style.display = "flex";
+      loadEntityAliases();
+    });
+  }
+
+  if (closeEntitiesModalBtn && entitiesModal) {
+    closeEntitiesModalBtn.addEventListener("click", () => {
+      entitiesModal.style.display = "none";
+    });
+  }
+
+  if (entitiesModal) {
+    entitiesModal.addEventListener("click", (e) => {
+      if (e.target === entitiesModal) entitiesModal.style.display = "none";
+    });
+  }
+
+  if (searchEntitiesInput) {
+    searchEntitiesInput.addEventListener("input", () => {
+      renderEntityAliasesTable(searchEntitiesInput.value);
+    });
+  }
+
+  if (createEntityForm) {
+    createEntityForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const canon = entityCanonicalInput ? entityCanonicalInput.value.trim() : "";
+      const alias = entityAliasInput ? entityAliasInput.value.trim() : "";
+      const cat = entityCategorySelect ? entityCategorySelect.value : "Faction";
+      const col = entityColorInput ? entityColorInput.value : "#ef4444";
+      if (!canon || !alias) return;
+
+      try {
+        const res = await fetch("/api/entities/aliases", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ canonical_name: canon, alias: alias, category: cat, color: col })
+        });
+        if (res.ok) {
+          showToast(`✓ Cible « ${alias} » enregistrée !`, "success");
+          if (entityAliasInput) entityAliasInput.value = "";
+          loadEntityAliases();
+        } else {
+          showToast("Erreur lors de l'enregistrement de la cible", "error");
+        }
+      } catch (err) {
+        showToast("Erreur réseau lors de l'enregistrement", "error");
+      }
+    });
+  }
+
+  if (btnReindexEntities) {
+    btnReindexEntities.addEventListener("click", async () => {
+      btnReindexEntities.disabled = true;
+      btnReindexEntities.textContent = "⏳ Ré-indexation...";
+      try {
+        const res = await fetch("/api/entities/reindex", { method: "POST" });
+        if (res.ok) {
+          const data = await res.json();
+          showToast(`✓ Reconnaissance NER terminée : ${data.articles_updated} dépêches ré-indexées !`, "success");
+          loadArticles(true);
+        } else {
+          showToast("Erreur lors de la ré-indexation", "error");
+        }
+      } catch (err) {
+        showToast("Erreur réseau lors de la ré-indexation", "error");
+      } finally {
+        btnReindexEntities.disabled = false;
+        btnReindexEntities.textContent = "🔄 Ré-indexer toutes les dépêches";
+      }
+    });
+  }
+
+  if (filterReliabilitySelect) {
+    filterReliabilitySelect.addEventListener("change", () => {
+      state.reliability = filterReliabilitySelect.value || "";
+      loadArticles(true);
+    });
+  }
+
+  if (filterHasNoteBtn) {
+    filterHasNoteBtn.addEventListener("click", () => {
+      state.hasNote = state.hasNote ? null : true;
+      filterHasNoteBtn.classList.toggle("active", Boolean(state.hasNote));
+      if (state.hasNote) {
+        filterHasNoteBtn.style.background = "#1e3a8a";
+        filterHasNoteBtn.style.color = "#fff";
+      } else {
+        filterHasNoteBtn.style.background = "";
+        filterHasNoteBtn.style.color = "";
+      }
+      loadArticles(true);
     });
   }
 

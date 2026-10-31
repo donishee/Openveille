@@ -16,6 +16,10 @@ logger = logging.getLogger("openveille.db")
 DB_PATH = os.environ.get("DATABASE_PATH", "/root/veille/data/veille.db")
 BACKUP_DIR = os.environ.get("BACKUP_DIR", "/root/veille/backups")
 
+# Politiques de rétention SDAT (Phase V4 - Fiabilisation)
+RETENTION_RAW_HOURS = int(os.environ.get("RETENTION_RAW_HOURS", "48"))
+RETENTION_QUALIFIED_DAYS = int(os.environ.get("RETENTION_QUALIFIED_DAYS", "10"))
+
 # Mots-clés initiaux de la cellule de veille
 DEFAULT_KEYWORDS = [
     {"term": "Djibouti", "category": "Corne de l'Afrique", "color": "#3b82f6", "language": "fr"},
@@ -234,12 +238,21 @@ def init_db():
         if "reliability_score" not in art_cols:
             cursor.execute("ALTER TABLE articles ADD COLUMN reliability_score TEXT DEFAULT ''")
 
+        # NOUVELLES COLONNES CH-03 (RÉSOLUTION TEXTE INTÉGRAL EN FOND)
+        if "fulltext_attempts" not in art_cols:
+            cursor.execute("ALTER TABLE articles ADD COLUMN fulltext_attempts INTEGER DEFAULT 0")
+        if "fulltext_resolved_at" not in art_cols:
+            cursor.execute("ALTER TABLE articles ADD COLUMN fulltext_resolved_at TEXT NULL")
+        if "original_resolved_url" not in art_cols:
+            cursor.execute("ALTER TABLE articles ADD COLUMN original_resolved_url TEXT NULL")
+
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_articles_source_id ON articles(source_id);")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_articles_engine ON articles(engine);")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_articles_canonical_hash ON articles(canonical_hash);")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_articles_is_sanctuarized ON articles(is_sanctuarized);")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_articles_sdat_rubrique ON articles(sdat_rubrique);")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_articles_translation_status ON articles(translation_status);")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_articles_fulltext_attempts ON articles(fulltext_attempts);")
 
         # Migration dynamique pour la table sources
         cursor.execute("PRAGMA table_info(sources)")
@@ -304,11 +317,21 @@ def init_db():
                 article_id INTEGER NOT NULL REFERENCES articles(id) ON DELETE CASCADE,
                 tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
                 created_at TEXT DEFAULT (datetime('now')),
+                rule_id INTEGER NULL REFERENCES rules(id) ON DELETE SET NULL,
+                matched_term TEXT NULL,
                 PRIMARY KEY (article_id, tag_id)
             );
         """)
+        cursor.execute("PRAGMA table_info(article_tags)")
+        at_cols = [row[1] for row in cursor.fetchall()]
+        if "rule_id" not in at_cols:
+            cursor.execute("ALTER TABLE article_tags ADD COLUMN rule_id INTEGER NULL REFERENCES rules(id) ON DELETE SET NULL")
+        if "matched_term" not in at_cols:
+            cursor.execute("ALTER TABLE article_tags ADD COLUMN matched_term TEXT NULL")
+
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_article_tags_tag ON article_tags(tag_id);")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_article_tags_article ON article_tags(article_id);")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_article_tags_rule ON article_tags(rule_id);")
 
         # 7. Table Règles d'automatisation (Moteur de règles Inoreader)
         cursor.execute("""
@@ -539,22 +562,64 @@ def init_db():
             default_rules = [
                 (
                     "🔥 Alerte Souveraineté & Sécurité Djibouti",
-                    _json.dumps({"any": ["doraleh", "damerjog", "guelleh", "tadjourah", "obock", "lemonnier", "forces armées djiboutiennes", "garde-côtes"]}),
+                    _json.dumps({
+                        "scope": "headline",
+                        "any": [
+                            "djibouti", "doraleh", "damerjog", "guelleh", "tadjourah", "obock",
+                            "lemonnier", "fad", "forces armées djiboutiennes", "garde-côtes",
+                            "garde cotes", "police djiboutienne", "gendarmerie djiboutienne"
+                        ],
+                        "require_any": [
+                            "attaque", "explosion", "arrestation", "menace", "drone", "saisie",
+                            "frontière", "militaire", "piraterie", "otage", "armée", "conflit",
+                            "incident", "frappe", "missile", "navire", "sécurité", "défense",
+                            "attentat", "incursion", "tirs", "sabotage", "embuscade"
+                        ],
+                        "none": [
+                            "football", "ligue des champions", "premier league", "mercato",
+                            "pronostic", "match", "joueur", "championnat", "caf", "fifa",
+                            "inauguration", "célébration", "anniversaire", "fondation",
+                            "festival", "musique", "culturel", "tourisme"
+                        ]
+                    }),
                     _json.dumps([{"action": "tag", "tag_id": prio_id}])
                 ),
                 (
                     "⚓ Alerte Sécurité Maritime Mer Rouge & Bab-el-Mandeb",
-                    _json.dumps({"any": ["bab-el-mandeb", "ukmto", "aspides", "houthi", "ansar allah", "mer rouge", "red sea", "golfe d'aden"]}),
+                    _json.dumps({
+                        "scope": "headline",
+                        "any": [
+                            "bab-el-mandeb", "bab el mandeb", "ukmto", "aspides", "houthi",
+                            "ansar allah", "mer rouge", "red sea", "golfe d'aden", "gulf of aden",
+                            "détroit", "strait", "porte-conteneurs", "pétrolier", "tanker", "cargo",
+                            "missile antinavire", "drone maritime", "usv", "uav"
+                        ],
+                        "none": [
+                            "tourisme", "plongée", "aquarium", "croisière festive"
+                        ]
+                    }),
                     _json.dumps([{"action": "tag", "tag_id": mar_id}])
                 ),
                 (
                     "🤝 Veille Diplomatique & Intégration Régionale (IGAD / UA)",
-                    _json.dumps({"any": ["igad", "union africaine", "african union", "mahamoud ali youssouf", "aussom", "accord bilatéral"]}),
+                    _json.dumps({
+                        "scope": "headline",
+                        "any": [
+                            "igad", "union africaine", "african union", "mahamoud ali youssouf",
+                            "aussom", "atmis", "sommet régional", "accord bilatéral", "négociations de paix"
+                        ],
+                        "none": [
+                            "football", "sport"
+                        ]
+                    }),
                     _json.dumps([{"action": "tag", "tag_id": diplo_id}])
                 ),
                 (
                     "🧹 Filtre Anti-Bruit (Sport & Pronostics Football)",
-                    _json.dumps({"any": ["ligue des champions", "premier league", "mercato", "pronostic", "coupe du monde de football"]}),
+                    _json.dumps({
+                        "scope": "headline",
+                        "any": ["ligue des champions", "premier league", "mercato", "pronostic", "coupe du monde de football"]
+                    }),
                     _json.dumps([{"action": "mark_read"}])
                 )
             ]
@@ -632,43 +697,106 @@ def sanitize_fts_query(q: str) -> str:
     return " ".join(out)
 
 
-def purge_old_articles(hours: int = 48) -> int:
+def purge_old_articles(hours: int = None, qualified_days: int = None) -> int:
     """
-    SPÉCIFICATION 1 : Purge automatique des articles antérieurs à 'hours' heures.
-    EXCEPTION STRICTE : Tout article marqué is_bookmarked = 1 (⭐ Retenu pour la revue)
-    est PROTÉGÉ et conservé indéfiniment.
+    SPÉCIFICATION 1 (Rétention Intelligente SDAT V4) :
+    1. EXCEPTION STRICTE : Tout article marqué is_bookmarked = 1 (⭐ Retenu pour la revue)
+       est PROTÉGÉ et conservé indéfiniment.
+    2. ARTICLES QUALIFIÉS : Tout article ayant une note d'analyste (analyst_note),
+       une cotation OTAN (reliability_score), le statut sanctuarisé (is_sanctuarized=1),
+       ou tagué Prioritaire / Sécurité Maritime est conservé pendant `qualified_days` (10 jours par défaut).
+    3. FLUX BRUT NON QUALIFIÉ : Purgé après `hours` (48 heures par défaut).
     """
+    raw_hours = hours if hours is not None else RETENTION_RAW_HOURS
+    q_days = qualified_days if qualified_days is not None else RETENTION_QUALIFIED_DAYS
+
     with get_db_connection() as conn:
         cursor = conn.cursor()
         
-        # Calcul du timestamp seuil ISO (ex: il y a 48h)
-        cutoff_date = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
+        now = datetime.now(timezone.utc)
+        raw_cutoff = (now - timedelta(hours=raw_hours)).isoformat()
+        qualified_cutoff = (now - timedelta(days=q_days)).isoformat()
         
-        # Requête paramétrée sécurisée
+        # Requête paramétrée sécurisée à 2 niveaux
         cursor.execute("""
             DELETE FROM articles 
             WHERE is_bookmarked = 0 
               AND (
-                published_at < ? 
-                OR (published_at IS NULL AND created_at < ?)
+                -- Cas 1 : Article qualifié (note, cote OTAN, sanctuarisé, tag Prioritaire ou Sécurité Maritime)
+                -- -> Purgé seulement s'il dépasse l'échéance des 10 jours
+                (
+                  (
+                    (analyst_note IS NOT NULL AND trim(analyst_note) != '')
+                    OR (reliability_score IS NOT NULL AND trim(reliability_score) != '')
+                    OR is_sanctuarized = 1
+                    OR EXISTS (
+                      SELECT 1 FROM article_tags at
+                      JOIN tags t ON at.tag_id = t.id
+                      WHERE at.article_id = articles.id
+                        AND t.name IN ('Prioritaire', 'Sécurité Maritime')
+                    )
+                  )
+                  AND (
+                    published_at < ? 
+                    OR (published_at IS NULL AND created_at < ?)
+                  )
+                )
+                OR
+                -- Cas 2 : Flux brut non qualifié -> Purgé au bout de 48h
+                (
+                  (analyst_note IS NULL OR trim(analyst_note) = '')
+                  AND (reliability_score IS NULL OR trim(reliability_score) = '')
+                  AND (is_sanctuarized IS NULL OR is_sanctuarized = 0)
+                  AND NOT EXISTS (
+                    SELECT 1 FROM article_tags at
+                    JOIN tags t ON at.tag_id = t.id
+                    WHERE at.article_id = articles.id
+                      AND t.name IN ('Prioritaire', 'Sécurité Maritime')
+                  )
+                  AND (
+                    published_at < ? 
+                    OR (published_at IS NULL AND created_at < ?)
+                  )
+                )
               )
-        """, (cutoff_date, cutoff_date))
+        """, (qualified_cutoff, qualified_cutoff, raw_cutoff, raw_cutoff))
         
         deleted_count = cursor.rowcount
         conn.commit()
 
     if deleted_count > 0:
-        logger.info(f"Purge automatique 48h exécutée : {deleted_count} anciens articles non-favoris supprimés.")
+        logger.info(
+            f"Purge automatique intelligente exécutée : {deleted_count} anciens articles supprimés "
+            f"(brut > {raw_hours}h, qualifiés > {q_days}j, favoris préservés indéfiniment)."
+        )
     return deleted_count
 
 
-def backup_database() -> str:
+def backup_database(force: bool = False) -> str:
     """
     SPÉCIFICATION 4 : Sauvegarde SQLite à chaud via l'API sqlite3.backup().
     Crée une copie cohérente horodatée dans BACKUP_DIR sans bloquer les lectures/écritures.
+    Si force=False, évite les doublons si une sauvegarde récente (< 1h) existe déjà.
     Gère une rotation sur 7 jours.
     """
     os.makedirs(BACKUP_DIR, exist_ok=True)
+
+    if not force:
+        try:
+            existing = [
+                os.path.join(BACKUP_DIR, f)
+                for f in os.listdir(BACKUP_DIR)
+                if f.startswith("veille_") and f.endswith(".db")
+            ]
+            if existing:
+                latest = max(existing, key=os.path.getmtime)
+                latest_age_secs = datetime.now().timestamp() - os.path.getmtime(latest)
+                if latest_age_secs < 3600:
+                    logger.info(f"Sauvegarde ignorée : une sauvegarde récente existe déjà ({os.path.basename(latest)}, il y a {int(latest_age_secs/60)} min).")
+                    return latest
+        except Exception as e:
+            logger.debug(f"Vérification sauvegarde récente ignorée : {e}")
+
     timestamp_str = datetime.now().strftime("%Y%m%d_%H%M%S")
     backup_filename = f"veille_{timestamp_str}.db"
     backup_file_path = os.path.join(BACKUP_DIR, backup_filename)
@@ -827,5 +955,14 @@ def add_entity_alias(canonical_name: str, alias: str, category: str = "Faction",
             "category": category.strip(),
             "color": color
         }
+
+
+def delete_entity_alias(alias_id: int) -> bool:
+    """Supprime un alias d'entité stratégique par son ID."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("DELETE FROM entity_aliases WHERE id = ?", (alias_id,))
+        conn.commit()
+        return cursor.rowcount > 0
 
 

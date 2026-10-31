@@ -12,6 +12,7 @@ import hashlib
 import html
 import json
 import logging
+import os
 import random
 import re
 import time
@@ -807,6 +808,15 @@ def is_relevant_to_keyword(title: str, summary: str, content: str, term: str) ->
     return False
 
 
+def _term_matches_boundary(term: str, text: str) -> bool:
+    """Vérifie la présence d'un terme en respectant les frontières de mots Unicode."""
+    if not term or not text:
+        return False
+    t_clean = term.strip()
+    pattern = rf"(?:\b|^|(?<=[^\w\u00C0-\u017F])){re.escape(t_clean)}(?:\b|$|(?=[^\w\u00C0-\u017F]))"
+    return bool(re.search(pattern, text, re.IGNORECASE))
+
+
 def apply_rules_to_article(
     conn: Any,
     article_id: int,
@@ -817,8 +827,13 @@ def apply_rules_to_article(
     keyword_term: str
 ) -> bool:
     """
-    Évalue les règles actives d'Inoreader sur l'article inséré.
-    Applique les actions automatiques (tag, favori, marquer lu, exclusion).
+    Évalue les règles actives d'Inoreader sur l'article inséré (Moteur SDAT V4).
+    Prend en charge :
+    - scope : 'headline' (titre + résumé + 400 car du corps), 'title_only', ou 'full'
+    - any : au moins 1 terme requis (mot entier Unicode)
+    - require_any : au moins 1 terme contextuel obligatoire (ex: sécuritaire)
+    - none : exclusion stricte si un des termes est présent (ex: sports, divertissement)
+    - traçabilité : enregistre rule_id et matched_term dans article_tags.
     Retourne False si l'article a été exclu/supprimé, True sinon.
     """
     try:
@@ -828,11 +843,10 @@ def apply_rules_to_article(
         if not active_rules:
             return True
 
-        title_lower = (title or "").lower()
-        summary_lower = (summary or "").lower()
-        content_lower = (content_clean or "").lower()
-        full_text = f"{title_lower} {summary_lower} {content_lower}"
-        source_lower = (source_name or "").lower()
+        title_str = title or ""
+        summary_str = summary or ""
+        content_str = content_clean or ""
+        source_str = source_name or ""
 
         matched_any_exclude = False
 
@@ -847,98 +861,131 @@ def apply_rules_to_article(
             except Exception:
                 continue
 
-            matched = False
+            # 1. Sélection de la zone de recherche selon 'scope'
+            scope = cond.get("scope", "full")
+            if scope == "headline":
+                search_text = f"{title_str}\n{summary_str}\n{content_str[:400]}"
+            elif scope == "title_only":
+                search_text = title_str
+            else:
+                search_text = f"{title_str}\n{summary_str}\n{content_str}"
 
-            # 1. Vérification par mot-clé général (supporte les termes multiples séparés par virgule ou barre verticale)
+            # 2. Vérification des exclusions 'none'
+            none_list = cond.get("none") or cond.get("exclude") or []
+            if isinstance(none_list, list) and none_list:
+                has_exclusion = False
+                for exc in none_list:
+                    if _term_matches_boundary(str(exc), search_text):
+                        has_exclusion = True
+                        break
+                if has_exclusion:
+                    continue  # Règle ignorée à cause du terme d'exclusion
+
+            # 3. Vérification 'any'
+            any_list = list(cond.get("any") or [])
             if "keyword" in cond:
-                kw_raw = str(cond["keyword"]).lower().strip()
-                sub_kws = [k.strip() for k in re.split(r"[,|]", kw_raw) if k.strip()]
-                if any((k in full_text or k in source_lower) for k in sub_kws):
-                    matched = True
+                kw_raw = str(cond["keyword"]).strip()
+                any_list.extend([k.strip() for k in re.split(r"[,|]", kw_raw) if k.strip()])
 
-            # 2. Vérification dans le titre
-            if "title_contains" in cond:
-                tc = str(cond["title_contains"]).lower().strip()
-                if tc and tc in title_lower:
-                    matched = True
-
-            # 3. Vérification de la source
-            if "source" in cond:
-                sc = str(cond["source"]).lower().strip()
-                if sc and sc in source_lower:
-                    matched = True
-
-            # 4. Vérification d'exclusion de terme
-            if "exclude_keyword" in cond:
-                ek = str(cond["exclude_keyword"]).lower().strip()
-                if ek and ek in full_text:
-                    matched = True
-
-            # 5. Support de liste 'any'
-            if "any" in cond and isinstance(cond["any"], list):
-                for sub in cond["any"]:
-                    sub_kw = str(sub).lower().strip()
-                    if sub_kw and sub_kw in full_text:
-                        matched = True
+            matched_any_term = None
+            if any_list:
+                for sub in any_list:
+                    sub_kw = str(sub).strip()
+                    if sub_kw and _term_matches_boundary(sub_kw, search_text):
+                        matched_any_term = sub_kw
                         break
 
-            if matched:
-                conn.execute("UPDATE rules SET hit_count = hit_count + 1 WHERE id = ?", (rule_id,))
+            if not matched_any_term:
+                if "title_contains" in cond and _term_matches_boundary(str(cond["title_contains"]), title_str):
+                    matched_any_term = str(cond["title_contains"]).strip()
+                elif "source" in cond and _term_matches_boundary(str(cond["source"]), source_str):
+                    matched_any_term = str(cond["source"]).strip()
 
-                for act in actions:
-                    if not isinstance(act, dict):
-                        continue
-                    act_type = act.get("action") or act.get("type")
-                    if act_type == "tag":
-                        tag_id = act.get("tag_id")
-                        if not tag_id and act.get("tag_name"):
-                            t_row = conn.execute("SELECT id FROM tags WHERE lower(name) = lower(?)", (str(act["tag_name"]).strip(),)).fetchone()
-                            if t_row:
-                                tag_id = t_row[0] if isinstance(t_row, (tuple, list)) else t_row["id"]
-                        if tag_id:
-                            conn.execute(
-                                "INSERT OR IGNORE INTO article_tags (article_id, tag_id) VALUES (?, ?)",
-                                (article_id, tag_id)
-                            )
-                            # Notification Webhook externe si règle #Prioritaire (tag_id=1) et URL configurée
-                            webhook_url = act.get("webhook_url") or os.environ.get("OPENVEILLE_ALERT_WEBHOOK_URL", "").strip()
-                            if webhook_url and int(tag_id) == 1:
-                                try:
-                                    rule_name = rule[1] if isinstance(rule, (tuple, list)) else rule["name"]
-                                    alert_payload = {
-                                        "text": f"🚨 *[ALERTE SDAT — {rule_name}]*\n📰 *{title}*\n📡 Source : {source_name or 'OSINT'}\n🔑 Cible : {keyword_term or 'N/A'}",
-                                        "article_id": article_id,
-                                        "title": title,
-                                        "source": source_name,
-                                        "rule": rule_name,
-                                    }
-                                    with httpx.Client(timeout=3.0) as wh_client:
-                                        wh_client.post(webhook_url, json=alert_payload)
-                                except Exception as e_wh:
-                                    logger.debug(f"Webhook alerte non délivré : {e_wh}")
-                    elif act_type == "webhook":
+            if not matched_any_term:
+                continue  # Pas de correspondance sur les termes de base
+
+            # 4. Vérification contextuelle 'require_any'
+            req_list = cond.get("require_any") or cond.get("all_with_any") or []
+            matched_req_term = None
+            if isinstance(req_list, list) and req_list:
+                for req_sub in req_list:
+                    req_kw = str(req_sub).strip()
+                    if req_kw and _term_matches_boundary(req_kw, search_text):
+                        matched_req_term = req_kw
+                        break
+                if not matched_req_term:
+                    continue  # Contexte obligatoire absent
+
+            # Construction du terme traçable
+            if matched_req_term:
+                matched_term_str = f"{matched_any_term} + {matched_req_term}"
+            else:
+                matched_term_str = matched_any_term
+
+            # Incrémentation du compteur de hit de la règle
+            conn.execute("UPDATE rules SET hit_count = hit_count + 1 WHERE id = ?", (rule_id,))
+
+            # 5. Exécution des actions
+            for act in actions:
+                if not isinstance(act, dict):
+                    continue
+                act_type = act.get("action") or act.get("type")
+                if act_type == "tag":
+                    tag_id = act.get("tag_id")
+                    if not tag_id and act.get("tag_name"):
+                        t_row = conn.execute("SELECT id FROM tags WHERE lower(name) = lower(?)", (str(act["tag_name"]).strip(),)).fetchone()
+                        if t_row:
+                            tag_id = t_row[0] if isinstance(t_row, (tuple, list)) else t_row["id"]
+                    if tag_id:
+                        conn.execute("""
+                            INSERT INTO article_tags (article_id, tag_id, rule_id, matched_term)
+                            VALUES (?, ?, ?, ?)
+                            ON CONFLICT(article_id, tag_id) DO UPDATE SET
+                                rule_id = COALESCE(excluded.rule_id, article_tags.rule_id),
+                                matched_term = COALESCE(excluded.matched_term, article_tags.matched_term)
+                        """, (article_id, tag_id, rule_id, matched_term_str))
+
+                        # Notification Webhook externe si règle Prioritaire et URL configurée
                         webhook_url = act.get("webhook_url") or os.environ.get("OPENVEILLE_ALERT_WEBHOOK_URL", "").strip()
-                        if webhook_url:
+                        if webhook_url and int(tag_id) == 1:
                             try:
                                 rule_name = rule[1] if isinstance(rule, (tuple, list)) else rule["name"]
                                 alert_payload = {
-                                    "text": f"🚨 *[ALERTE SDAT — {rule_name}]*\n📰 *{title}*\n📡 Source : {source_name or 'OSINT'}",
+                                    "text": f"🚨 *[ALERTE SDAT — {rule_name}]*\n📰 *{title_str}*\n📡 Source : {source_str or 'OSINT'}\n🔑 Détecté : {matched_term_str}",
                                     "article_id": article_id,
-                                    "title": title,
-                                    "source": source_name,
+                                    "title": title_str,
+                                    "source": source_str,
+                                    "rule": rule_name,
+                                    "matched_term": matched_term_str,
                                 }
                                 with httpx.Client(timeout=3.0) as wh_client:
                                     wh_client.post(webhook_url, json=alert_payload)
                             except Exception as e_wh:
-                                logger.debug(f"Webhook action non délivrée : {e_wh}")
-                    elif act_type == "bookmark":
-                        conn.execute("UPDATE articles SET is_bookmarked = 1 WHERE id = ?", (article_id,))
-                    elif act_type == "mark_read":
-                        conn.execute("UPDATE articles SET is_read = 1 WHERE id = ?", (article_id,))
-                    elif act_type in ("exclude", "mute", "delete"):
-                        conn.execute("DELETE FROM articles WHERE id = ?", (article_id,))
-                        matched_any_exclude = True
-                        break
+                                logger.debug(f"Webhook alerte non délivré : {e_wh}")
+                elif act_type == "webhook":
+                    webhook_url = act.get("webhook_url") or os.environ.get("OPENVEILLE_ALERT_WEBHOOK_URL", "").strip()
+                    if webhook_url:
+                        try:
+                            rule_name = rule[1] if isinstance(rule, (tuple, list)) else rule["name"]
+                            alert_payload = {
+                                "text": f"🚨 *[ALERTE SDAT — {rule_name}]*\n📰 *{title_str}*\n📡 Source : {source_str or 'OSINT'}\n🔑 Détecté : {matched_term_str}",
+                                "article_id": article_id,
+                                "title": title_str,
+                                "source": source_str,
+                                "matched_term": matched_term_str,
+                            }
+                            with httpx.Client(timeout=3.0) as wh_client:
+                                wh_client.post(webhook_url, json=alert_payload)
+                        except Exception as e_wh:
+                            logger.debug(f"Webhook action non délivrée : {e_wh}")
+                elif act_type == "bookmark":
+                    conn.execute("UPDATE articles SET is_bookmarked = 1 WHERE id = ?", (article_id,))
+                elif act_type == "mark_read":
+                    conn.execute("UPDATE articles SET is_read = 1 WHERE id = ?", (article_id,))
+                elif act_type in ("exclude", "mute", "delete"):
+                    conn.execute("DELETE FROM articles WHERE id = ?", (article_id,))
+                    matched_any_exclude = True
+                    break
 
             if matched_any_exclude:
                 return False

@@ -27,6 +27,7 @@ from app.database import (
     vacuum_database,
     get_entity_aliases,
     add_entity_alias,
+    delete_entity_alias,
     sanitize_fts_query
 )
 from app.collector import (
@@ -51,6 +52,7 @@ from app.translator import translate_article_to_french, auto_translate_pending_b
 from app.bulletin_engine import (
     generate_sdat_bulletin_docx,
     render_sdat_bulletin_html,
+    render_single_article_fiche_html,
     get_starred_articles_for_bulletin,
     SDAT_RUBRIQUES,
     normalize_rubrique
@@ -131,9 +133,17 @@ async def lifespan(app: FastAPI):
         id="auto_translate_job",
         replace_existing=True
     )
+    # - Résolution du texte intégral en tâche de fond (Google News / résumés courts - V4)
+    scheduler.add_job(
+        process_background_fulltext_batch,
+        trigger="interval",
+        minutes=10,
+        id="background_fulltext_job",
+        replace_existing=True
+    )
 
     scheduler.start()
-    logger.info("Planificateur APScheduler actif (Collecte 45min, Purge 6h, Backup 24h, Vacuum Dimanche 03h00, Auto-Traduction 2min).")
+    logger.info("Planificateur APScheduler actif (Collecte 45min, Purge 6h, Backup 24h, Vacuum Dimanche 03h00, Auto-Traduction 2min, Texte Intégral 10min).")
 
     # Lancement d'une première collecte en tâche de fond au démarrage si la base est vide
     asyncio.create_task(run_sync_all_active_keywords())
@@ -1472,6 +1482,9 @@ async def get_articles(
     bookmarked_only: bool = Query(False, description="Afficher uniquement les articles retenus pour la revue"),
     unread_only: bool = Query(False, description="Afficher uniquement les articles non lus"),
     corroborated_only: bool = Query(False, description="Afficher uniquement les événements corroborés par >= 2 sources"),
+    reliability: Optional[str] = Query(None, description="Filtrer par cotation OTAN (ex: A1, B2, ou 'graded' pour tout article coté)"),
+    has_note: Optional[bool] = Query(None, description="Filtrer les articles avec note d'analyste"),
+    entity: Optional[str] = Query(None, description="Filtrer par entité stratégique détectée"),
     page: int = Query(1, ge=1),
     limit: int = Query(48, ge=1, le=2000)
 ):
@@ -1629,6 +1642,26 @@ async def get_articles(
                 where_clauses.append("(a.title LIKE ? OR a.summary LIKE ? OR a.content_clean LIKE ? OR a.title_fr LIKE ? OR a.content_fr LIKE ?)")
                 params.extend([clean_search, clean_search, clean_search, clean_search, clean_search])
 
+        # 11. Filtre par cotation OTAN (Chantier 5 V4)
+        if reliability and reliability.strip():
+            rel_clean = reliability.strip().upper()
+            if rel_clean in ("GRADED", "ALL", "TRUE"):
+                where_clauses.append("a.reliability_score IS NOT NULL AND trim(a.reliability_score) != ''")
+            else:
+                where_clauses.append("upper(trim(a.reliability_score)) = ?")
+                params.append(rel_clean)
+
+        # 12. Filtre par présence de note d'analyste (Chantier 5 V4)
+        if has_note is True:
+            where_clauses.append("a.analyst_note IS NOT NULL AND trim(a.analyst_note) != ''")
+        elif has_note is False:
+            where_clauses.append("(a.analyst_note IS NULL OR trim(a.analyst_note) = '')")
+
+        # 13. Filtre par entité stratégique (Chantier 5 V4)
+        if entity and entity.strip():
+            where_clauses.append("a.detected_entities_json LIKE ?")
+            params.append(f"%{entity.strip()}%")
+
         where_sql = " AND ".join(where_clauses)
 
         # Comptage total pour la pagination
@@ -1679,9 +1712,10 @@ async def get_articles(
         if article_ids:
             placeholders = ",".join("?" for _ in article_ids)
             tag_rows = conn.execute(f"""
-                SELECT at.article_id, t.id, t.name, t.color
+                SELECT at.article_id, t.id, t.name, t.color, at.rule_id, at.matched_term, r.name as rule_name
                 FROM article_tags at
                 JOIN tags t ON t.id = at.tag_id
+                LEFT JOIN rules r ON r.id = at.rule_id
                 WHERE at.article_id IN ({placeholders})
                 ORDER BY t.name ASC
             """, article_ids).fetchall()
@@ -1690,7 +1724,10 @@ async def get_articles(
                 tags_map.setdefault(tr["article_id"], []).append({
                     "id": tr["id"],
                     "name": tr["name"],
-                    "color": tr["color"]
+                    "color": tr["color"],
+                    "rule_id": tr["rule_id"],
+                    "matched_term": tr["matched_term"],
+                    "rule_name": tr["rule_name"]
                 })
             for it in items:
                 it["tags"] = tags_map.get(it["id"], [])
@@ -1762,11 +1799,12 @@ async def get_article_detail(article_id: int):
         article = dict(row)
         article["published_relative"] = format_relative_date(article.get("published_at", ""))
 
-        # Tags de l'article
+        # Tags de l'article (avec traçabilité d'attribution V4)
         tags_rows = conn.execute("""
-            SELECT t.id, t.name, t.color
+            SELECT t.id, t.name, t.color, at.rule_id, at.matched_term, r.name as rule_name
             FROM tags t
             JOIN article_tags at ON at.tag_id = t.id
+            LEFT JOIN rules r ON r.id = at.rule_id
             WHERE at.article_id = ?
             ORDER BY t.name ASC
         """, (article_id,)).fetchall()
@@ -1989,6 +2027,124 @@ async def update_article_analyst_note(article_id: int, payload: AnalystNotePaylo
         "reliability_score": score_clean,
         "status": "saved",
     }
+
+
+@app.get("/api/articles/{article_id}/fiche")
+async def get_article_fiche_html(article_id: int):
+    """
+    Retourne la Fiche d'Incident / Renseignement unitaire A4 haute fidélité
+    normée pour la Direction Générale de la Police Nationale (DGPN/SDAT).
+    """
+    html_content = render_single_article_fiche_html(article_id)
+    return Response(content=html_content, media_type="text/html; charset=utf-8")
+
+
+async def process_background_fulltext_batch(batch_size: int = 15) -> Dict[str, Any]:
+    """
+    Tâche de fond SDAT V4 :
+    Résout le texte intégral des dépêches (Google News / résumés tronqués < 150 car)
+    par petits lots de 15 dépêches max avec temporisation douce (2s) et arrêt immédiat sur 429.
+    """
+    conn = get_db_connection()
+    try:
+        rows = conn.execute("""
+            SELECT id, title, url, summary, content_clean, image_url, fulltext_attempts
+            FROM articles
+            WHERE fulltext_attempts < 2
+              AND (
+                length(coalesce(content_clean, '')) < 150
+                OR url LIKE '%news.google.com%'
+              )
+            ORDER BY 
+              (is_bookmarked = 1 OR EXISTS (
+                  SELECT 1 FROM article_tags WHERE article_id = articles.id AND tag_id IN (1, 506)
+              )) DESC,
+              published_at DESC
+            LIMIT ?
+        """, (batch_size,)).fetchall()
+        candidates = [dict(r) for r in rows]
+    finally:
+        conn.close()
+
+    if not candidates:
+        logger.debug("Tâche de fond texte intégral : aucune dépêche en attente d'enrichissement.")
+        return {"processed": 0, "success": 0, "candidates": 0}
+
+    logger.info(f"Tâche de fond texte intégral : traitement d'un lot de {len(candidates)} dépêches...")
+    processed = 0
+    success = 0
+    hit_rate_limit = False
+
+    for c in candidates:
+        art_id = c["id"]
+        orig_url = c["url"] or ""
+        orig_sum = c["summary"] or c["title"] or ""
+        orig_img = c["image_url"] or ""
+        old_clean = c["content_clean"] or ""
+        attempts = (c.get("fulltext_attempts") or 0) + 1
+
+        try:
+            final_url, new_content, new_img, reading_time = await enrich_article(orig_url, orig_sum, orig_img)
+            has_better_content = bool(new_content and len(new_content) > max(150, len(old_clean)))
+            final_clean = new_content if has_better_content else (old_clean or orig_sum)
+            now_iso = datetime.now(timezone.utc).isoformat()
+
+            entities_json = detect_article_entities(c["title"] or "", final_clean)
+
+            with get_db_connection() as db:
+                db.execute("""
+                    UPDATE articles
+                    SET url = ?,
+                        original_resolved_url = COALESCE(original_resolved_url, ?),
+                        content_clean = ?,
+                        image_url = COALESCE(?, image_url),
+                        reading_time_min = ?,
+                        detected_entities_json = ?,
+                        fulltext_attempts = ?,
+                        fulltext_resolved_at = ?
+                    WHERE id = ?
+                """, (
+                    final_url,
+                    final_url if final_url != orig_url else None,
+                    final_clean,
+                    new_img,
+                    reading_time,
+                    entities_json,
+                    attempts,
+                    now_iso if has_better_content else None,
+                    art_id
+                ))
+                db.commit()
+
+            processed += 1
+            if has_better_content:
+                success += 1
+                asyncio.create_task(asyncio.to_thread(translate_article_to_french, art_id, True))
+
+            await asyncio.sleep(2.0)
+
+        except httpx.HTTPStatusError as e_http:
+            if e_http.response.status_code == 429:
+                logger.warning(f"Texte intégral : HTTP 429 sur {orig_url[:60]}, interruption du lot.")
+                hit_rate_limit = True
+                break
+        except Exception as e_err:
+            logger.debug(f"Erreur enrichissement dépêche #{art_id}: {e_err}")
+            with get_db_connection() as db:
+                db.execute("UPDATE articles SET fulltext_attempts = ? WHERE id = ?", (attempts, art_id))
+                db.commit()
+            processed += 1
+            await asyncio.sleep(1.0)
+
+    logger.info(f"Tâche de fond texte intégral terminée : {processed} traités, {success} enrichis (429: {hit_rate_limit}).")
+    return {"processed": processed, "success": success, "candidates": len(candidates), "rate_limited": hit_rate_limit}
+
+
+@app.post("/api/admin/resolve-fulltext-batch")
+async def trigger_fulltext_batch(batch_size: int = Query(15, ge=1, le=50)):
+    """Déclenche manuellement un lot de résolution de texte intégral."""
+    result = await process_background_fulltext_batch(batch_size=batch_size)
+    return result
 
 
 @app.post("/api/articles/{article_id}/extract-fulltext")
@@ -2248,10 +2404,44 @@ async def api_list_entity_aliases():
 @app.post("/api/entities/aliases")
 async def api_add_entity_alias(payload: CreateEntityAliasPayload):
     """Ajoute un alias d'entité et recharge le processeur FlashText en direct (Axe 5)."""
-    new_id = add_entity_alias(payload.canonical_name, payload.alias, payload.category, payload.color)
+    entity_dict = add_entity_alias(payload.canonical_name, payload.alias, payload.category, payload.color)
     matcher = get_entity_matcher()
     matcher.reload()
-    return {"id": new_id, "message": f"Alias '{payload.alias}' associé à '{payload.canonical_name}' avec succès."}
+    return {"id": entity_dict["id"], "item": entity_dict, "message": f"Alias '{payload.alias}' associé à '{payload.canonical_name}' avec succès."}
+
+
+@app.delete("/api/entities/aliases/{alias_id}")
+async def api_delete_entity_alias(alias_id: int):
+    """Supprime un alias d'entité et recharge le processeur FlashText."""
+    success = delete_entity_alias(alias_id)
+    if not success:
+        raise HTTPException(status_code=404, detail="Alias d'entité introuvable.")
+    matcher = get_entity_matcher()
+    matcher.reload()
+    return {"status": "deleted", "id": alias_id}
+
+
+@app.post("/api/entities/reindex")
+async def api_reindex_entities(limit: int = Query(500, ge=1, le=2000)):
+    """Ré-exécute la reconnaissance d'entités NER FlashText sur les articles récents."""
+    matcher = get_entity_matcher()
+    matcher.reload()
+    conn = get_db_connection()
+    try:
+        rows = conn.execute(
+            "SELECT id, title, content_clean, summary FROM articles ORDER BY id DESC LIMIT ?",
+            (limit,)
+        ).fetchall()
+        updated = 0
+        for r in rows:
+            text = (r["content_clean"] or r["summary"] or "")
+            ents_json = detect_article_entities(r["title"] or "", text)
+            conn.execute("UPDATE articles SET detected_entities_json = ? WHERE id = ?", (ents_json, r["id"]))
+            updated += 1
+        conn.commit()
+        return {"status": "reindexed", "articles_updated": updated}
+    finally:
+        conn.close()
 
 
 @app.post("/api/sources/telegram/add")

@@ -659,3 +659,369 @@ def render_sdat_bulletin_html(edition: str = "Matinée", custom_date: Optional[s
 </html>
 """
     return html
+
+
+def render_single_article_fiche_html(article_id: int) -> str:
+    """
+    Génère une Fiche d'Incident / Renseignement unitaire A4 haute fidélité
+    normée pour la Direction Générale de la Police Nationale (DGPN/SDAT).
+    Prête pour impression immédiate ou archivage PDF (window.print).
+    """
+    with get_db_connection() as conn:
+        row = conn.execute("""
+            SELECT 
+                a.id, a.title, COALESCE(a.title_fr, a.title) as display_title,
+                a.url, a.source_name, COALESCE(s.source_type, 'presse_indep') as source_type,
+                a.published_at, a.summary, a.content_clean,
+                COALESCE(a.content_fr, a.content_clean, a.summary) as display_content,
+                a.image_url, a.local_image_path, a.is_sanctuarized,
+                a.keyword_term, a.sdat_rubrique, a.bulletin_order,
+                a.detected_entities_json,
+                COALESCE(a.analyst_note, '') as analyst_note,
+                COALESCE(a.reliability_score, '') as reliability_score,
+                COALESCE(a.engine, 'google') as engine,
+                a.created_at
+            FROM articles a
+            LEFT JOIN sources s ON a.source_id = s.id
+            WHERE a.id = ?
+        """, (article_id,)).fetchone()
+
+        if not row:
+            return "<html><body><h1>Fiche d'incident introuvable.</h1></body></html>"
+
+        tags_rows = conn.execute("""
+            SELECT t.name, t.color, at.matched_term, r.name as rule_name
+            FROM tags t
+            JOIN article_tags at ON at.tag_id = t.id
+            LEFT JOIN rules r ON r.id = at.rule_id
+            WHERE at.article_id = ?
+            ORDER BY t.name ASC
+        """, (article_id,)).fetchall()
+        tags = [dict(t) for t in tags_rows]
+
+    art = dict(row)
+    rubrique = normalize_rubrique(art.get("sdat_rubrique"), art.get("keyword_term"))
+    pub_date = (art.get("published_at") or "")[:16].replace("T", " à ")
+    gen_date = datetime.now().strftime("%d/%m/%Y à %H:%M")
+    st_label = SOURCE_TYPE_LABELS.get(art.get("source_type", ""), "Presse")
+
+    # Décodage des entités
+    entities = []
+    if art.get("detected_entities_json"):
+        try:
+            entities = json.loads(art["detected_entities_json"])
+        except Exception:
+            pass
+
+    # Décodage cotation OTAN
+    score = (art.get("reliability_score") or "").upper().strip()
+    score_desc = ""
+    nato_source_map = {
+        "A": "Complètement fiable (aucun doute)",
+        "B": "Généralement fiable (antécédents vérifiés)",
+        "C": "Assez fiable (parfois biaisé)",
+        "D": "Rarement fiable (source douteuse)",
+        "E": "Non fiable (désinformation probable)",
+        "F": "Fiabilité non évaluable"
+    }
+    nato_info_map = {
+        "1": "Recoupée et confirmée par d'autres sources",
+        "2": "Probablement vraie (concordance d'indices)",
+        "3": "Possiblement vraie (non contredite)",
+        "4": "Douteuse (peu plausible)",
+        "5": "Improbable (semble erronée)",
+        "6": "Vérité non évaluable"
+    }
+    if len(score) >= 2:
+        s_part = nato_source_map.get(score[0], "Source qualifiée")
+        i_part = nato_info_map.get(score[1], "Information qualifiée")
+        score_desc = f"{s_part} &bull; {i_part}"
+    elif score:
+        score_desc = "Cotation opérationnelle enregistrée"
+
+    # Badges tags
+    tags_html = ""
+    if tags:
+        badges = []
+        for tg in tags:
+            c = tg.get("color") or "#3b82f6"
+            txt = f"#{tg.get('name')}"
+            if tg.get("matched_term"):
+                txt += f" (⚡ {tg.get('matched_term')})"
+            badges.append(f'<span style="background:{c};color:#fff;padding:2px 8px;border-radius:10px;font-size:11px;font-weight:700;margin-right:6px;">{txt}</span>')
+        tags_html = " ".join(badges)
+
+    # Badges entités
+    ents_html = ""
+    if entities:
+        badges = []
+        for e in entities[:6]:
+            c = e.get("color") or "#475569"
+            badges.append(f'<span style="background:#e2e8f0;color:#0f172a;border-left:3px solid {c};padding:2px 7px;border-radius:3px;font-size:11px;font-weight:600;margin-right:4px;">{e.get("name")}</span>')
+        ents_html = " ".join(badges)
+
+    # Image
+    img_html = ""
+    local_img = art.get("local_image_path")
+    if local_img and os.path.exists(local_img):
+        img_html = f'<div style="text-align:center;margin:14px 0;"><img src="{local_img}" style="max-height:220px;max-width:100%;border-radius:6px;border:1px solid #cbd5e1;" alt="Illustration"></div>'
+    elif art.get("image_url"):
+        img_html = f'<div style="text-align:center;margin:14px 0;"><img src="{art["image_url"]}" style="max-height:220px;max-width:100%;border-radius:6px;border:1px solid #cbd5e1;" alt="Illustration"></div>'
+
+    # Paragraphes du corps
+    body = (art.get("display_content") or "").strip()
+    body_paragraphs = ""
+    if body:
+        paragraphs = [p.strip() for p in body.split("\n") if p.strip()]
+        body_paragraphs = "".join([f'<p style="margin:8px 0;line-height:1.6;font-size:13.5px;text-align:justify;color:#1e293b;">{p}</p>' for p in paragraphs[:12]])
+    else:
+        body_paragraphs = '<p style="font-style:italic;color:#64748b;">Corps complet non disponible ou en attente d\'aspiration.</p>'
+
+    analyst_note = (art.get("analyst_note") or "").strip()
+
+    return f"""<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <title>Fiche SDAT #{art['id']:06d} — {art['display_title'][:60]}</title>
+  <style>
+    @page {{
+      size: A4;
+      margin: 14mm 15mm 15mm 15mm;
+    }}
+    * {{
+      box-sizing: border-box;
+      -webkit-print-color-adjust: exact !important;
+      print-color-adjust: exact !important;
+    }}
+    body {{
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      color: #0f172a;
+      background: #f1f5f9;
+      margin: 0;
+      padding: 20px;
+    }}
+    .fiche-container {{
+      max-width: 820px;
+      margin: 0 auto;
+      background: #fff;
+      padding: 32px 36px;
+      box-shadow: 0 4px 16px rgba(0,0,0,0.1);
+      border-radius: 8px;
+    }}
+    .toolbar {{
+      max-width: 820px;
+      margin: 0 auto 16px auto;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }}
+    .btn {{
+      padding: 9px 18px;
+      border-radius: 6px;
+      font-weight: 700;
+      font-size: 13px;
+      cursor: pointer;
+      border: none;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }}
+    .btn-print {{ background: #1e3a8a; color: #fff; }}
+    .btn-print:hover {{ background: #1d4ed8; }}
+    .btn-back {{ background: #e2e8f0; color: #334155; }}
+    .btn-back:hover {{ background: #cbd5e1; }}
+    .header-table {{
+      width: 100%;
+      border-bottom: 2px solid #0f172a;
+      padding-bottom: 12px;
+      margin-bottom: 16px;
+    }}
+    .republic {{
+      font-size: 13px;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: #0f172a;
+    }}
+    .sdat-title {{
+      font-size: 15px;
+      font-weight: 900;
+      color: #1e3a8a;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      margin-top: 2px;
+    }}
+    .cell-title {{
+      font-size: 12px;
+      font-weight: 700;
+      color: #475569;
+    }}
+    .fiche-badge {{
+      display: inline-block;
+      background: #dc2626;
+      color: #fff;
+      font-weight: 900;
+      font-size: 12px;
+      padding: 4px 12px;
+      border-radius: 4px;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+    }}
+    .ref-box {{
+      text-align: right;
+      font-size: 11.5px;
+      color: #475569;
+    }}
+    .classified-banner {{
+      background: #fee2e2;
+      border: 1px solid #f87171;
+      color: #991b1b;
+      font-size: 11px;
+      font-weight: 800;
+      text-align: center;
+      padding: 4px 0;
+      border-radius: 4px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      margin-bottom: 16px;
+    }}
+    .grid-meta {{
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-radius: 6px;
+      padding: 12px 14px;
+      font-size: 12px;
+      margin-bottom: 16px;
+    }}
+    .meta-item strong {{ color: #1e293b; }}
+    .nato-card {{
+      background: #eff6ff;
+      border: 1px solid #93c5fd;
+      border-left: 5px solid #2563eb;
+      border-radius: 6px;
+      padding: 10px 14px;
+      margin-bottom: 16px;
+    }}
+    .analyst-box {{
+      background: #fefce8;
+      border: 1px solid #fef08a;
+      border-left: 5px solid #eab308;
+      border-radius: 6px;
+      padding: 12px 16px;
+      margin-bottom: 18px;
+    }}
+    .footer-sign {{
+      margin-top: 28px;
+      border-top: 1px dashed #94a3b8;
+      padding-top: 12px;
+      display: flex;
+      justify-content: space-between;
+      font-size: 11px;
+      color: #64748b;
+    }}
+    @media print {{
+      body {{ background: #fff; padding: 0; }}
+      .fiche-container {{ box-shadow: none; padding: 0; max-width: 100%; }}
+      .toolbar {{ display: none !important; }}
+    }}
+  </style>
+</head>
+<body>
+  <div class="toolbar">
+    <button class="btn btn-back" onclick="window.history.back()">← Retour au Desk</button>
+    <button class="btn btn-print" onclick="window.print()">🖨️ Imprimer la Fiche A4 (PDF)</button>
+  </div>
+
+  <div class="fiche-container">
+    <div class="classified-banner">
+      CONFIDENTIEL POLICE NATIONALE &bull; USAGE INTERNE EXCLUSIF &bull; LOI SÛRETÉ NATIONALE
+    </div>
+
+    <table class="header-table">
+      <tr>
+        <td style="vertical-align: top;">
+          <div class="republic">République de Djibouti — Ministère de l'Intérieur</div>
+          <div class="sdat-title">Direction Générale de la Police Nationale &bull; Sous-Direction Anti-Terroriste (SDAT)</div>
+          <div class="cell-title">Cellule de Veille Stratégique &amp; Renseignement Cyber</div>
+        </td>
+        <td style="vertical-align: top; text-align: right;">
+          <span class="fiche-badge">FICHE DE RENSEIGNEMENT</span>
+          <div class="ref-box" style="margin-top: 6px;">
+            Réf : <strong>SDAT-FICHE-{art['id']:06d}</strong><br>
+            Émise le : {gen_date}
+          </div>
+        </td>
+      </tr>
+    </table>
+
+    <div style="font-size: 11.5px; font-weight: 800; color: #1e3a8a; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 4px;">
+      Théâtre : {rubrique}
+    </div>
+    <h1 style="font-size: 20px; font-weight: 900; line-height: 1.3; color: #0f172a; margin: 0 0 10px 0;">
+      {art['display_title']}
+    </h1>
+
+    <div style="margin-bottom: 12px;">
+      {tags_html}
+    </div>
+
+    <div class="grid-meta">
+      <div class="meta-item"><strong>Source :</strong> {art['source_name']} ({st_label})</div>
+      <div class="meta-item"><strong>Horodatage source :</strong> {pub_date}</div>
+      <div class="meta-item"><strong>Moteur d'acquisition :</strong> {art.get('engine', 'google').upper()}</div>
+      <div class="meta-item"><strong>Lien d'origine :</strong> <a href="{art['url']}" target="_blank" rel="noopener" style="color:#2563eb;text-decoration:none;">Accéder à la publication &rarr;</a></div>
+      <div class="meta-item" style="grid-column: span 2;"><strong>Entités clés :</strong> {ents_html or "Non spécifiées"}</div>
+    </div>
+
+    <div class="nato-card">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <div>
+          <span style="font-size:12px;font-weight:800;color:#1e3a8a;text-transform:uppercase;">
+            Cotation Renseignement OTAN (Standard STANAG 2022) :
+          </span>
+          <span style="display:inline-block;background:#1e3a8a;color:#fff;font-weight:900;font-size:13px;padding:2px 8px;border-radius:4px;margin-left:6px;">
+            {score or "NON COTÉ"}
+          </span>
+        </div>
+      </div>
+      <div style="font-size:11.5px;color:#334155;margin-top:4px;">
+        {score_desc or "Aucune cotation d'indice n'a encore été attribuée à cette source."}
+      </div>
+    </div>
+
+    <div class="analyst-box">
+      <div style="font-size:12.5px;font-weight:900;color:#854d0e;text-transform:uppercase;letter-spacing:0.04em;margin-bottom:4px;">
+        📝 Évaluation Analytique &amp; Synthèse de l'Officier de Veille
+      </div>
+      <div style="font-size:13.5px;color:#1c1917;line-height:1.5;">
+        {analyst_note or "<em>Aucune observation particulière consignée par l'analyste.</em>"}
+      </div>
+    </div>
+
+    {img_html}
+
+    <div style="margin-top:14px;">
+      <div style="font-size:12.5px;font-weight:900;color:#1e3a8a;text-transform:uppercase;letter-spacing:0.04em;border-bottom:1px solid #cbd5e1;padding-bottom:4px;margin-bottom:8px;">
+        📄 Compte-Rendu Intégral des Faits
+      </div>
+      {body_paragraphs}
+    </div>
+
+    <div class="footer-sign">
+      <div>
+        Édité souverainement par OpenVeille Desk &bull; Cellule SDAT<br>
+        Document confidentiel soumis au secret professionnel
+      </div>
+      <div style="text-align:right;">
+        Visa de l'Officier de Veille :<br>
+        <span style="display:inline-block;width:120px;border-bottom:1px solid #475569;margin-top:14px;"></span>
+      </div>
+    </div>
+  </div>
+</body>
+</html>"""
