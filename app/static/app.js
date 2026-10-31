@@ -341,6 +341,17 @@ document.addEventListener("DOMContentLoaded", () => {
     }, 4500);
   }
 
+  // Fonction utilitaire d'échappement HTML anti-XSS
+  function escapeHtml(str) {
+    if (str === null || str === undefined) return "";
+    return String(str)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#039;");
+  }
+
   // --------------------------------------------------------------------------
   // 1.5. MODAL DE CONFIRMATION UNIVERSELLE (TACTILE & DESKTOP)
   // --------------------------------------------------------------------------
@@ -6182,8 +6193,8 @@ document.addEventListener("DOMContentLoaded", () => {
       });
 
     } catch (e) {
-      console.error(e);
-      sdatStarredArticlesList.innerHTML = "<div style='color:#ef4444; padding:20px;'>Erreur lors de la récupération des articles.</div>";
+      console.error("Erreur lors de la récupération des articles du bulletin:", e);
+      sdatStarredArticlesList.innerHTML = `<div style='color:#ef4444; padding:20px;'>Erreur lors de la récupération des articles : ${escapeHtml(e.message || String(e))}</div>`;
     }
   }
 
