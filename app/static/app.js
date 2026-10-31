@@ -101,6 +101,8 @@ document.addEventListener("DOMContentLoaded", () => {
   const readerPaneTranslateBtn = document.getElementById("readerPaneTranslateBtn");
   const readerPaneTranslateText = document.getElementById("readerPaneTranslateText");
   const readerPaneTtsBtn = document.getElementById("readerPaneTtsBtn");
+  const readerCopyFlashBtn = document.getElementById("readerCopyFlashBtn");
+  const readerCopyFlashText = document.getElementById("readerCopyFlashText");
   const readerPaneTopSourceBtn = document.getElementById("readerPaneTopSourceBtn");
   const readerPaneZenBtn = document.getElementById("readerPaneZenBtn");
   const readerPaneCloseBtn = document.getElementById("readerPaneCloseBtn");
@@ -1550,6 +1552,8 @@ document.addEventListener("DOMContentLoaded", () => {
     const theaterMeta = {
       "Djibouti": { flag: "🇩🇯", label: "Djibouti", color: "#1d4ed8" },
       "Éthiopie": { flag: "🇪🇹", label: "Éthiopie", color: "#d97706" },
+      "Érythrée": { flag: "🇪🇷", label: "Érythrée", color: "#06b6d4" },
+      "Eritrea": { flag: "🇪🇷", label: "Érythrée", color: "#06b6d4" },
       "Somalie": { flag: "🇸🇴", label: "Somalie", color: "#059669" },
       "Somaliland": { flag: "🇸🇴", label: "Somaliland", color: "#ec4899" },
       "Yémen": { flag: "🇾🇪", label: "Yémen", color: "#dc2626" },
@@ -1585,6 +1589,16 @@ document.addEventListener("DOMContentLoaded", () => {
       sancBadge.innerHTML = "💾 Local";
       sancBadge.title = "Image archivée localement";
       badgeOverlay.appendChild(sancBadge);
+    }
+
+    // Badge de recoupement multi-sources (Story Clustering)
+    if (art.corroborated_count && art.corroborated_count >= 2) {
+      const clusterBadge = document.createElement("span");
+      clusterBadge.className = "badge-sanctuarized";
+      clusterBadge.style.cssText = "background: rgba(16, 185, 129, 0.9); color: #fff; font-weight: 700; margin-left: 4px;";
+      clusterBadge.textContent = `🔗 ${art.corroborated_count} sources`;
+      clusterBadge.title = `Information recoupée par ${art.corroborated_count} sources distinctes`;
+      badgeOverlay.appendChild(clusterBadge);
     }
 
     // Bouton ⭐ Favori / Revue de presse
@@ -1713,7 +1727,7 @@ document.addEventListener("DOMContentLoaded", () => {
       ? (art.summary || "Consultez l'article pour le point complet.")
       : (showFr && art.content_fr ? (art.content_fr.slice(0, 200) + '...') : (art.summary || "Consultez l'article pour le point complet."));
 
-    // Entités détectées (Axe 5)
+    // Entités détectées (Axe 5) — Cliquables pour filtrer en 1 clic
     if (art.detected_entities_json) {
       try {
         const ents = JSON.parse(art.detected_entities_json);
@@ -1724,7 +1738,18 @@ document.addEventListener("DOMContentLoaded", () => {
             const entChip = document.createElement("span");
             entChip.className = "card-entity-chip";
             entChip.textContent = ent.name;
+            entChip.title = `Cliquer pour filtrer toutes les dépêches mentionnant « ${ent.name} »`;
+            entChip.style.cursor = "pointer";
             if (ent.color) entChip.style.borderColor = ent.color;
+            entChip.addEventListener("click", (ev) => {
+              ev.stopPropagation();
+              const qTerm = ent.name.includes("/") ? ent.name.split("/")[0].trim() : ent.name;
+              state.search = `"${qTerm}"`;
+              if (searchInput) searchInput.value = state.search;
+              if (clearSearchBtn) clearSearchBtn.style.display = "block";
+              showToast(`Filtre entité activé : ${ent.name}`, "info");
+              loadArticles(true);
+            });
             entRow.appendChild(entChip);
           });
           body.appendChild(entRow);
@@ -1975,9 +2000,18 @@ document.addEventListener("DOMContentLoaded", () => {
         if (artF) toggleArticleTranslation(artF.id);
         break;
 
+      case "c": // Copier Fiche Flash Renseignement
+        e.preventDefault();
+        const artC = state.activeArticle || getActiveCardArticle();
+        if (artC) copyFlashIntelNote(artC);
+        break;
+
       case "[": // Masquer / Afficher barre latérale
         e.preventDefault();
-        if (inoreaderSidebar) inoreaderSidebar.classList.toggle("collapsed");
+        if (inoreaderSidebar) {
+          const isCollapsed = inoreaderSidebar.classList.toggle("collapsed");
+          try { localStorage.setItem("openveille_sidebar_collapsed", isCollapsed ? "1" : "0"); } catch (err) {}
+        }
         break;
 
       case "v": // Ouvrir source originale dans un nouvel onglet
@@ -2359,6 +2393,7 @@ document.addEventListener("DOMContentLoaded", () => {
   // Ouverture instantanée et ergonomique de la dépêche dans le volet latéral (3e colonne)
   async function openReaderPane(articleId) {
     try {
+      stopTextToSpeech();
       const resp = await fetch(`/api/articles/${articleId}`);
       if (!resp.ok) throw new Error("Article introuvable");
       const art = await resp.json();
@@ -2426,7 +2461,17 @@ document.addEventListener("DOMContentLoaded", () => {
                 const chip = document.createElement("span");
                 chip.className = "reader-tag-chip";
                 chip.style.backgroundColor = ent.color || "#475569";
+                chip.style.cursor = "pointer";
+                chip.title = `Cliquer pour filtrer toutes les dépêches mentionnant « ${ent.name} »`;
                 chip.textContent = `⚡ ${ent.name}`;
+                chip.addEventListener("click", () => {
+                  const qTerm = ent.name.includes("/") ? ent.name.split("/")[0].trim() : ent.name;
+                  state.search = `"${qTerm}"`;
+                  if (searchInput) searchInput.value = state.search;
+                  if (clearSearchBtn) clearSearchBtn.style.display = "block";
+                  showToast(`Filtre entité activé : ${ent.name}`, "info");
+                  loadArticles(true);
+                });
                 readerPaneTagsWrap.appendChild(chip);
               });
             }
@@ -2589,6 +2634,46 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
+  async function copyFlashIntelNote(art) {
+    if (!art) return;
+    const titleVf = art.title_fr || art.title || "Sans titre";
+    const theater = art.sdat_rubrique || art.keyword_term || "VEILLE GÉOPOLITIQUE";
+    const src = art.source_name || "Presse";
+    const pubDate = (art.published_at || "").slice(0, 16).replace("T", " ");
+    let entList = "";
+    if (art.detected_entities_json) {
+      try {
+        const parsedEnts = JSON.parse(art.detected_entities_json);
+        if (Array.isArray(parsedEnts) && parsedEnts.length > 0) {
+          entList = `\n🎯 Acteurs/Zones : ${parsedEnts.map(e => e.name).join(", ")}`;
+        }
+      } catch (e) {}
+    }
+    const rawBody = (art.content_fr || art.content_clean || art.summary || "").trim();
+    const shortSummary = rawBody.length > 340 ? rawBody.slice(0, 340).trim() + "..." : rawBody;
+    const cleanUrl = getCleanArticleUrl(art.url || "");
+
+    const flashText = `📌 [${theater.toUpperCase()} — ${src}]\n*${titleVf}*\n🕒 ${pubDate}${entList}\n\n📝 ${shortSummary}\n🔗 ${cleanUrl}`;
+
+    try {
+      await navigator.clipboard.writeText(flashText);
+      if (readerCopyFlashText) {
+        readerCopyFlashText.textContent = "Copié ✓";
+        setTimeout(() => { readerCopyFlashText.textContent = "Fiche Flash"; }, 2000);
+      }
+      showToast("📋 Fiche Flash copiée dans le presse-papiers !", "success");
+    } catch (err) {
+      showToast("Impossible de copier dans le presse-papiers", "error");
+    }
+  }
+
+  if (readerCopyFlashBtn) {
+    readerCopyFlashBtn.addEventListener("click", () => {
+      const art = state.activeArticle || getActiveCardArticle();
+      if (art) copyFlashIntelNote(art);
+    });
+  }
+
   // Attribution d'un Tag à un Article
   async function openAssignTagModal(articleId) {
     if (!articleId) return;
@@ -2730,6 +2815,8 @@ document.addEventListener("DOMContentLoaded", () => {
       const folderFlagByName = {
         "Djibouti": "🇩🇯",
         "Éthiopie": "🇪🇹",
+        "Érythrée": "🇪🇷",
+        "Eritrea": "🇪🇷",
         "Somalie": "🇸🇴",
         "Somaliland": "🇸🇴",
         "Somalie & Somaliland": "🇸🇴",
@@ -3750,16 +3837,27 @@ document.addEventListener("DOMContentLoaded", () => {
       const tdCriteria = document.createElement("td");
       try {
         const cond = typeof rule.conditions_json === "string" ? JSON.parse(rule.conditions_json) : rule.conditions_json;
-        tdCriteria.textContent = `keyword: "${cond.keyword || cond.title_contains || ""}"`;
+        if (cond.any && Array.isArray(cond.any)) {
+          tdCriteria.textContent = `Mots-clés : ${cond.any.slice(0, 5).join(", ")}${cond.any.length > 5 ? "..." : ""}`;
+        } else {
+          tdCriteria.textContent = `Mot-clé : "${cond.keyword || cond.title_contains || ""}"`;
+        }
       } catch (e) {
         tdCriteria.textContent = "-";
       }
 
       const tdAction = document.createElement("td");
       try {
-        const act = typeof rule.actions_json === "string" ? JSON.parse(rule.actions_json) : rule.actions_json;
-        const actLabels = { tag: `🏷️ #${act.tag_name || ""}`, bookmark: "⭐ Revue", mark_read: "✓ Marquer lu", exclude: "🚫 Exclure" };
-        tdAction.textContent = actLabels[act.type] || act.type;
+        const actRaw = typeof rule.actions_json === "string" ? JSON.parse(rule.actions_json) : rule.actions_json;
+        const act = Array.isArray(actRaw) ? (actRaw[0] || {}) : (actRaw || {});
+        const aType = act.action || act.type || "";
+        let tagDisplay = act.tag_name || "";
+        if (!tagDisplay && act.tag_id) {
+          const foundTag = (state.tags || []).find(t => String(t.id) === String(act.tag_id));
+          tagDisplay = foundTag ? foundTag.name : `Tag #${act.tag_id}`;
+        }
+        const actLabels = { tag: `🏷️ #${tagDisplay}`, bookmark: "⭐ Revue", mark_read: "✓ Marquer lu", exclude: "🚫 Exclure" };
+        tdAction.textContent = actLabels[aType] || aType;
       } catch (e) {
         tdAction.textContent = "-";
       }
@@ -3865,10 +3963,20 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
-  // Écouteurs de la barre latérale Inoreader
+  // Écouteurs de la barre latérale Inoreader (avec persistance localStorage)
+  if (inoreaderSidebar) {
+    try {
+      if (localStorage.getItem("openveille_sidebar_collapsed") === "1") {
+        inoreaderSidebar.classList.add("collapsed");
+      }
+    } catch (e) {}
+  }
   if (sidebarToggleBtn && inoreaderSidebar) {
     sidebarToggleBtn.addEventListener("click", () => {
-      inoreaderSidebar.classList.toggle("collapsed");
+      const isCollapsed = inoreaderSidebar.classList.toggle("collapsed");
+      try {
+        localStorage.setItem("openveille_sidebar_collapsed", isCollapsed ? "1" : "0");
+      } catch (e) {}
     });
   }
   if (navAllFeeds) {

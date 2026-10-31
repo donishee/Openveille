@@ -984,11 +984,13 @@ async def list_folders():
 
             # Règles de correspondance historique si pas de mots-clés explicitement liés
             if "Corne" in f_name_clean:
-                kw_terms.update(['Djibouti', 'Éthiopie', 'Somalie', 'Somaliland', "Corne de l'Afrique"])
+                kw_terms.update(['Djibouti', 'Éthiopie', 'Érythrée', 'Eritrea', 'Somalie', 'Somaliland', "Corne de l'Afrique"])
             elif "Djibouti" in f_name_clean:
                 kw_terms.add('Djibouti')
             elif "Éthiopie" in f_name_clean or "Ethiopie" in f_name_clean:
                 kw_terms.update(['Éthiopie', 'Tigré', 'Amhara'])
+            elif "Érythrée" in f_name_clean or "Erythree" in f_name_clean or "Eritrea" in f_name_clean:
+                kw_terms.update(['Érythrée', 'Eritrea'])
             elif "Somaliland" in f_name_clean and "Somalie" not in f_name_clean:
                 kw_terms.add('Somaliland')
             elif "Somalie" in f_name_clean or "Somalia" in f_name_clean:
@@ -1551,11 +1553,13 @@ async def get_articles(
                     kw_terms.add(kr["term"])
 
                 if "Corne" in f_name_clean:
-                    kw_terms.update(['Djibouti', 'Éthiopie', 'Somalie', 'Somaliland', "Corne de l'Afrique"])
+                    kw_terms.update(['Djibouti', 'Éthiopie', 'Érythrée', 'Eritrea', 'Somalie', 'Somaliland', "Corne de l'Afrique"])
                 elif "Djibouti" in f_name_clean:
                     kw_terms.add('Djibouti')
                 elif "Éthiopie" in f_name_clean or "Ethiopie" in f_name_clean:
                     kw_terms.update(['Éthiopie', 'Tigré', 'Amhara'])
+                elif "Érythrée" in f_name_clean or "Erythree" in f_name_clean or "Eritrea" in f_name_clean:
+                    kw_terms.update(['Érythrée', 'Eritrea'])
                 elif "Somaliland" in f_name_clean and "Somalie" not in f_name_clean:
                     kw_terms.add('Somaliland')
                 elif "Somalie" in f_name_clean or "Somalia" in f_name_clean:
@@ -1687,6 +1691,26 @@ async def get_articles(
         else:
             for it in items:
                 it["tags"] = []
+
+        # Calcul de recoupement multi-sources (Story Clustering) au sein du lot retourné
+        _stop_cluster = {"dans", "pour", "avec", "plus", "sont", "cette", "après", "contre", "entre", "vers", "from", "with", "that", "this", "have", "over", "after", "into", "their", "about"}
+        item_token_sets = []
+        for it in items:
+            raw_t = (it.get("title_fr") or it.get("title") or "").lower()
+            toks = {w for w in re.findall(r"[a-z\u00c0-\u017f]{4,}", raw_t) if w not in _stop_cluster}
+            item_token_sets.append(toks)
+
+        for idx_a, it_a in enumerate(items):
+            toks_a = item_token_sets[idx_a]
+            corroborated_sources = {it_a.get("source_name") or "Presse"}
+            if len(toks_a) >= 2:
+                for idx_b, it_b in enumerate(items):
+                    if idx_a == idx_b:
+                        continue
+                    toks_b = item_token_sets[idx_b]
+                    if len(toks_a.intersection(toks_b)) >= 3:
+                        corroborated_sources.add(it_b.get("source_name") or "Presse")
+            it_a["corroborated_count"] = len(corroborated_sources)
 
         total_pages = max(1, (total_items + limit - 1) // limit)
 

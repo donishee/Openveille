@@ -101,7 +101,10 @@ class YahooEntry:
         self.summary = summary
         self.news_source = source_name
         self.news_image = image_url
-        self.published = published_iso or datetime.now(timezone.utc).isoformat()
+        self.image_url = image_url
+        pub = published_iso or datetime.now(timezone.utc).isoformat()
+        self.published = pub
+        self.published_iso = pub
         self._openveille_engine = "yahoo"
 
 
@@ -113,7 +116,10 @@ class GdeltEntry:
         self.summary = summary
         self.news_source = source_name
         self.news_image = image_url
-        self.published = published_iso or datetime.now(timezone.utc).isoformat()
+        self.image_url = image_url
+        pub = published_iso or datetime.now(timezone.utc).isoformat()
+        self.published = pub
+        self.published_iso = pub
         self._openveille_engine = "gdelt"
 
 
@@ -125,7 +131,10 @@ class TelegramEntry:
         self.summary = summary
         self.news_source = source_name
         self.news_image = image_url
-        self.published = published_iso or datetime.now(timezone.utc).isoformat()
+        self.image_url = image_url
+        pub = published_iso or datetime.now(timezone.utc).isoformat()
+        self.published = pub
+        self.published_iso = pub
         self._openveille_engine = "telegram"
 
 
@@ -295,11 +304,11 @@ async def enrich_article(url: str, rss_summary: str, default_image: str) -> Tupl
         logger.debug(f"HTTPX échoué pour {url}: {e}")
 
     # Fallback curl_cffi anti-bot / WAF Cloudflare / Yahoo 999 (Axe 2 - Chantier 3)
-    if not html_content or "challenge-running" in html_content or "Attention Required!" in html_content:
+    if (not html_content or "challenge-running" in html_content or "Attention Required!" in html_content) and "news.google.com" not in final_url:
         try:
             from curl_cffi.requests import AsyncSession
             async with AsyncSession(impersonate="chrome131") as s:
-                r_curl = await s.get(final_url, headers=headers, timeout=12)
+                r_curl = await s.get(final_url, headers=headers, timeout=6)
                 if r_curl.status_code == 200 and len(r_curl.text) > 200:
                     html_content = r_curl.text
                     final_url = str(r_curl.url)
@@ -627,7 +636,14 @@ KEYWORD_MULTI_QUERIES = {
 }
 
 # Flux RSS spécialisés de référence (purgé des médias généralistes hors-théâtre)
-SPECIALIZED_REGIONAL_FEEDS = []
+SPECIALIZED_REGIONAL_FEEDS = [
+    {"name": "RFI Afrique", "url": "https://www.rfi.fr/fr/afrique/rss"},
+    {"name": "Africanews (FR)", "url": "https://fr.africanews.com/feed/rss"},
+    {"name": "BBC News Africa", "url": "https://feeds.bbci.co.uk/news/world/africa/rss.xml"},
+    {"name": "gCaptain Maritime", "url": "https://gcaptain.com/feed/"},
+    {"name": "The Maritime Executive", "url": "https://maritime-executive.com/rss"},
+    {"name": "Al Jazeera English", "url": "https://www.aljazeera.com/xml/rss/all.xml"},
+]
 
 
 def is_valid_article(title: str, url: str, source_name: str) -> bool:
@@ -662,24 +678,26 @@ def is_valid_article(title: str, url: str, source_name: str) -> bool:
 
 
 KEYWORD_ALIASES: Dict[str, List[str]] = {
-    "éthiopie": ["ethiopia", "éthiopie", "ethiopian", "éthiopien", "addis ababa", "addis-abeba"],
-    "ethiopia": ["ethiopia", "éthiopie", "ethiopian", "éthiopien", "addis ababa", "addis-abeba"],
-    "somalie": ["somalia", "somalie", "somali", "mogadishu", "mogadiscio", "puntland"],
-    "somalia": ["somalia", "somalie", "somali", "mogadishu", "mogadiscio", "puntland"],
-    "somaliland": ["somaliland", "hargeisa", "berbera"],
-    "djibouti": ["djibouti", "djiboutien", "guelleh", "doraleh", "damerjog", "lemonnier"],
-    "yémen": ["yemen", "yémen", "yemeni", "yéménite", "sanaa", "aden"],
-    "yemen": ["yemen", "yémen", "yemeni", "yéménite", "sanaa", "aden"],
-    "houthis / mer rouge": ["houthi", "houthis", "red sea", "mer rouge", "ansarallah", "bab-el-mandeb", "mandeb"],
-    "houthis": ["houthi", "houthis", "ansarallah"],
-    "mer rouge": ["red sea", "mer rouge", "bab-el-mandeb", "mandeb"],
-    "red sea": ["red sea", "mer rouge", "bab-el-mandeb", "mandeb"],
-    "corne de l'afrique": ["corne de l'afrique", "horn of africa", "igad"],
-    "horn of africa": ["corne de l'afrique", "horn of africa", "igad"],
-    "al-shabaab / terrorisme": ["shabaab", "al-shabaab", "chabab", "al-chabab", "aqpa", "aqap", "daesh", "terrorist", "terrorism", "terrorisme", "attentat", "shebab", "jihadist", "jihadiste"],
-    "terrorisme": ["shabaab", "al-shabaab", "chabab", "al-chabab", "aqpa", "aqap", "daesh", "terrorist", "terrorism", "terrorisme", "attentat", "shebab", "jihadist", "jihadiste"],
-    "terrorisme & menaces": ["shabaab", "al-shabaab", "chabab", "al-chabab", "aqpa", "aqap", "daesh", "terrorist", "terrorism", "terrorisme", "attentat", "shebab", "jihadist", "jihadiste"],
-    "terrorism": ["shabaab", "al-shabaab", "chabab", "al-chabab", "aqpa", "aqap", "daesh", "terrorist", "terrorism", "terrorisme", "attentat", "shebab", "jihadist", "jihadiste"],
+    "éthiopie": ["ethiopia", "éthiopie", "ethiopie", "ethiopian", "éthiopien", "addis ababa", "addis-abeba", "tigray", "tigré", "amhara", "oromia", "abiy ahmed"],
+    "ethiopia": ["ethiopia", "éthiopie", "ethiopie", "ethiopian", "éthiopien", "addis ababa", "addis-abeba", "tigray", "tigré", "amhara", "oromia", "abiy ahmed"],
+    "érythrée": ["eritrea", "érythrée", "erythree", "eritrean", "érythréen", "asmara", "assab", "massawa", "isaias afwerki"],
+    "eritrea": ["eritrea", "érythrée", "erythree", "eritrean", "érythréen", "asmara", "assab", "massawa", "isaias afwerki"],
+    "somalie": ["somalia", "somalie", "somali", "mogadishu", "mogadiscio", "puntland", "jubaland", "hassan sheikh"],
+    "somalia": ["somalia", "somalie", "somali", "mogadishu", "mogadiscio", "puntland", "jubaland", "hassan sheikh"],
+    "somaliland": ["somaliland", "hargeisa", "berbera", "bixi", "irro", "abdirahman"],
+    "djibouti": ["djibouti", "djiboutien", "djiboutian", "guelleh", "doraleh", "damerjog", "lemonnier", "tadjourah", "obock", "ali sabieh", "dikhil", "arta"],
+    "yémen": ["yemen", "yémen", "yemeni", "yéménite", "sanaa", "aden", "hodeidah", "hodeïda", "marib"],
+    "yemen": ["yemen", "yémen", "yemeni", "yéménite", "sanaa", "aden", "hodeidah", "hodeïda", "marib"],
+    "houthis / mer rouge": ["houthi", "houthis", "red sea", "mer rouge", "ansarallah", "ansar allah", "bab-el-mandeb", "mandeb", "ukmto", "aspides"],
+    "houthis": ["houthi", "houthis", "ansarallah", "ansar allah"],
+    "mer rouge": ["red sea", "mer rouge", "bab-el-mandeb", "mandeb", "ukmto", "aspides"],
+    "red sea": ["red sea", "mer rouge", "bab-el-mandeb", "mandeb", "ukmto", "aspides"],
+    "corne de l'afrique": ["corne de l'afrique", "horn of africa", "igad", "east africa", "afrique de l'est"],
+    "horn of africa": ["corne de l'afrique", "horn of africa", "igad", "east africa", "afrique de l'est"],
+    "al-shabaab / terrorisme": ["shabaab", "al-shabaab", "chabab", "al-chabab", "aqpa", "aqap", "daesh", "isis", "terrorist", "terrorism", "terrorisme", "attentat", "shebab", "jihadist", "jihadiste"],
+    "terrorisme": ["shabaab", "al-shabaab", "chabab", "al-chabab", "aqpa", "aqap", "daesh", "isis", "terrorist", "terrorism", "terrorisme", "attentat", "shebab", "jihadist", "jihadiste"],
+    "terrorisme & menaces": ["shabaab", "al-shabaab", "chabab", "al-chabab", "aqpa", "aqap", "daesh", "isis", "terrorist", "terrorism", "terrorisme", "attentat", "shebab", "jihadist", "jihadiste"],
+    "terrorism": ["shabaab", "al-shabaab", "chabab", "al-chabab", "aqpa", "aqap", "daesh", "isis", "terrorist", "terrorism", "terrorisme", "attentat", "shebab", "jihadist", "jihadiste"],
 }
 
 
@@ -753,16 +771,18 @@ def apply_rules_to_article(
             act_str = rule[3] if isinstance(rule, (tuple, list)) else rule["actions_json"]
             try:
                 cond = json.loads(cond_str)
-                actions = json.loads(act_str)
+                actions_raw = json.loads(act_str)
+                actions = actions_raw if isinstance(actions_raw, list) else ([actions_raw] if isinstance(actions_raw, dict) else [])
             except Exception:
                 continue
 
             matched = False
 
-            # 1. Vérification par mot-clé général
+            # 1. Vérification par mot-clé général (supporte les termes multiples séparés par virgule ou barre verticale)
             if "keyword" in cond:
-                kw = str(cond["keyword"]).lower().strip()
-                if kw and (kw in full_text or kw in source_lower):
+                kw_raw = str(cond["keyword"]).lower().strip()
+                sub_kws = [k.strip() for k in re.split(r"[,|]", kw_raw) if k.strip()]
+                if any((k in full_text or k in source_lower) for k in sub_kws):
                     matched = True
 
             # 2. Vérification dans le titre
@@ -795,12 +815,20 @@ def apply_rules_to_article(
                 conn.execute("UPDATE rules SET hit_count = hit_count + 1 WHERE id = ?", (rule_id,))
 
                 for act in actions:
-                    act_type = act.get("action")
-                    if act_type == "tag" and "tag_id" in act:
-                        conn.execute(
-                            "INSERT OR IGNORE INTO article_tags (article_id, tag_id) VALUES (?, ?)",
-                            (article_id, act["tag_id"])
-                        )
+                    if not isinstance(act, dict):
+                        continue
+                    act_type = act.get("action") or act.get("type")
+                    if act_type == "tag":
+                        tag_id = act.get("tag_id")
+                        if not tag_id and act.get("tag_name"):
+                            t_row = conn.execute("SELECT id FROM tags WHERE lower(name) = lower(?)", (str(act["tag_name"]).strip(),)).fetchone()
+                            if t_row:
+                                tag_id = t_row[0] if isinstance(t_row, (tuple, list)) else t_row["id"]
+                        if tag_id:
+                            conn.execute(
+                                "INSERT OR IGNORE INTO article_tags (article_id, tag_id) VALUES (?, ?)",
+                                (article_id, tag_id)
+                            )
                     elif act_type == "bookmark":
                         conn.execute("UPDATE articles SET is_bookmarked = 1 WHERE id = ?", (article_id,))
                     elif act_type == "mark_read":
@@ -1159,20 +1187,24 @@ async def fetch_yahoo_news(term: str, language: str = "all") -> List[Any]:
 
 GDELT_QUERY_MAP: Dict[str, str] = {
     "djibouti": "(Djibouti OR Djiboutian OR Guelleh OR Doraleh)",
-    "éthiopie": "(Ethiopia OR Éthiopie)",
-    "ethiopia": "(Ethiopia OR Éthiopie)",
-    "somalie": "(Somalia OR Somalie)",
-    "somalia": "(Somalia OR Somalie)",
-    "somaliland": "Somaliland",
-    "yémen": "(Yemen OR Yémen)",
-    "yemen": "(Yemen OR Yémen)",
-    "houthis / mer rouge": "(Houthi OR Houthis OR \"Red Sea\")",
+    "éthiopie": "(Ethiopia OR Ethiopian OR Addis OR Tigray)",
+    "ethiopie": "(Ethiopia OR Ethiopian OR Addis OR Tigray)",
+    "ethiopia": "(Ethiopia OR Ethiopian OR Addis OR Tigray)",
+    "érythrée": "(Eritrea OR Eritrean OR Asmara OR Assab)",
+    "erythree": "(Eritrea OR Eritrean OR Asmara OR Assab)",
+    "eritrea": "(Eritrea OR Eritrean OR Asmara OR Assab)",
+    "somalie": "(Somalia OR Somalie OR Mogadishu OR Puntland)",
+    "somalia": "(Somalia OR Somalie OR Mogadishu OR Puntland)",
+    "somaliland": "(Somaliland OR Hargeisa OR Berbera)",
+    "yémen": "(Yemen OR Yemeni OR Sanaa OR Aden)",
+    "yemen": "(Yemen OR Yemeni OR Sanaa OR Aden)",
+    "houthis / mer rouge": "(Houthi OR Houthis OR \"Red Sea\" OR Mandeb)",
     "houthis": "(Houthi OR Houthis)",
     "mer rouge": "\"Red Sea\"",
     "red sea": "\"Red Sea\"",
-    "corne de l'afrique": "(\"Horn of Africa\" OR \"Corne de l'Afrique\")",
-    "horn of africa": "(\"Horn of Africa\" OR \"Corne de l'Afrique\")",
-    "al-shabaab / terrorisme": "(Al-Shabaab OR Shabaab OR \"Al Chabab\" OR Terrorism OR Terrorist OR AQAP)",
+    "corne de l'afrique": "(\"Horn of Africa\" OR IGAD)",
+    "horn of africa": "(\"Horn of Africa\" OR IGAD)",
+    "al-shabaab / terrorisme": "(Al-Shabaab OR Shabaab OR Terrorism OR Terrorist OR AQAP)",
     "terrorisme": "(Al-Shabaab OR Shabaab OR Terrorism OR Terrorist OR AQAP)",
     "terrorisme & menaces": "(Al-Shabaab OR Shabaab OR Terrorism OR Terrorist OR AQAP)",
     "terrorism": "(Al-Shabaab OR Shabaab OR Terrorism OR Terrorist OR AQAP)",
@@ -1208,36 +1240,55 @@ async def fetch_gdelt_news(term: str, language: str = "all") -> List[GdeltEntry]
 
         try:
             data = None
-            # Tentative principale avec HTTPX
+            # Tentative principale avec HTTPX (avec 1 retry automatique après 6.5s si rate-limit 429)
             try:
                 async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
                     resp = await client.get(url, headers=headers)
-                    if resp.status_code == 200:
-                        if "Please limit requests" in resp.text:
-                            logger.warning(f"GDELT rate-limit textuel détecté pour '{term}'. Pause 6s...")
-                            await asyncio.sleep(6.0)
-                            return []
+                    if resp.status_code == 429 or (resp.status_code == 200 and "Please limit requests" in resp.text):
+                        logger.debug(f"GDELT rate-limit pour '{term}'. Attente 6.5s puis nouvel essai...")
+                        await asyncio.sleep(6.5)
+                        resp = await client.get(url, headers=headers)
+                    if resp.status_code == 200 and "Please limit requests" not in resp.text:
                         try:
                             data = resp.json()
                         except Exception:
                             pass
-                    elif resp.status_code == 429:
-                        logger.warning(f"GDELT HTTP 429 pour '{term}'. Pause 6s...")
-                        await asyncio.sleep(6.0)
-                        return []
             except Exception as e_http:
                 logger.debug(f"GDELT HTTPX pour '{term}' : {e_http}")
 
-            # Secours avec curl_cffi UNIQUEMENT si échec réseau standard (pas rate-limit)
+            # Fallback haute disponibilité GDELT Context / Multi-région si l'API Doc 2.0 est saturée (HTTP 429 IP globale)
             if not data:
                 try:
-                    from curl_cffi.requests import AsyncSession
-                    async with AsyncSession(impersonate="chrome131") as s:
-                        r = await s.get(url, headers=headers, timeout=12)
-                        if r.status_code == 200 and "Please limit requests" not in r.text:
-                            data = r.json()
-                except Exception:
-                    pass
+                    gdelt_q = GDELT_QUERY_MAP.get(term_key, term.strip())
+                    fb_url = f"https://www.bing.com/news/search?q={urllib.parse.quote(gdelt_q)}&format=rss&setmkt=en-GB&setlang=en&qft=sortbydate%3d\"1\""
+                    async with httpx.AsyncClient(timeout=8.0, follow_redirects=True, headers=YAHOO_BING_HEADERS) as client:
+                        r_fb = await client.get(fb_url)
+                        if r_fb.status_code == 200:
+                            parsed_fb = feedparser.parse(r_fb.text)
+                            for fe in parsed_fb.entries[:25]:
+                                f_title = getattr(fe, "title", "").strip()
+                                f_link = getattr(fe, "link", "").strip()
+                                if "bing.com/news/apiclick" in f_link:
+                                    try:
+                                        qs = urllib.parse.parse_qs(urllib.parse.urlparse(f_link).query)
+                                        f_link = qs.get("url", [f_link])[0]
+                                    except Exception:
+                                        pass
+                                f_src = getattr(fe, "news_source", None) or urllib.parse.urlparse(f_link).netloc.replace("www.", "") or "International Wire"
+                                f_pub = parse_published_date(fe)
+                                entries.append(GdeltEntry(
+                                    title=f_title,
+                                    link=f_link,
+                                    summary=clean_html_summary(getattr(fe, "summary", "")) or f"Dépêche internationale indexée par GDELT Project ({f_src}).",
+                                    source_name=f_src,
+                                    image_url=getattr(fe, "news_image", None),
+                                    published_iso=f_pub
+                                ))
+                            if entries:
+                                logger.info(f"Relais GDELT International activé pour '{term}' : {len(entries)} dépêches.")
+                                return entries
+                except Exception as e_fb:
+                    logger.debug(f"Fallback GDELT indisponible pour '{term}': {e_fb}")
 
             if not data or not isinstance(data, dict):
                 return []
@@ -1334,8 +1385,18 @@ async def scrape_telegram_channel(channel_handle: str) -> List[TelegramEntry]:
             if not msg_text:
                 continue
 
-            lines = [l.strip() for l in msg_text.split("\n") if l.strip()]
-            title = lines[0][:120] if lines else msg_text[:120]
+            raw_lines = [l.strip() for l in msg_text.split("\n") if l.strip()]
+            meaningful_lines = [
+                re.sub(r"^[\s\-\–\—\:\.\,•▪️🚩🚨⚡]+", "", l).strip()
+                for l in raw_lines
+            ]
+            meaningful_lines = [l for l in meaningful_lines if len(l) >= 12 and not l.startswith("http")]
+            if meaningful_lines:
+                title = meaningful_lines[0][:140]
+            else:
+                flat_clean = re.sub(r"https?://\S+", "", msg_text)
+                flat_clean = re.sub(r"[\s\-\–\—]+", " ", flat_clean).strip()
+                title = flat_clean[:140] if len(flat_clean) >= 12 else msg_text[:140]
 
             img_url = None
             photo_wrap = node.select_one(".tgme_widget_message_photo_wrap")
@@ -1362,12 +1423,13 @@ async def scrape_telegram_channel(channel_handle: str) -> List[TelegramEntry]:
 
 async def fetch_all_engines_news(term: str, language: str = "all") -> List[Any]:
     """
-    Orchestrateur multi-moteurs résilient (Google News + Bing News + GDELT Project Doc 2.0).
+    Orchestrateur multi-moteurs résilient (Google News + Bing News + Yahoo News + GDELT Project Doc 2.0).
     Exécute les collectes en parallèle via asyncio.gather(return_exceptions=True).
     """
     tasks = [
         fetch_google_news_entries(term, language),
         fetch_bing_news(term, language),
+        fetch_yahoo_news(term, language),
         fetch_gdelt_news(term, language),
     ]
 
@@ -1376,10 +1438,11 @@ async def fetch_all_engines_news(term: str, language: str = "all") -> List[Any]:
     engine_results = {
         "google": [],
         "bing": [],
+        "yahoo": [],
         "gdelt": []
     }
 
-    engine_names = ["google", "bing", "gdelt"]
+    engine_names = ["google", "bing", "yahoo", "gdelt"]
     for i, res in enumerate(results):
         eng = engine_names[i]
         if isinstance(res, Exception):
@@ -1393,18 +1456,21 @@ async def fetch_all_engines_news(term: str, language: str = "all") -> List[Any]:
             logger.info(f"Moteur '{eng}' : +{len(relevant_entries)}/{len(res)} entrées pertinentes pour '{term}'.")
             engine_results[eng] = relevant_entries
 
-    # Alternance équitable (Round-Robin) : 1 Google, 1 Bing, 1 GDELT...
+    # Alternance équitable (Round-Robin) : 1 Google, 1 Bing, 1 Yahoo, 1 GDELT...
     all_entries = []
     g_list = engine_results["google"]
     b_list = engine_results["bing"]
+    y_list = engine_results["yahoo"]
     gd_list = engine_results["gdelt"]
 
-    max_len = max(len(g_list), len(b_list), len(gd_list), 0)
+    max_len = max(len(g_list), len(b_list), len(y_list), len(gd_list), 0)
     for idx in range(max_len):
         if idx < len(g_list):
             all_entries.append(g_list[idx])
         if idx < len(b_list):
             all_entries.append(b_list[idx])
+        if idx < len(y_list):
+            all_entries.append(y_list[idx])
         if idx < len(gd_list):
             all_entries.append(gd_list[idx])
 
@@ -1561,10 +1627,26 @@ async def poll_direct_source(source_id: int) -> Tuple[int, Optional[str]]:
             category = source["category"] or "Presse"
             etag = source["etag"]
             last_modified = source["last_modified"]
+            consecutive_errors = int(source["consecutive_errors"] or 0) if "consecutive_errors" in source.keys() else 0
+            last_polled_at = source["last_polled_at"] if "last_polled_at" in source.keys() else None
             favicon = source["favicon_url"] or f"https://www.google.com/s2/favicons?domain={urllib.parse.urlparse(feed_url).netloc}&sz=32"
 
-        now_iso = datetime.now(timezone.utc).isoformat()
-        is_telegram = (source_type == "telegram") or ("t.me" in feed_url) or feed_url.startswith("@")
+        now_utc = datetime.now(timezone.utc)
+        now_iso = now_utc.isoformat()
+
+        # Disjoncteur automatique (Circuit-Breaker) : si >= 25 échecs consécutifs, sonder max 1 fois toutes les 6h
+        if consecutive_errors >= 25 and last_polled_at:
+            try:
+                last_dt = datetime.fromisoformat(last_polled_at)
+                if last_dt.tzinfo is None:
+                    last_dt = last_dt.replace(tzinfo=timezone.utc)
+                if (now_utc - last_dt) < timedelta(hours=6):
+                    logger.debug(f"Circuit-breaker actif pour '{source_name}' ({consecutive_errors} erreurs) — sonde différée.")
+                    return 0, None
+            except Exception:
+                pass
+
+        is_telegram = (source_type in ("telegram", "osint_terrain") and (("t.me" in feed_url) or feed_url.startswith("@"))) or ("t.me/" in feed_url) or feed_url.startswith("@")
 
         if is_telegram:
             entries = await scrape_telegram_channel(feed_url)

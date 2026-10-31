@@ -250,8 +250,8 @@ CURATED_SOURCES_CATALOG = [
         "category": "Presse Régionale",
         "region": "Somalie",
         "color": "#10b981",
-        "feed_url": "https://eastleighvoice.ke/feed/",
-        "site_url": "https://eastleighvoice.ke/",
+        "feed_url": "https://news.google.com/rss/search?q=site:eastleighvoice.co.ke+OR+\"Eastleigh+Voice\"&hl=en-KE&gl=KE&ceid=KE:en",
+        "site_url": "https://eastleighvoice.co.ke/",
         "description": "Voix de la communauté somalienne d'Afrique de l'Est et du hub économique d'Eastleigh."
     },
     {
@@ -344,6 +344,76 @@ CURATED_SOURCES_CATALOG = [
         "feed_url": "https://eeradicalization.com/feed/",
         "site_url": "https://eeradicalization.com/",
         "description": "Analyses européennes indépendantes sur les dynamiques de radicalisation et de sécurité."
+    },
+    # --- PÔLE ÉRYTHRÉE (Presse Officielle & Indépendante) ---
+    {
+        "name": "Shabait (Eritrea Ministry of Information)",
+        "category": "Presse Régionale",
+        "region": "Érythrée",
+        "color": "#06b6d4",
+        "feed_url": "https://shabait.com/feed/",
+        "site_url": "https://shabait.com/",
+        "description": "Portail officiel du Ministère de l'Information de l'État d'Érythrée (Asmara)."
+    },
+    {
+        "name": "Awate (Eritrean News & Analysis)",
+        "category": "Presse Régionale",
+        "region": "Érythrée",
+        "color": "#0891b2",
+        "feed_url": "https://awate.com/feed/",
+        "site_url": "https://awate.com/",
+        "description": "Média indépendant d'analyse politique et diplomatique sur l'Érythrée et la mer Rouge."
+    },
+    # --- PÔLE TELEGRAM OSINT & TERRAIN ---
+    {
+        "name": "Telegram OSINT — Tikvah Ethiopia",
+        "category": "Presse Régionale",
+        "region": "Éthiopie",
+        "color": "#f59e0b",
+        "source_type": "osint_terrain",
+        "feed_url": "https://t.me/s/TikvahEthiopia",
+        "site_url": "https://t.me/s/TikvahEthiopia",
+        "description": "Principal canal Telegram d'information rapide en Éthiopie (Addis-Abeba)."
+    },
+    {
+        "name": "Telegram OSINT — AnsarAllah Media Center (Yémen)",
+        "category": "Sécurité Maritime",
+        "region": "Yémen",
+        "color": "#dc2626",
+        "source_type": "osint_terrain",
+        "feed_url": "https://t.me/s/AnsarAllahMC",
+        "site_url": "https://t.me/s/AnsarAllahMC",
+        "description": "Canal Telegram de déclarations et opérations en Mer Rouge / Yémen."
+    },
+    {
+        "name": "Telegram OSINT — Militant Wire",
+        "category": "Sécurité & Menaces",
+        "region": "Global",
+        "color": "#dc2626",
+        "source_type": "osint_terrain",
+        "feed_url": "https://t.me/s/MilitantWire",
+        "site_url": "https://t.me/s/MilitantWire",
+        "description": "Canal Telegram OSINT de suivi des groupes armés et menaces asymétriques."
+    },
+    {
+        "name": "Telegram OSINT — Garowe Online Live",
+        "category": "Presse Régionale",
+        "region": "Somalie",
+        "color": "#10b981",
+        "source_type": "osint_terrain",
+        "feed_url": "https://t.me/s/garoweonline",
+        "site_url": "https://t.me/s/garoweonline",
+        "description": "Flux Telegram direct d'alertes sécuritaires et politiques Somalie / Puntland."
+    },
+    {
+        "name": "Telegram OSINT — Middle East & Red Sea Spectator",
+        "category": "Sécurité Maritime",
+        "region": "Yémen",
+        "color": "#ef4444",
+        "source_type": "osint_terrain",
+        "feed_url": "https://t.me/s/Middle_East_Spectator",
+        "site_url": "https://t.me/s/Middle_East_Spectator",
+        "description": "Suivi OSINT temps réel des opérations en Mer Rouge, Yémen et Moyen-Orient."
     }
 ]
 

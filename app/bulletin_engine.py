@@ -7,6 +7,7 @@ Prend en charge :
 
 import io
 import os
+import json
 import logging
 from datetime import datetime, timezone
 from typing import List, Dict, Any, Optional
@@ -85,6 +86,7 @@ def get_starred_articles_for_bulletin() -> List[Dict[str, Any]]:
                 COALESCE(a.content_fr, a.content_clean, a.summary) as display_content,
                 a.image_url, a.local_image_path, a.is_sanctuarized,
                 a.keyword_term, a.sdat_rubrique, a.bulletin_order,
+                a.detected_entities_json,
                 COALESCE(a.engine, 'google') as engine
             FROM articles a
             LEFT JOIN sources s ON a.source_id = s.id
@@ -180,11 +182,56 @@ def generate_sdat_bulletin_docx(edition: str = "Matinée", custom_date: Optional
 
     # Regroupement par rubriques
     rubriques_dict: Dict[str, List[Dict[str, Any]]] = {rub: [] for rub in SDAT_RUBRIQUES}
+    entity_counts: Dict[str, int] = {}
     for art in articles:
         rub = art["sdat_rubrique"]
         if rub not in rubriques_dict:
             rubriques_dict[rub] = []
         rubriques_dict[rub].append(art)
+        if art.get("detected_entities_json"):
+            try:
+                ents = json.loads(art["detected_entities_json"])
+                for e in ents:
+                    ename = e.get("name")
+                    if ename:
+                        entity_counts[ename] = entity_counts.get(ename, 0) + 1
+            except Exception:
+                pass
+
+    # 2b. Encadré Synthèse Exécutive & Points Clés en tête du Bulletin Word (.docx)
+    exec_p = doc.add_paragraph()
+    exec_p.paragraph_format.space_before = Pt(4)
+    exec_p.paragraph_format.space_after = Pt(6)
+    exec_title_run = exec_p.add_run(f"SYNTHÈSE EXÉCUTIVE — {len(articles)} DÉPÊCHE(S) RETENUE(S)\n")
+    exec_title_run.font.name = "Arial"
+    exec_title_run.font.size = Pt(10.5)
+    exec_title_run.font.bold = True
+    exec_title_run.font.color.rgb = RGBColor(30, 58, 138)
+
+    if entity_counts:
+        top_ents = sorted(entity_counts.items(), key=lambda x: x[1], reverse=True)[:8]
+        ent_str = ", ".join([f"{k} ({v})" for k, v in top_ents])
+        ent_run = exec_p.add_run(f"Acteurs & Zones clés identifiés : {ent_str}\n")
+        ent_run.font.name = "Arial"
+        ent_run.font.size = Pt(9)
+        ent_run.font.italic = True
+        ent_run.font.color.rgb = RGBColor(71, 85, 105)
+
+    for rub_idx, rub_n in enumerate(SDAT_RUBRIQUES, 1):
+        r_arts = rubriques_dict.get(rub_n, [])
+        if r_arts:
+            lead_title = r_arts[0]["display_title"]
+            if len(lead_title) > 95:
+                lead_title = lead_title[:92] + "..."
+            r_line = exec_p.add_run(f"• {rub_n} ({len(r_arts)}) : ")
+            r_line.font.name = "Arial"
+            r_line.font.size = Pt(9)
+            r_line.font.bold = True
+            r_line.font.color.rgb = RGBColor(15, 23, 42)
+            r_lead = exec_p.add_run(f"{lead_title}\n")
+            r_lead.font.name = "Arial"
+            r_lead.font.size = Pt(9)
+            r_lead.font.color.rgb = RGBColor(51, 65, 85)
 
     # 3. Parcours des rubriques
     for rub_index, rub_name in enumerate(SDAT_RUBRIQUES, 1):
@@ -485,7 +532,43 @@ def render_sdat_bulletin_html(edition: str = "Matinée", custom_date: Optional[s
 
     <div class="bulletin-title-box">
       <h1 class="bulletin-main-title">Revue de Presse de la {edition}</h1>
-      <div class="bulletin-sub-date">Édition du {date_str}</div>
+      <div class="bulletin-sub-date">Édition du {date_str} &bull; {len(articles)} dépêche(s) sélectionnée(s)</div>
+    </div>
+"""
+
+    if articles:
+        ent_counts_html: Dict[str, int] = {}
+        for a in articles:
+            if a.get("detected_entities_json"):
+                try:
+                    for e in json.loads(a["detected_entities_json"]):
+                        en = e.get("name")
+                        if en:
+                            ent_counts_html[en] = ent_counts_html.get(en, 0) + 1
+                except Exception:
+                    pass
+        top_ents_str = ""
+        if ent_counts_html:
+            top_list = sorted(ent_counts_html.items(), key=lambda x: x[1], reverse=True)[:8]
+            badges = " ".join([f'<span style="display:inline-block;background:#e2e8f0;color:#0f172a;padding:2px 8px;border-radius:12px;font-size:11px;font-weight:700;margin:2px;">{k} ({v})</span>' for k, v in top_list])
+            top_ents_str = f'<div style="margin-top:8px;font-size:12px;color:#475569;"><strong>Acteurs &amp; points focaux du jour :</strong> {badges}</div>'
+
+        summary_rows = ""
+        for r_name in SDAT_RUBRIQUES:
+            r_list = rubriques_dict.get(r_name, [])
+            if r_list:
+                lead = r_list[0]["display_title"]
+                summary_rows += f'<li style="margin:4px 0;font-size:12.5px;"><strong>{r_name} ({len(r_list)}) :</strong> {lead}</li>'
+
+        html += f"""
+    <div style="background:#f8fafc;border:1px solid #cbd5e1;border-left:4px solid #1e3a8a;border-radius:6px;padding:14px 18px;margin-bottom:24px;">
+      <div style="font-size:13px;font-weight:800;color:#1e3a8a;text-transform:uppercase;letter-spacing:0.05em;margin-bottom:6px;">
+        📋 Synthèse Exécutive &amp; Sommaire Opérationnel
+      </div>
+      <ul style="margin:6px 0;padding-left:18px;color:#1e293b;">
+        {summary_rows}
+      </ul>
+      {top_ents_str}
     </div>
 """
 

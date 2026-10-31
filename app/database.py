@@ -19,6 +19,7 @@ BACKUP_DIR = os.environ.get("BACKUP_DIR", "/root/veille/backups")
 DEFAULT_KEYWORDS = [
     {"term": "Djibouti", "category": "Corne de l'Afrique", "color": "#3b82f6", "language": "fr"},
     {"term": "Éthiopie", "category": "Corne de l'Afrique", "color": "#f59e0b", "language": "fr"},
+    {"term": "Érythrée", "category": "Corne de l'Afrique", "color": "#06b6d4", "language": "fr"},
     {"term": "Somalie", "category": "Corne de l'Afrique", "color": "#10b981", "language": "fr"},
     {"term": "Somaliland", "category": "Corne de l'Afrique", "color": "#ec4899", "language": "fr"},
     {"term": "Yémen", "category": "Moyen-Orient", "color": "#ef4444", "language": "fr"},
@@ -31,15 +32,18 @@ DEFAULT_KEYWORDS = [
 DEFAULT_FOLDERS = [
     {"name": "Djibouti", "icon": "flag", "position": 1},
     {"name": "Éthiopie", "icon": "layers", "position": 2},
-    {"name": "Somalie & Somaliland", "icon": "compass", "position": 3},
-    {"name": "Yémen & Mer Rouge", "icon": "shield", "position": 4},
-    {"name": "Terrorisme & Menaces", "icon": "alert-triangle", "position": 5},
-    {"name": "Corne de l'Afrique (Régional)", "icon": "globe", "position": 6},
+    {"name": "Érythrée", "icon": "anchor", "position": 3},
+    {"name": "Somalie & Somaliland", "icon": "compass", "position": 4},
+    {"name": "Yémen & Mer Rouge", "icon": "shield", "position": 5},
+    {"name": "Terrorisme & Menaces", "icon": "alert-triangle", "position": 6},
+    {"name": "Corne de l'Afrique (Régional)", "icon": "globe", "position": 7},
 ]
 
 # Tags initiaux de qualification de l'analyste
 DEFAULT_TAGS = [
     {"name": "Prioritaire", "color": "#ef4444"},
+    {"name": "Sécurité Maritime", "color": "#f97316"},
+    {"name": "Diplomatie & IGAD", "color": "#3b82f6"},
     {"name": "À analyser", "color": "#f59e0b"},
     {"name": "Vérifié", "color": "#10b981"},
     {"name": "Archive", "color": "#6b7280"},
@@ -53,23 +57,49 @@ DEFAULT_ENTITY_ALIASES = [
     {"canonical_name": "Al-Shabaab", "alias": "Al-Shabaab", "category": "Faction", "color": "#b91c1c"},
     {"canonical_name": "Al-Shabaab", "alias": "Al-Chabab", "category": "Faction", "color": "#b91c1c"},
     {"canonical_name": "Al-Shabaab", "alias": "Shahada", "category": "Faction", "color": "#b91c1c"},
+    {"canonical_name": "AQPA / AQAP", "alias": "AQPA", "category": "Faction", "color": "#991b1b"},
+    {"canonical_name": "AQPA / AQAP", "alias": "AQAP", "category": "Faction", "color": "#991b1b"},
     {"canonical_name": "Djibouti", "alias": "Ismail Omar Guelleh", "category": "Leader", "color": "#3b82f6"},
     {"canonical_name": "Djibouti", "alias": "Guelleh", "category": "Leader", "color": "#3b82f6"},
-    {"canonical_name": "Djibouti", "alias": "Doraleh", "category": "Infrastructure", "color": "#3b82f6"},
+    {"canonical_name": "Djibouti", "alias": "Mahamoud Ali Youssouf", "category": "Leader", "color": "#3b82f6"},
+    {"canonical_name": "Port de Doraleh", "alias": "Doraleh", "category": "Infrastructure", "color": "#3b82f6"},
+    {"canonical_name": "Port de Doraleh", "alias": "SGTD", "category": "Infrastructure", "color": "#3b82f6"},
+    {"canonical_name": "Port de Doraleh", "alias": "DMP", "category": "Infrastructure", "color": "#3b82f6"},
     {"canonical_name": "Djibouti", "alias": "Damerjog", "category": "Infrastructure", "color": "#3b82f6"},
-    {"canonical_name": "Mer Rouge", "alias": "Bab-el-Mandeb", "category": "Infrastructure", "color": "#dc2626"},
-    {"canonical_name": "Mer Rouge", "alias": "Mandab Strait", "category": "Infrastructure", "color": "#dc2626"},
+    {"canonical_name": "Djibouti", "alias": "Tadjourah", "category": "Région", "color": "#3b82f6"},
+    {"canonical_name": "Djibouti", "alias": "Obock", "category": "Région", "color": "#3b82f6"},
+    {"canonical_name": "Camp Lemonnier", "alias": "Lemonnier", "category": "Infrastructure", "color": "#3b82f6"},
+    {"canonical_name": "Mer Rouge / Bab-el-Mandeb", "alias": "Bab-el-Mandeb", "category": "Infrastructure", "color": "#dc2626"},
+    {"canonical_name": "Mer Rouge / Bab-el-Mandeb", "alias": "Mandab Strait", "category": "Infrastructure", "color": "#dc2626"},
+    {"canonical_name": "Mer Rouge / Bab-el-Mandeb", "alias": "UKMTO", "category": "Organisation", "color": "#dc2626"},
+    {"canonical_name": "EUNAVFOR Aspides", "alias": "Aspides", "category": "Organisation", "color": "#2563eb"},
+    {"canonical_name": "IGAD", "alias": "IGAD", "category": "Organisation", "color": "#8b5cf6"},
+    {"canonical_name": "Union Africaine", "alias": "Union Africaine", "category": "Organisation", "color": "#8b5cf6"},
+    {"canonical_name": "Union Africaine", "alias": "African Union", "category": "Organisation", "color": "#8b5cf6"},
+    {"canonical_name": "AUSSOM / ATMIS", "alias": "AUSSOM", "category": "Organisation", "color": "#10b981"},
+    {"canonical_name": "AUSSOM / ATMIS", "alias": "ATMIS", "category": "Organisation", "color": "#10b981"},
     {"canonical_name": "Éthiopie", "alias": "Abiy Ahmed", "category": "Leader", "color": "#f59e0b"},
     {"canonical_name": "Éthiopie", "alias": "Tigré", "category": "Région", "color": "#f59e0b"},
+    {"canonical_name": "Éthiopie", "alias": "Tigray", "category": "Région", "color": "#f59e0b"},
     {"canonical_name": "Éthiopie", "alias": "TPLF", "category": "Faction", "color": "#f59e0b"},
     {"canonical_name": "Éthiopie", "alias": "FANO", "category": "Faction", "color": "#f59e0b"},
+    {"canonical_name": "Éthiopie", "alias": "OLA", "category": "Faction", "color": "#f59e0b"},
+    {"canonical_name": "Barrage GERD", "alias": "GERD", "category": "Infrastructure", "color": "#f59e0b"},
+    {"canonical_name": "Érythrée", "alias": "Isaias Afwerki", "category": "Leader", "color": "#06b6d4"},
+    {"canonical_name": "Érythrée", "alias": "Asmara", "category": "Région", "color": "#06b6d4"},
+    {"canonical_name": "Port d'Assab", "alias": "Assab", "category": "Infrastructure", "color": "#06b6d4"},
+    {"canonical_name": "Port de Massawa", "alias": "Massawa", "category": "Infrastructure", "color": "#06b6d4"},
     {"canonical_name": "Somalie", "alias": "Hassan Sheikh", "category": "Leader", "color": "#10b981"},
     {"canonical_name": "Somalie", "alias": "Mogadiscio", "category": "Région", "color": "#10b981"},
+    {"canonical_name": "Somalie", "alias": "Mogadishu", "category": "Région", "color": "#10b981"},
+    {"canonical_name": "Somalie", "alias": "Puntland", "category": "Région", "color": "#10b981"},
+    {"canonical_name": "Somalie", "alias": "Jubaland", "category": "Région", "color": "#10b981"},
     {"canonical_name": "Somaliland", "alias": "Hargeisa", "category": "Région", "color": "#ec4899"},
-    {"canonical_name": "Somaliland", "alias": "Berbera", "category": "Infrastructure", "color": "#ec4899"},
+    {"canonical_name": "Port de Berbera", "alias": "Berbera", "category": "Infrastructure", "color": "#ec4899"},
     {"canonical_name": "Yémen", "alias": "Sanaa", "category": "Région", "color": "#ef4444"},
     {"canonical_name": "Yémen", "alias": "Aden", "category": "Région", "color": "#ef4444"},
-    {"canonical_name": "Yémen", "alias": "Hodeïda", "category": "Infrastructure", "color": "#ef4444"},
+    {"canonical_name": "Port de Hodeïda", "alias": "Hodeïda", "category": "Infrastructure", "color": "#ef4444"},
+    {"canonical_name": "Port de Hodeïda", "alias": "Hodeidah", "category": "Infrastructure", "color": "#ef4444"},
 ]
 
 
@@ -213,8 +243,9 @@ def init_db():
             cursor.execute("ALTER TABLE sources ADD COLUMN source_type TEXT DEFAULT 'presse_indep'")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_sources_source_type ON sources(source_type);")
 
-        # Rétro-compatibilité : tagger 'direct' pour les sources directes et 'google' pour l'existant
-        cursor.execute("UPDATE articles SET engine = 'direct' WHERE source_id IS NOT NULL AND (engine IS NULL OR engine != 'direct')")
+        # Rétro-compatibilité : tagger 'telegram' pour les canaux Telegram et 'direct' pour les autres sources directes
+        cursor.execute("UPDATE articles SET engine = 'telegram' WHERE url LIKE 'https://t.me/%' AND engine != 'telegram'")
+        cursor.execute("UPDATE articles SET engine = 'direct' WHERE source_id IS NOT NULL AND url NOT LIKE 'https://t.me/%' AND (engine IS NULL OR engine NOT IN ('direct', 'telegram'))")
         cursor.execute("UPDATE articles SET engine = 'google' WHERE engine IS NULL OR engine = ''")
 
         # 5. Tables Dossiers & Associations (Organisation Inoreader)
@@ -310,12 +341,6 @@ def init_db():
                OR length(trim(title)) < 10;
         """)
 
-        # Purge immédiate des dépêches polluées Yahoo hors-sujet (Zelensky, Canada, trending parasites)
-        cursor.execute("""
-            DELETE FROM articles
-            WHERE engine = 'yahoo' AND is_bookmarked = 0;
-        """)
-
         # 8b. Table Entités & Alias Stratégiques (Aho-Corasick FlashText - Chantier 3)
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS entity_aliases (
@@ -386,7 +411,7 @@ def init_db():
             END;
         """)
 
-        # 10. Amorçage automatique des 6 mots-clés par défaut
+        # 10. Amorçage automatique des mots-clés par défaut
         for kw in DEFAULT_KEYWORDS:
             cursor.execute("""
                 INSERT OR IGNORE INTO keywords (term, category, color, language, is_active)
@@ -400,12 +425,105 @@ def init_db():
                 VALUES (?, ?, ?)
             """, (fld["name"], fld["icon"], fld["position"]))
 
+        # 11b. Liaison automatique Unicode-safe en Python des mots-clés aux Théâtres (Dossiers)
+        folder_rows = cursor.execute("SELECT id, name FROM folders").fetchall()
+        folder_map = {r["name"]: r["id"] for r in folder_rows}
+        kw_rows = cursor.execute("SELECT id, term, folder_id FROM keywords").fetchall()
+        for kr in kw_rows:
+            if kr["folder_id"] is not None:
+                continue
+            t_cf = (kr["term"] or "").strip().casefold()
+            target_fid = None
+            if "djibouti" in t_cf:
+                target_fid = folder_map.get("Djibouti")
+            elif t_cf in ("éthiopie", "ethiopie", "ethiopia"):
+                target_fid = folder_map.get("Éthiopie")
+            elif t_cf in ("érythrée", "erythree", "eritrea"):
+                target_fid = folder_map.get("Érythrée")
+            elif t_cf in ("somalie", "somalia", "somaliland"):
+                target_fid = folder_map.get("Somalie & Somaliland")
+            elif "yémen" in t_cf or "yemen" in t_cf or "houthi" in t_cf or "mer rouge" in t_cf:
+                target_fid = folder_map.get("Yémen & Mer Rouge")
+            elif "shabaab" in t_cf or "terrorisme" in t_cf or "terrorism" in t_cf:
+                target_fid = folder_map.get("Terrorisme & Menaces")
+            elif "corne" in t_cf or "horn" in t_cf:
+                target_fid = folder_map.get("Corne de l'Afrique (Régional)")
+            if target_fid:
+                cursor.execute("UPDATE keywords SET folder_id = ? WHERE id = ?", (target_fid, kr["id"]))
+
+        # 11c. Réparation automatique du flux Eastleigh Voice s'il utilisait l'ancienne URL en erreur
+        cursor.execute("""
+            UPDATE sources
+            SET feed_url = 'https://news.google.com/rss/search?q=site:eastleighvoice.co.ke+OR+%22Eastleigh+Voice%22&hl=en-KE&gl=KE&ceid=KE:en',
+                consecutive_errors = 0,
+                last_error = NULL
+            WHERE name = 'The Eastleigh Voice' AND feed_url = 'https://eastleighvoice.ke/feed/'
+        """)
+
+        # 11d. Amorçage des canaux Telegram OSINT et sources Érythrée dans sources et source_folders
+        osint_seed_sources = [
+            ("Shabait (Eritrea Ministry of Information)", "https://shabait.com/feed/", "https://shabait.com/", "Presse Régionale", "#06b6d4", "officiel", "Érythrée"),
+            ("Awate (Eritrean News & Analysis)", "https://awate.com/feed/", "https://awate.com/", "Presse Régionale", "#0891b2", "presse_indep", "Érythrée"),
+            ("Telegram OSINT — Tikvah Ethiopia", "https://t.me/s/TikvahEthiopia", "https://t.me/s/TikvahEthiopia", "Presse Régionale", "#f59e0b", "osint_terrain", "Éthiopie"),
+            ("Telegram OSINT — AnsarAllah Media Center (Yémen)", "https://t.me/s/AnsarAllahMC", "https://t.me/s/AnsarAllahMC", "Sécurité Maritime", "#dc2626", "osint_terrain", "Yémen & Mer Rouge"),
+            ("Telegram OSINT — Militant Wire", "https://t.me/s/MilitantWire", "https://t.me/s/MilitantWire", "Sécurité & Menaces", "#dc2626", "osint_terrain", "Terrorisme & Menaces"),
+            ("Telegram OSINT — Garowe Online Live", "https://t.me/s/garoweonline", "https://t.me/s/garoweonline", "Presse Régionale", "#10b981", "osint_terrain", "Somalie & Somaliland"),
+            ("Telegram OSINT — Middle East & Red Sea Spectator", "https://t.me/s/Middle_East_Spectator", "https://t.me/s/Middle_East_Spectator", "Sécurité Maritime", "#ef4444", "osint_terrain", "Yémen & Mer Rouge"),
+        ]
+        for s_name, s_feed, s_site, s_cat, s_col, s_type, s_folder_name in osint_seed_sources:
+            cursor.execute("""
+                INSERT OR IGNORE INTO sources (name, feed_url, site_url, category, color, source_type, is_active)
+                VALUES (?, ?, ?, ?, ?, ?, 1)
+            """, (s_name, s_feed, s_site, s_cat, s_col, s_type))
+            s_row = cursor.execute("SELECT id FROM sources WHERE feed_url = ?", (s_feed,)).fetchone()
+            f_id = folder_map.get(s_folder_name)
+            if s_row and f_id:
+                cursor.execute("INSERT OR IGNORE INTO source_folders (source_id, folder_id) VALUES (?, ?)", (s_row["id"], f_id))
+
         # 12. Amorçage des tags par défaut
         for tg in DEFAULT_TAGS:
             cursor.execute("""
                 INSERT OR IGNORE INTO tags (name, color)
                 VALUES (?, ?)
             """, (tg["name"], tg["color"]))
+
+        # 12b. Amorçage des 4 Règles d'Automatisation SDAT par défaut (si la table rules est vide)
+        cursor.execute("SELECT COUNT(*) FROM rules")
+        if cursor.fetchone()[0] == 0:
+            import json as _json
+            tag_rows = cursor.execute("SELECT id, name FROM tags").fetchall()
+            tag_map = {r["name"]: r["id"] for r in tag_rows}
+            prio_id = tag_map.get("Prioritaire", 1)
+            mar_id = tag_map.get("Sécurité Maritime", prio_id)
+            diplo_id = tag_map.get("Diplomatie & IGAD", prio_id)
+
+            default_rules = [
+                (
+                    "🔥 Alerte Souveraineté & Sécurité Djibouti",
+                    _json.dumps({"any": ["doraleh", "damerjog", "guelleh", "tadjourah", "obock", "lemonnier", "forces armées djiboutiennes", "garde-côtes"]}),
+                    _json.dumps([{"action": "tag", "tag_id": prio_id}])
+                ),
+                (
+                    "⚓ Alerte Sécurité Maritime Mer Rouge & Bab-el-Mandeb",
+                    _json.dumps({"any": ["bab-el-mandeb", "ukmto", "aspides", "houthi", "ansar allah", "mer rouge", "red sea", "golfe d'aden"]}),
+                    _json.dumps([{"action": "tag", "tag_id": mar_id}])
+                ),
+                (
+                    "🤝 Veille Diplomatique & Intégration Régionale (IGAD / UA)",
+                    _json.dumps({"any": ["igad", "union africaine", "african union", "mahamoud ali youssouf", "aussom", "accord bilatéral"]}),
+                    _json.dumps([{"action": "tag", "tag_id": diplo_id}])
+                ),
+                (
+                    "🧹 Filtre Anti-Bruit (Sport & Pronostics Football)",
+                    _json.dumps({"any": ["ligue des champions", "premier league", "mercato", "pronostic", "coupe du monde de football"]}),
+                    _json.dumps([{"action": "mark_read"}])
+                )
+            ]
+            for r_name, r_cond, r_act in default_rules:
+                cursor.execute("""
+                    INSERT INTO rules (name, is_active, conditions_json, actions_json)
+                    VALUES (?, 1, ?, ?)
+                """, (r_name, r_cond, r_act))
 
         # 13. Rattachement initial des sources existantes dans les dossiers si source_folders est vide
         cursor.execute("SELECT COUNT(*) FROM source_folders")

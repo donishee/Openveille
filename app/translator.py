@@ -113,7 +113,7 @@ def detect_source_language(text: str, source_name: str = "", source_url: str = "
 
 def _translate_single_chunk(text: str) -> Optional[str]:
     """
-    Traduit un morceau de texte (max ~450 caractères pour MyMemory, ou jusqu'à 3000 pour tiers de secours) en français.
+    Traduit un morceau de texte (jusqu'à 2500 caractères en une seule passe via Google GTX) en français.
     """
     if not text or not text.strip():
         return ""
@@ -123,23 +123,7 @@ def _translate_single_chunk(text: str) -> Optional[str]:
     if src_lang == "fr":
         return clean
 
-    # 1. Tier 1 : API MyMemory avec paire linguistique explicite (haute fidélité, max 450 chars)
-    if len(clean) <= 450:
-        try:
-            import requests
-            encoded = urllib.parse.quote(clean)
-            url = f"https://api.mymemory.translated.net/get?q={encoded}&langpair={src_lang}|fr"
-            resp = requests.get(url, timeout=6, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"})
-            if resp.status_code == 200:
-                data = resp.json()
-                res = data.get("responseData", {}).get("translatedText", "").strip()
-                invalid_markers = ["MYMEMORY WARNING", "PLEASE SELECT TWO", "QUERY LENGTH LIMIT", "INVALID TARGET", "IS AN INVALID"]
-                if res and res != clean and not any(m in res for m in invalid_markers):
-                    return res
-        except Exception as e:
-            logger.debug(f"Tier 1 (MyMemory {src_lang}->fr) indisponible : {e}")
-
-    # 2. Tier 2 : Google Translate GTX via curl_cffi (impersonate chrome120)
+    # 1. Tier 1 (Prioritaire - Turbo) : Google Translate GTX via curl_cffi (jusqu'à 2500 caractères d'un coup, < 0.3s)
     try:
         from curl_cffi import requests as cffi_requests
         encoded = urllib.parse.quote(clean[:3000])
@@ -155,16 +139,32 @@ def _translate_single_chunk(text: str) -> Optional[str]:
             except Exception:
                 pass
     except Exception as e:
-        logger.debug(f"Tier 2 (GTX curl_cffi) indisponible : {e}")
+        logger.debug(f"Tier 1 (GTX curl_cffi) indisponible : {e}")
 
-    # 3. Tier 3 : deep-translator GoogleTranslator
+    # 2. Tier 2 : deep-translator GoogleTranslator (jusqu'à 3000 caractères)
     try:
         from deep_translator import GoogleTranslator
         res = GoogleTranslator(source=src_lang, target="fr").translate(clean[:3000])
         if res and res.strip() and res.strip() != clean:
             return res.strip()
     except Exception as e:
-        logger.debug(f"Tier 3 (deep-translator) indisponible : {e}")
+        logger.debug(f"Tier 2 (deep-translator) indisponible : {e}")
+
+    # 3. Tier 3 (Secours) : API MyMemory avec paire linguistique explicite (max 450 chars)
+    if len(clean) <= 450:
+        try:
+            import requests
+            encoded = urllib.parse.quote(clean)
+            url = f"https://api.mymemory.translated.net/get?q={encoded}&langpair={src_lang}|fr"
+            resp = requests.get(url, timeout=6, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"})
+            if resp.status_code == 200:
+                data = resp.json()
+                res = data.get("responseData", {}).get("translatedText", "").strip()
+                invalid_markers = ["MYMEMORY WARNING", "PLEASE SELECT TWO", "QUERY LENGTH LIMIT", "INVALID TARGET", "IS AN INVALID"]
+                if res and res != clean and not any(m in res for m in invalid_markers):
+                    return res
+        except Exception as e:
+            logger.debug(f"Tier 3 (MyMemory {src_lang}->fr) indisponible : {e}")
 
     return clean
 
@@ -172,7 +172,7 @@ def _translate_single_chunk(text: str) -> Optional[str]:
 def translate_text_to_french(text: Optional[str]) -> str:
     """
     Traduit un texte quelconque en français.
-    Découpe intelligemment par paragraphes et phrases pour respecter les plafonds d'API (400 car. max).
+    Regroupe les paragraphes en grands blocs (jusqu'à 2200 caractères) pour une traduction ultra-rapide en 1 passe.
     """
     if not text or not text.strip():
         return ""
@@ -182,12 +182,12 @@ def translate_text_to_french(text: Optional[str]) -> str:
     if detect_source_language(clean_text) == "fr":
         return clean_text
 
-    # Si le texte est court (titre ou phrase courte), traduction directe
-    if len(clean_text) <= 400:
+    # Si le texte tient dans un seul bloc GTX (<= 2200 caractères), traduction directe en 1 requête !
+    if len(clean_text) <= 2200:
         translated = _translate_single_chunk(clean_text)
         return translated if translated else clean_text
 
-    # Découpage intelligent par lignes / paragraphes
+    # Découpage intelligent par paragraphes pour les articles longs (> 2200 caractères)
     paragraphs = clean_text.split("\n")
     chunks = []
     current_chunk = ""
@@ -195,17 +195,13 @@ def translate_text_to_french(text: Optional[str]) -> str:
     for p in paragraphs:
         p_clean = p.strip()
         if not p_clean:
-            if current_chunk:
-                chunks.append(current_chunk)
-                current_chunk = ""
             continue
 
-        if len(p_clean) > 400:
-            import re
+        if len(p_clean) > 2200:
             sentences = re.split(r'([.?!۔،]+)', p_clean)
             sub_chunk = ""
             for s in sentences:
-                if len(sub_chunk) + len(s) < 380:
+                if len(sub_chunk) + len(s) < 2000:
                     sub_chunk += s
                 else:
                     if sub_chunk.strip():
@@ -213,8 +209,8 @@ def translate_text_to_french(text: Optional[str]) -> str:
                     sub_chunk = s
             if sub_chunk.strip():
                 chunks.append(sub_chunk.strip())
-        elif len(current_chunk) + len(p_clean) + 1 < 380:
-            current_chunk = (current_chunk + " " + p_clean) if current_chunk else p_clean
+        elif len(current_chunk) + len(p_clean) + 2 < 2000:
+            current_chunk = (current_chunk + "\n\n" + p_clean) if current_chunk else p_clean
         else:
             if current_chunk:
                 chunks.append(current_chunk)
