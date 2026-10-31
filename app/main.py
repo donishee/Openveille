@@ -46,7 +46,8 @@ from app.collector import (
     poll_direct_source,
     poll_all_active_sources,
     enrich_article,
-    decode_google_news_url
+    decode_google_news_url,
+    is_garbage_content
 )
 from app.feed_engine import (
     discover_feeds,
@@ -2519,11 +2520,22 @@ async def prepare_all_bulletin_articles(period: str = "all"):
         content = (a.get("content_clean") or "").strip()
         if len(content) < 200:
             try:
-                final_url, new_image, content_clean, read_time = await enrich_article(
+                final_url, content_clean, new_image, read_time = await enrich_article(
                     a["url"],
                     a.get("summary") or "",
                     a.get("image_url") or ""
                 )
+                # Validation stricte de l'image extraite : doit être une URL HTTP(S) propre
+                if new_image and (not isinstance(new_image, str) or not new_image.startswith(("http://", "https://")) or "\n" in new_image or "<" in new_image):
+                    new_image = None
+
+                # Rejet si le texte extrait est en réalité une simple URL ou du contenu pollué / widget
+                if content_clean:
+                    if (content_clean.startswith("http://") or content_clean.startswith("https://")) and len(content_clean.split()) == 1:
+                        content_clean = None
+                    elif is_garbage_content(content_clean):
+                        content_clean = None
+
                 if content_clean and len(content_clean) >= 80:
                     with get_db_connection() as conn:
                         conn.execute("""

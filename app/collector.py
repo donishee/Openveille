@@ -238,7 +238,11 @@ def is_garbage_content(text: str) -> bool:
         "enable cookies",
         "please turn javascript on",
         "attention required! | cloudflare",
-        "just a moment..."
+        "just a moment...",
+        "telegram-widget.js",
+        "view in channel",
+        "<script",
+        "</script>"
     ]
     return any(marker in t_low for marker in bad_markers)
 

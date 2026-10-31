@@ -43,6 +43,33 @@ SOURCE_TYPE_LABELS = {
 }
 
 
+def is_valid_http_image_url(url: Optional[str]) -> bool:
+    """Vérifie si une URL distante est saine, bien formée et exempte de scripts ou retours chariot."""
+    if not url or not isinstance(url, str):
+        return False
+    u = url.strip()
+    return (
+        u.startswith(("http://", "https://"))
+        and "\n" not in u
+        and "\r" not in u
+        and "<" not in u
+        and ">" not in u
+        and '"' not in u
+        and len(u) < 1500
+    )
+
+
+def get_article_local_image_url(local_img: Optional[str]) -> Optional[str]:
+    """Résout le chemin d'image locale vers l'URL web /media/... si le binaire existe et est valide."""
+    if not local_img or not isinstance(local_img, str):
+        return None
+    filename = os.path.basename(local_img.strip())
+    abs_path = os.path.join(MEDIA_DIR, filename)
+    if os.path.exists(abs_path) and os.path.getsize(abs_path) > 500:
+        return f"/media/{filename}"
+    return None
+
+
 def normalize_rubrique(name: Optional[str], keyword_term: Optional[str] = None) -> str:
     """Normalise la rubrique d'un article vers l'un des 5 théâtres officiels."""
     if name:
@@ -957,13 +984,14 @@ def render_sdat_bulletin_html(
         for art in rub_articles:
             st_label = SOURCE_TYPE_LABELS.get(art.get("source_type", ""), "Presse")
             pub_date = art.get("published_at", "")[:16].replace("T", " ")
-            local_img = art.get("local_image_path")
+            local_url = get_article_local_image_url(art.get("local_image_path"))
             img_html = ""
             if density_mode != "executif":
-                if local_img and os.path.exists(local_img):
-                    img_html = f'<div class="article-image-wrap"><img src="{local_img}" alt="Illustration"></div>'
-                elif art.get("image_url"):
-                    img_html = f'<div class="article-image-wrap"><img src="{art["image_url"]}" alt="Illustration"></div>'
+                if local_url:
+                    img_html = f'<div class="article-image-wrap"><img src="{local_url}" alt="Illustration"></div>'
+                elif is_valid_http_image_url(art.get("image_url")):
+                    clean_url = art["image_url"].strip()
+                    img_html = f'<div class="article-image-wrap"><img src="{clean_url}" alt="Illustration"></div>'
 
             # Recoupement multi-sources
             corrob_html = ""
@@ -1235,11 +1263,12 @@ def render_single_article_fiche_html(article_id: int) -> str:
 
     # Image
     img_html = ""
-    local_img = art.get("local_image_path")
-    if local_img and os.path.exists(local_img):
-        img_html = f'<div style="text-align:center;margin:14px 0;"><img src="{local_img}" style="max-height:220px;max-width:100%;border-radius:6px;border:1px solid #cbd5e1;" alt="Illustration"></div>'
-    elif art.get("image_url"):
-        img_html = f'<div style="text-align:center;margin:14px 0;"><img src="{art["image_url"]}" style="max-height:220px;max-width:100%;border-radius:6px;border:1px solid #cbd5e1;" alt="Illustration"></div>'
+    local_url = get_article_local_image_url(art.get("local_image_path"))
+    if local_url:
+        img_html = f'<div style="text-align:center;margin:14px 0;"><img src="{local_url}" style="max-height:220px;max-width:100%;border-radius:6px;border:1px solid #cbd5e1;" alt="Illustration"></div>'
+    elif is_valid_http_image_url(art.get("image_url")):
+        clean_url = art["image_url"].strip()
+        img_html = f'<div style="text-align:center;margin:14px 0;"><img src="{clean_url}" style="max-height:220px;max-width:100%;border-radius:6px;border:1px solid #cbd5e1;" alt="Illustration"></div>'
 
     # Paragraphes du corps
     body = (art.get("display_content") or "").strip()
