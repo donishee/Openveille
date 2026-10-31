@@ -579,34 +579,105 @@
     </div>
   </div>
 
-  <!-- MODAL NOUVEAU DOSSIER -->
+  <!-- MODAL NOUVEAU THÉÂTRE DE VEILLE UNIFIÉ -->
   <div class="modal-overlay" id="folderModal" style="display: none;">
-    <div class="small-prompt-modal">
+    <div class="small-prompt-modal" style="max-width: 540px; width: 92%;">
       <div class="modal-header">
-        <h3>📁 Nouveau Dossier de Flux</h3>
+        <div>
+          <h3 style="display: flex; align-items: center; gap: 8px;">🌍 Nouveau Théâtre d'Opérations</h3>
+          <p style="font-size: 0.8rem; color: var(--text-muted); margin: 4px 0 0 0;">Unifiez sous un seul bouton la veille mondiale automatique et vos sources locales.</p>
+        </div>
         <button class="modal-close-btn" id="closeFolderModalBtn">&times;</button>
       </div>
       <form id="createFolderForm" style="padding: 1.25rem;">
         <div class="form-group" style="margin-bottom: 1rem;">
-          <label for="folderNameInput">Nom du dossier *</label>
-          <input type="text" id="folderNameInput" placeholder="Ex: Télécoms & Câbles" required class="full-width-input">
+          <label for="folderNameInput">Nom du Théâtre ou Pays *</label>
+          <input type="text" id="folderNameInput" placeholder="Ex: Érythrée, Tigré, Soudan, Kenya..." required class="full-width-input" style="font-weight: 600;">
         </div>
-        <div class="form-group" style="margin-bottom: 1.25rem;">
-          <label for="folderIconSelect">Icône</label>
+
+        <div class="form-group" style="margin-bottom: 1rem;">
+          <label for="folderIconSelect">Drapeau / Icône</label>
           <select id="folderIconSelect" class="full-width-input">
-            <option value="folder">📁 Dossier</option>
-            <option value="compass">🧭 Boussole / Région</option>
-            <option value="shield">🛡️ Sécurité / Défense</option>
-            <option value="anchor">⚓ Ports & Maritime</option>
-            <option value="globe">🌐 International</option>
-            <option value="bolt">⚡ Alertes & Crises</option>
+            <option value="🇪🇷">🇪🇷 Érythrée</option>
+            <option value="🇩🇯">🇩🇯 Djibouti</option>
+            <option value="🇪🇹">🇪🇹 Éthiopie</option>
+            <option value="🇸🇴">🇸🇴 Somalie</option>
+            <option value="🇾🇪">🇾🇪 Yémen</option>
+            <option value="🇸🇩">🇸🇩 Soudan</option>
+            <option value="🇰🇪">🇰🇪 Kenya</option>
+            <option value="🌍" selected>🌍 Régional / Corne de l'Afrique</option>
+            <option value="🛡️">🛡️ Sécurité & Défense</option>
+            <option value="⚓">⚓ Maritime & Mer Rouge</option>
+            <option value="⚡">⚡ Crises & Alertes</option>
+            <option value="📁">📁 Dossier standard</option>
           </select>
         </div>
-        <div style="display: flex; justify-content: flex-end; gap: 8px;">
+
+        <div class="form-group" style="margin-bottom: 1rem;">
+          <label for="folderKeywordsInput">Veille Mondiale Automatique (Google, Bing, GDELT)</label>
+          <input type="text" id="folderKeywordsInput" placeholder="Ex: Eritrea, Érythrée, Asmara" class="full-width-input">
+          <small style="font-size: 0.76rem; color: #94a3b8; display: block; margin-top: 4px;">💡 Séparez les termes par des virgules. Pré-remplis automatiquement selon le pays saisi !</small>
+        </div>
+
+        <div class="form-group" style="margin-bottom: 1.25rem;">
+          <label for="folderSourceUrlInput">Ajouter un site ou flux RSS local (Optionnel)</label>
+          <input type="url" id="folderSourceUrlInput" placeholder="https://shabait.com ou URL de flux RSS" class="full-width-input">
+          <small style="font-size: 0.76rem; color: #94a3b8; display: block; margin-top: 4px;">Détection automatique du flux RSS en arrière-plan sans configuration requise.</small>
+        </div>
+
+        <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 1.5rem; padding-top: 1rem; border-top: 1px solid var(--border-subtle);">
           <button type="button" class="btn btn-secondary" id="cancelFolderModalBtn">Annuler</button>
-          <button type="submit" class="btn btn-primary">Créer le dossier</button>
+          <button type="submit" class="btn btn-primary" id="btnSubmitNewTheater" style="padding: 9px 18px; font-weight: 700;">🚀 Créer & Lancer la Veille</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- MODAL GESTION D'UN THÉÂTRE EXISTANT -->
+  <div class="modal-overlay" id="manageTheaterModal" style="display: none;">
+    <div class="small-prompt-modal" style="max-width: 600px; width: 94%;">
+      <div class="modal-header">
+        <div>
+          <h3 style="display: flex; align-items: center; gap: 8px;">⚙️ Configuration : <span id="manageTheaterTitle" style="color: var(--accent-blue);"></span></h3>
+          <p style="font-size: 0.8rem; color: var(--text-muted); margin: 4px 0 0 0;">Gérez les mots-clés mondiaux et les sources RSS rattachées à ce théâtre.</p>
+        </div>
+        <button class="modal-close-btn" id="closeManageTheaterModalBtn">&times;</button>
+      </div>
+
+      <div style="padding: 1.25rem;">
+        <!-- Section Mots-clés -->
+        <div style="margin-bottom: 1.5rem;">
+          <h4 style="font-size: 0.88rem; font-weight: 700; color: #f1f5f9; margin-bottom: 8px; display: flex; align-items: center; gap: 6px;">
+            🌐 Veille Mondiale Multi-Moteurs (Mots-clés)
+          </h4>
+          <div id="manageTheaterKeywordsList" style="display: flex; flex-wrap: wrap; gap: 6px; min-height: 36px; padding: 8px; background: rgba(0,0,0,0.25); border: 1px solid var(--border-subtle); border-radius: 6px; margin-bottom: 10px;">
+            <!-- Puces de mots-clés injectées par JS -->
+          </div>
+          <form id="formAddTheaterKeyword" style="display: flex; gap: 8px;">
+            <input type="text" id="theaterNewKeywordInput" placeholder="Ajouter un mot-clé (ex: Asmara, Afwerki)..." style="flex: 1;" class="full-width-input" required>
+            <button type="submit" class="btn btn-primary" style="white-space: nowrap; font-size: 0.82rem;">+ Ajouter</button>
+          </form>
+        </div>
+
+        <!-- Section Sources Dédiées -->
+        <div style="margin-bottom: 1.5rem;">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+            <h4 style="font-size: 0.88rem; font-weight: 700; color: #f1f5f9; margin: 0; display: flex; align-items: center; gap: 6px;">
+              📡 Sources RSS Dédiées (<span id="manageTheaterSourcesCount">0</span>)
+            </h4>
+            <button type="button" id="btnAddSourceToTheaterBtn" class="btn btn-secondary" style="font-size: 0.75rem; padding: 4px 10px;">+ Découvrir une source</button>
+          </div>
+          <div id="manageTheaterSourcesList" style="max-height: 160px; overflow-y: auto; padding: 6px; background: rgba(0,0,0,0.25); border: 1px solid var(--border-subtle); border-radius: 6px;">
+            <!-- Sources injectées par JS -->
+          </div>
+        </div>
+
+        <!-- Actions de pied -->
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 1.5rem; padding-top: 1rem; border-top: 1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-danger" id="btnDeleteTheater" style="background: rgba(239, 68, 68, 0.15); border: 1px solid rgba(239, 68, 68, 0.3); color: #fca5a5; font-size: 0.8rem; padding: 6px 12px;">🗑️ Supprimer ce théâtre</button>
+          <button type="button" class="btn btn-secondary" id="btnCloseManageTheaterModal">Fermer</button>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -885,6 +956,7 @@
                 <tr>
                   <th>Santé</th>
                   <th>Source</th>
+                  <th>Théâtre d'affectation</th>
                   <th>Catégorie</th>
                   <th>Dépêches (24h / Tout)</th>
                   <th>Dernier relevé</th>

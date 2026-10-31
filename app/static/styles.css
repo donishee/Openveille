@@ -4948,5 +4948,116 @@ input:checked + .toggle-slider:before {
   text-transform: uppercase;
 }
 
+/* Bouton Engrenage Théâtre Sidebar */
+.folder-header {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.folder-gear-btn {
+  background: none;
+  border: none;
+  font-size: 0.75rem;
+  cursor: pointer;
+  padding: 2px 5px;
+  border-radius: 4px;
+  opacity: 0;
+  transition: opacity 0.2s, background-color 0.2s, transform 0.15s;
+  color: #94a3b8;
+  margin-left: auto;
+  margin-right: 4px;
+}
+
+.folder-header:hover .folder-gear-btn {
+  opacity: 0.75;
+}
+
+.folder-gear-btn:hover {
+  opacity: 1 !important;
+  background: rgba(255, 255, 255, 0.15);
+  color: #fff;
+  transform: scale(1.15);
+}
+
+/* Sélecteur Rapide de Théâtre dans la Table des Sources */
+.source-folder-quick-select {
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  border-radius: 5px;
+  color: #f1f5f9;
+  font-size: 0.76rem;
+  padding: 4px 8px;
+  max-width: 175px;
+  cursor: pointer;
+  transition: border-color 0.2s, box-shadow 0.2s, background-color 0.2s;
+}
+
+.source-folder-quick-select:focus {
+  border-color: #3b82f6;
+  outline: none;
+  box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.25);
+  background: rgba(15, 23, 42, 0.98);
+}
+
+/* Puces de Mots-Clés dans la Modal de Configuration du Théâtre */
+.theater-kw-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: rgba(59, 130, 246, 0.16);
+  border: 1px solid rgba(59, 130, 246, 0.35);
+  color: #93c5fd;
+  border-radius: 14px;
+  padding: 3px 10px;
+  font-size: 0.78rem;
+  font-weight: 500;
+  transition: background 0.15s;
+}
+
+.theater-kw-chip:hover {
+  background: rgba(59, 130, 246, 0.25);
+}
+
+.theater-kw-chip .kw-del-btn {
+  background: none;
+  border: none;
+  color: #fca5a5;
+  cursor: pointer;
+  padding: 0 2px;
+  font-size: 0.85rem;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  transition: color 0.15s, background-color 0.15s;
+}
+
+.theater-kw-chip .kw-del-btn:hover {
+  color: #ef4444;
+  background: rgba(239, 68, 68, 0.2);
+}
+
+/* Rangée Source dans la Modal Théâtre */
+.manage-theater-source-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 10px;
+  border-radius: 5px;
+  font-size: 0.8rem;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+}
+
+.manage-theater-source-row:last-child {
+  border-bottom: none;
+}
+
+.manage-theater-source-row:hover {
+  background: rgba(255, 255, 255, 0.04);
+}
+
+
 
 

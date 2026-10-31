@@ -238,6 +238,21 @@ def init_db():
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_source_folders_folder ON source_folders(folder_id);")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_source_folders_source ON source_folders(source_id);")
 
+        # Migration : Associer directement les mots-clés de veille aux théâtres d'opérations (Dossiers)
+        cursor.execute("PRAGMA table_info(keywords)")
+        kw_cols = [row[1] for row in cursor.fetchall()]
+        if "folder_id" not in kw_cols:
+            cursor.execute("ALTER TABLE keywords ADD COLUMN folder_id INTEGER REFERENCES folders(id) ON DELETE SET NULL")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_keywords_folder ON keywords(folder_id);")
+
+        # Liaison automatique initiale des mots-clés historiques aux dossiers correspondants
+        cursor.execute("UPDATE keywords SET folder_id = (SELECT id FROM folders WHERE name = 'Djibouti') WHERE folder_id IS NULL AND lower(term) = 'djibouti'")
+        cursor.execute("UPDATE keywords SET folder_id = (SELECT id FROM folders WHERE name = 'Éthiopie') WHERE folder_id IS NULL AND (lower(term) = 'éthiopie' OR lower(term) = 'ethiopie')")
+        cursor.execute("UPDATE keywords SET folder_id = (SELECT id FROM folders WHERE name = 'Somalie & Somaliland') WHERE folder_id IS NULL AND (lower(term) = 'somalie' OR lower(term) = 'somaliland')")
+        cursor.execute("UPDATE keywords SET folder_id = (SELECT id FROM folders WHERE name = 'Yémen & Mer Rouge') WHERE folder_id IS NULL AND (lower(term) = 'yémen' OR lower(term) = 'houthis / mer rouge')")
+        cursor.execute("UPDATE keywords SET folder_id = (SELECT id FROM folders WHERE name = 'Terrorisme & Menaces') WHERE folder_id IS NULL AND (lower(term) = 'al-shabaab / terrorisme' OR lower(term) = 'terrorisme')")
+        cursor.execute("UPDATE keywords SET folder_id = (SELECT id FROM folders WHERE name LIKE 'Corne de l''Afrique%') WHERE folder_id IS NULL AND lower(term) = 'corne de l''afrique'")
+
         # 6. Tables Tags & Articles (Qualification de l'analyste)
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS tags (

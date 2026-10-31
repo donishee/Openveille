@@ -208,18 +208,30 @@ class InstallCatalogPayload(BaseModel):
 # Modèles Inoreader : Dossiers, Tags et Règles
 class FolderCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=100)
-    icon: Optional[str] = Field("folder", max_length=30)
+    icon: Optional[str] = Field("folder", max_length=50)
     position: Optional[int] = Field(0)
+    keywords: Optional[List[str]] = Field(default_factory=list)
+    sources: Optional[List[int]] = Field(default_factory=list)
+    source_url: Optional[str] = None
 
 
 class FolderUpdate(BaseModel):
     name: Optional[str] = Field(None, min_length=1, max_length=100)
-    icon: Optional[str] = Field(None, max_length=30)
+    icon: Optional[str] = Field(None, max_length=50)
     position: Optional[int] = Field(None)
 
 
 class FolderSourcesPayload(BaseModel):
     source_ids: List[int]
+
+
+class AddFolderKeywordPayload(BaseModel):
+    term: str = Field(..., min_length=2, max_length=100)
+    language: Optional[str] = Field("all", max_length=20)
+
+
+class UpdateSourceFolderPayload(BaseModel):
+    folder_id: Optional[int] = None
 
 
 class TagCreate(BaseModel):
@@ -935,8 +947,8 @@ async def export_opml():
 @app.get("/api/folders")
 async def list_folders():
     """
-    Retourne la liste des dossiers avec leurs sources associées
-    et les compteurs temps réel (total d'articles, non lus).
+    Retourne la liste des dossiers / théâtres avec leurs sources associées,
+    leurs mots-clés de veille mondiale rattachés et les compteurs temps réel unifiés.
     """
     conn = get_db_connection()
     try:
@@ -944,6 +956,8 @@ async def list_folders():
         result = []
         for f in folders_rows:
             f_dict = dict(f)
+            fid = f["id"]
+
             # Sources rattachées
             sources_rows = conn.execute("""
                 SELECT s.id, s.name, s.favicon_url, s.is_active
@@ -951,13 +965,24 @@ async def list_folders():
                 JOIN source_folders sf ON sf.source_id = s.id
                 WHERE sf.folder_id = ?
                 ORDER BY s.name ASC
-            """, (f["id"],)).fetchall()
+            """, (fid,)).fetchall()
             f_dict["sources"] = [dict(s) for s in sources_rows]
             f_dict["sources_count"] = len(sources_rows)
 
+            # Mots-clés rattachés à ce théâtre
+            kw_rows = conn.execute("""
+                SELECT id, term, category, language, is_active
+                FROM keywords
+                WHERE folder_id = ?
+                ORDER BY term ASC
+            """, (fid,)).fetchall()
+            f_dict["keywords"] = [dict(k) for k in kw_rows]
+
             # Compteurs unifiés pour ce dossier (sources directes + veille mondiale par mot-clé)
             f_name_clean = f["name"].strip()
-            kw_terms = set()
+            kw_terms = set(k["term"] for k in kw_rows)
+
+            # Règles de correspondance historique si pas de mots-clés explicitement liés
             if "Corne" in f_name_clean:
                 kw_terms.update(['Djibouti', 'Éthiopie', 'Somalie', 'Somaliland', "Corne de l'Afrique"])
             elif "Djibouti" in f_name_clean:
@@ -972,9 +997,9 @@ async def list_folders():
                 kw_terms.update(['Yémen', 'Houthis / Mer Rouge'])
             elif "Terrorisme" in f_name_clean or "Shabaab" in f_name_clean:
                 kw_terms.update(['Terrorisme', 'Al-Shabaab / Terrorisme'])
-            else:
-                kw_rows = conn.execute("SELECT term FROM keywords WHERE lower(term) = lower(?) OR lower(?) LIKE '%' || lower(term) || '%'", (f_name_clean, f_name_clean)).fetchall()
-                for kr in kw_rows:
+            elif not kw_terms:
+                k_fallback = conn.execute("SELECT term FROM keywords WHERE lower(term) = lower(?) OR lower(?) LIKE '%' || lower(term) || '%'", (f_name_clean, f_name_clean)).fetchall()
+                for kr in k_fallback:
                     kw_terms.add(kr["term"])
 
             if kw_terms:
@@ -986,20 +1011,27 @@ async def list_folders():
                         SUM(CASE WHEN a.published_at >= datetime('now', '-24 hours') THEN 1 ELSE 0 END) as count_24h,
                         SUM(CASE WHEN a.published_at >= datetime('now', '-48 hours') THEN 1 ELSE 0 END) as count_48h
                     FROM articles a
-                    WHERE (a.source_id IN (SELECT source_id FROM source_folders WHERE folder_id = ?) OR a.keyword_term IN ({placeholders}))
+                    WHERE (
+                        a.source_id IN (SELECT source_id FROM source_folders WHERE folder_id = ?)
+                        OR a.keyword_id IN (SELECT id FROM keywords WHERE folder_id = ?)
+                        OR a.keyword_term IN ({placeholders})
+                    )
                 """
-                c_params = [f["id"]] + list(kw_terms)
+                c_params = [fid, fid] + list(kw_terms)
             else:
                 c_sql = """
                     SELECT 
-                        COUNT(a.id) as total_articles,
+                        COUNT(DISTINCT a.id) as total_articles,
                         SUM(CASE WHEN a.is_read = 0 THEN 1 ELSE 0 END) as unread_articles,
                         SUM(CASE WHEN a.published_at >= datetime('now', '-24 hours') THEN 1 ELSE 0 END) as count_24h,
                         SUM(CASE WHEN a.published_at >= datetime('now', '-48 hours') THEN 1 ELSE 0 END) as count_48h
                     FROM articles a
-                    WHERE a.source_id IN (SELECT source_id FROM source_folders WHERE folder_id = ?)
+                    WHERE (
+                        a.source_id IN (SELECT source_id FROM source_folders WHERE folder_id = ?)
+                        OR a.keyword_id IN (SELECT id FROM keywords WHERE folder_id = ?)
+                    )
                 """
-                c_params = [f["id"]]
+                c_params = [fid, fid]
 
             counts = conn.execute(c_sql, c_params).fetchone()
 
@@ -1014,27 +1046,94 @@ async def list_folders():
 
 
 @app.post("/api/folders", status_code=status.HTTP_201_CREATED)
-async def create_folder(payload: FolderCreate):
-    """Crée un nouveau dossier de flux."""
+async def create_folder(payload: FolderCreate, background_tasks: BackgroundTasks):
+    """
+    Crée un nouveau théâtre de veille unifié (Dossier).
+    Active automatiquement la veille mondiale multi-moteurs (Google, Bing, GDELT)
+    et rattache les sources RSS sélectionnées.
+    """
     conn = get_db_connection()
     try:
-        existing = conn.execute("SELECT id FROM folders WHERE lower(name) = lower(?)", (payload.name.strip(),)).fetchone()
+        clean_name = payload.name.strip()
+        existing = conn.execute("SELECT id FROM folders WHERE lower(name) = lower(?)", (clean_name,)).fetchone()
         if existing:
-            raise HTTPException(status_code=400, detail="Un dossier portant ce nom existe déjà.")
+            raise HTTPException(status_code=400, detail="Un théâtre ou dossier portant ce nom existe déjà.")
         
         cursor = conn.cursor()
         cursor.execute("INSERT INTO folders (name, icon, position) VALUES (?, ?, ?)",
-                       (payload.name.strip(), payload.icon or "folder", payload.position or 0))
+                       (clean_name, payload.icon or "folder", payload.position or 0))
         folder_id = cursor.lastrowid
+
+        # Mots-clés de veille mondiale associés au théâtre
+        kw_terms = list(payload.keywords or [])
+        if not kw_terms:
+            # Auto-provisionner le nom du théâtre comme mot-clé mondial par défaut
+            kw_terms.append(clean_name)
+
+        created_keywords = []
+        for term in kw_terms:
+            clean_term = term.strip()
+            if not clean_term or len(clean_term) < 2:
+                continue
+            
+            existing_kw = conn.execute("SELECT id FROM keywords WHERE lower(term) = lower(?)", (clean_term,)).fetchone()
+            if existing_kw:
+                cursor.execute("UPDATE keywords SET folder_id = ?, is_active = 1 WHERE id = ?", (folder_id, existing_kw["id"]))
+                kw_id = existing_kw["id"]
+            else:
+                cursor.execute("""
+                    INSERT INTO keywords (term, category, color, language, is_active, folder_id)
+                    VALUES (?, 'Géopolitique', '#3b82f6', 'all', 1, ?)
+                """, (clean_term, folder_id))
+                kw_id = cursor.lastrowid
+            
+            created_keywords.append({"id": kw_id, "term": clean_term})
+            background_tasks.add_task(sync_keyword, kw_id, clean_term, 'Géopolitique', 'all')
+
+        # Sources RSS rattachées immédiatement au théâtre
+        if payload.sources:
+            for sid in payload.sources:
+                cursor.execute("INSERT OR IGNORE INTO source_folders (source_id, folder_id) VALUES (?, ?)", (sid, folder_id))
+
+        # Source RSS locale optionnelle passée par URL
+        if payload.source_url and payload.source_url.strip():
+            url = payload.source_url.strip()
+            try:
+                disc = await discover_feeds(url)
+                if disc and disc.get("feeds"):
+                    first_feed = disc["feeds"][0]
+                    feed_url = first_feed.get("feed_url")
+                    feed_name = first_feed.get("name") or clean_name
+                    existing_src = conn.execute("SELECT id FROM sources WHERE feed_url = ?", (feed_url,)).fetchone()
+                    if existing_src:
+                        src_id = existing_src["id"]
+                    else:
+                        cursor.execute("""
+                            INSERT INTO sources (name, feed_url, site_url, favicon_url, category, color, is_active)
+                            VALUES (?, ?, ?, ?, 'Presse Directe', '#10b981', 1)
+                        """, (feed_name, feed_url, disc.get("site_url") or url, disc.get("favicon_url")))
+                        src_id = cursor.lastrowid
+                        background_tasks.add_task(sync_single_source, src_id)
+                    cursor.execute("INSERT OR IGNORE INTO source_folders (source_id, folder_id) VALUES (?, ?)", (src_id, folder_id))
+            except Exception as e:
+                logger.warning(f"Auto-découverte impossible pour {url}: {e}")
+
         conn.commit()
-        return {"id": folder_id, "name": payload.name.strip(), "icon": payload.icon, "position": payload.position}
+        return {
+            "id": folder_id,
+            "name": clean_name,
+            "icon": payload.icon,
+            "position": payload.position,
+            "keywords": created_keywords,
+            "message": f"Théâtre « {clean_name} » créé avec succès. Veille mondiale lancée."
+        }
     finally:
         conn.close()
 
 
 @app.patch("/api/folders/{folder_id}")
 async def update_folder(folder_id: int, payload: FolderUpdate):
-    """Met à jour le nom, l'icône ou la position d'un dossier."""
+    """Met à jour le nom, l'icône ou la position d'un dossier / théâtre."""
     conn = get_db_connection()
     try:
         folder = conn.execute("SELECT id FROM folders WHERE id = ?", (folder_id,)).fetchone()
@@ -1064,12 +1163,14 @@ async def update_folder(folder_id: int, payload: FolderUpdate):
 
 @app.delete("/api/folders/{folder_id}")
 async def delete_folder(folder_id: int):
-    """Supprime un dossier (détache les sources sans les supprimer)."""
+    """Supprime un dossier / théâtre (détache les sources et mots-clés sans les supprimer)."""
     conn = get_db_connection()
     try:
+        conn.execute("UPDATE keywords SET folder_id = NULL WHERE folder_id = ?", (folder_id,))
+        conn.execute("DELETE FROM source_folders WHERE folder_id = ?", (folder_id,))
         conn.execute("DELETE FROM folders WHERE id = ?", (folder_id,))
         conn.commit()
-        return {"message": "Dossier supprimé avec succès."}
+        return {"message": "Théâtre supprimé avec succès."}
     finally:
         conn.close()
 
@@ -1095,6 +1196,70 @@ async def remove_source_from_folder(folder_id: int, source_id: int):
         conn.execute("DELETE FROM source_folders WHERE folder_id = ? AND source_id = ?", (folder_id, source_id))
         conn.commit()
         return {"message": "Source détachée du dossier avec succès."}
+    finally:
+        conn.close()
+
+
+@app.patch("/api/sources/{source_id}/folder")
+async def update_source_folder_direct(source_id: int, payload: UpdateSourceFolderPayload):
+    """Déplace ou réaffecte directement une source vers un théâtre/dossier en 1 clic."""
+    conn = get_db_connection()
+    try:
+        src = conn.execute("SELECT id, name FROM sources WHERE id = ?", (source_id,)).fetchone()
+        if not src:
+            raise HTTPException(status_code=404, detail="Source introuvable.")
+
+        conn.execute("DELETE FROM source_folders WHERE source_id = ?", (source_id,))
+        folder_name = None
+        if payload.folder_id and payload.folder_id > 0:
+            f = conn.execute("SELECT id, name FROM folders WHERE id = ?", (payload.folder_id,)).fetchone()
+            if f:
+                conn.execute("INSERT OR IGNORE INTO source_folders (source_id, folder_id) VALUES (?, ?)", (source_id, payload.folder_id))
+                folder_name = f["name"]
+
+        conn.commit()
+        return {"source_id": source_id, "folder_id": payload.folder_id, "folder_name": folder_name}
+    finally:
+        conn.close()
+
+
+@app.post("/api/folders/{folder_id}/keywords")
+async def add_keyword_to_folder(folder_id: int, payload: AddFolderKeywordPayload, background_tasks: BackgroundTasks):
+    """Ajoute un mot-clé de veille mondiale directement à un théâtre d'opérations."""
+    conn = get_db_connection()
+    try:
+        folder = conn.execute("SELECT id, name FROM folders WHERE id = ?", (folder_id,)).fetchone()
+        if not folder:
+            raise HTTPException(status_code=404, detail="Théâtre introuvable.")
+
+        clean_term = payload.term.strip()
+        existing = conn.execute("SELECT id FROM keywords WHERE lower(term) = lower(?)", (clean_term,)).fetchone()
+        if existing:
+            conn.execute("UPDATE keywords SET folder_id = ?, is_active = 1 WHERE id = ?", (folder_id, existing["id"]))
+            kw_id = existing["id"]
+        else:
+            cur = conn.cursor()
+            cur.execute("""
+                INSERT INTO keywords (term, category, color, language, is_active, folder_id)
+                VALUES (?, 'Géopolitique', '#3b82f6', ?, 1, ?)
+            """, (clean_term, payload.language or 'all', folder_id))
+            kw_id = cur.lastrowid
+
+        conn.commit()
+        background_tasks.add_task(sync_keyword, kw_id, clean_term, 'Géopolitique', payload.language or 'all')
+        return {"id": kw_id, "term": clean_term, "folder_id": folder_id}
+    finally:
+        conn.close()
+
+
+@app.delete("/api/folders/{folder_id}/keywords/{keyword_id}")
+async def remove_keyword_from_folder(folder_id: int, keyword_id: int):
+    """Détache ou supprime un mot-clé d'un théâtre."""
+    conn = get_db_connection()
+    try:
+        conn.execute("UPDATE keywords SET folder_id = NULL WHERE id = ? AND folder_id = ?", (keyword_id, folder_id))
+        conn.commit()
+        return {"message": "Mot-clé détaché du théâtre avec succès."}
     finally:
         conn.close()
 
@@ -1379,6 +1544,12 @@ async def get_articles(
             if folder_row:
                 f_name_clean = folder_row["name"].strip()
                 kw_terms = set()
+
+                # Keywords explicitement rattachés à ce théâtre
+                folder_kws = conn.execute("SELECT term FROM keywords WHERE folder_id = ?", (folder_id,)).fetchall()
+                for kr in folder_kws:
+                    kw_terms.add(kr["term"])
+
                 if "Corne" in f_name_clean:
                     kw_terms.update(['Djibouti', 'Éthiopie', 'Somalie', 'Somaliland', "Corne de l'Afrique"])
                 elif "Djibouti" in f_name_clean:
@@ -1393,7 +1564,7 @@ async def get_articles(
                     kw_terms.update(['Yémen', 'Houthis / Mer Rouge'])
                 elif "Terrorisme" in f_name_clean or "Shabaab" in f_name_clean:
                     kw_terms.update(['Terrorisme', 'Al-Shabaab / Terrorisme'])
-                else:
+                elif not kw_terms:
                     kw_rows = conn.execute("SELECT term FROM keywords WHERE lower(term) = lower(?) OR lower(?) LIKE '%' || lower(term) || '%'", (f_name_clean, f_name_clean)).fetchall()
                     for kr in kw_rows:
                         kw_terms.add(kr["term"])
@@ -1402,12 +1573,18 @@ async def get_articles(
                     placeholders = ", ".join("?" for _ in kw_terms)
                     where_clauses.append(f"""(
                         a.source_id IN (SELECT source_id FROM source_folders WHERE folder_id = ?)
+                        OR a.keyword_id IN (SELECT id FROM keywords WHERE folder_id = ?)
                         OR a.keyword_term IN ({placeholders})
                     )""")
                     params.append(folder_id)
+                    params.append(folder_id)
                     params.extend(list(kw_terms))
                 else:
-                    where_clauses.append("a.source_id IN (SELECT source_id FROM source_folders WHERE folder_id = ?)")
+                    where_clauses.append("""(
+                        a.source_id IN (SELECT source_id FROM source_folders WHERE folder_id = ?)
+                        OR a.keyword_id IN (SELECT id FROM keywords WHERE folder_id = ?)
+                    )""")
+                    params.append(folder_id)
                     params.append(folder_id)
 
         # 5. Filtre par Tag (Inoreader Tags)

@@ -2775,9 +2775,19 @@ document.addEventListener("DOMContentLoaded", () => {
       badge.textContent = count;
       badge.title = `${folder.count_24h || 0} dépêches sur 24h • ${folder.count_48h || 0} sur 48h • ${folder.articles_count || 0} au total unifié (${folder.sources_count || 0} flux direct(s))`;
 
+      const gearBtn = document.createElement("button");
+      gearBtn.className = "folder-gear-btn";
+      gearBtn.innerHTML = "⚙️";
+      gearBtn.title = `Gérer le théâtre : ${folder.name}`;
+      gearBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        openManageTheaterModal(folder.id);
+      });
+
       header.appendChild(arrow);
       header.appendChild(icon);
       header.appendChild(name);
+      header.appendChild(gearBtn);
       header.appendChild(badge);
 
       const sourcesList = document.createElement("div");
@@ -2849,11 +2859,311 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
-  // Modal Nouveau Dossier
+  // --------------------------------------------------------------------------
+  // MODAL NOUVEAU THÉÂTRE & CONFIGURATION DU THÉÂTRE (INOREADER PRO / SDAT)
+  // --------------------------------------------------------------------------
+  let currentManagingFolderId = null;
+
+  async function openManageTheaterModal(folderId) {
+    currentManagingFolderId = folderId;
+    const modal = document.getElementById("manageTheaterModal");
+    if (!modal) return;
+
+    let folder = (state.folders || []).find(f => String(f.id) === String(folderId));
+    if (!folder) {
+      try {
+        const r = await fetch("/api/folders");
+        if (r.ok) {
+          state.folders = await r.json();
+          folder = (state.folders || []).find(f => String(f.id) === String(folderId));
+        }
+      } catch (e) {
+        console.error("Erreur récupération théâtre:", e);
+      }
+    }
+    if (!folder) return;
+
+    const titleEl = document.getElementById("manageTheaterTitle");
+    if (titleEl) {
+      titleEl.textContent = `${folder.name}`;
+    }
+
+    renderManageTheaterKeywords(folder);
+    renderManageTheaterSources(folder);
+
+    modal.style.display = "flex";
+    document.body.style.overflow = "hidden";
+  }
+
+  function renderManageTheaterKeywords(folder) {
+    const listEl = document.getElementById("manageTheaterKeywordsList");
+    if (!listEl) return;
+    listEl.replaceChildren();
+
+    const keywords = folder.keywords || [];
+    if (keywords.length === 0) {
+      const empty = document.createElement("span");
+      empty.style.cssText = "font-size: 0.78rem; color: #94a3b8; font-style: italic;";
+      empty.textContent = "Aucun mot-clé mondial. Ajoutez-en un ci-dessous.";
+      listEl.appendChild(empty);
+      return;
+    }
+
+    keywords.forEach(kw => {
+      const chip = document.createElement("span");
+      chip.className = "theater-kw-chip";
+
+      const termSpan = document.createElement("span");
+      termSpan.textContent = `🔍 ${kw.term}`;
+      chip.appendChild(termSpan);
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "kw-del-btn";
+      delBtn.innerHTML = "&times;";
+      delBtn.title = `Retirer « ${kw.term} » de ce théâtre`;
+      delBtn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        try {
+          const res = await fetch(`/api/folders/${folder.id}/keywords/${kw.id}`, { method: "DELETE" });
+          if (res.ok) {
+            showToast(`Mot-clé « ${kw.term} » retiré du théâtre.`, "info");
+            await loadFolders();
+            const updated = (state.folders || []).find(f => String(f.id) === String(folder.id));
+            if (updated) renderManageTheaterKeywords(updated);
+            loadArticles();
+          } else {
+            showToast("Erreur lors du retrait du mot-clé", "error");
+          }
+        } catch (err) {
+          showToast("Erreur réseau", "error");
+        }
+      });
+      chip.appendChild(delBtn);
+
+      listEl.appendChild(chip);
+    });
+  }
+
+  function renderManageTheaterSources(folder) {
+    const countEl = document.getElementById("manageTheaterSourcesCount");
+    const listEl = document.getElementById("manageTheaterSourcesList");
+    if (!listEl) return;
+    listEl.replaceChildren();
+
+    const sources = folder.sources || [];
+    if (countEl) countEl.textContent = sources.length;
+
+    if (sources.length === 0) {
+      const empty = document.createElement("div");
+      empty.style.cssText = "padding: 10px; font-size: 0.78rem; color: #94a3b8; text-align: center;";
+      empty.textContent = "Aucune source directe RSS rattachée à ce théâtre.";
+      listEl.appendChild(empty);
+      return;
+    }
+
+    sources.forEach(src => {
+      const row = document.createElement("div");
+      row.className = "manage-theater-source-row";
+
+      const left = document.createElement("div");
+      left.style.cssText = "display: flex; align-items: center; gap: 8px;";
+      if (src.favicon_url) {
+        const img = document.createElement("img");
+        img.src = src.favicon_url;
+        img.style.cssText = "width: 14px; height: 14px; border-radius: 2px;";
+        left.appendChild(img);
+      } else {
+        const ic = document.createElement("span");
+        ic.textContent = "📡";
+        left.appendChild(ic);
+      }
+      const label = document.createElement("span");
+      label.style.fontWeight = "600";
+      label.textContent = src.name;
+      left.appendChild(label);
+
+      const detachBtn = document.createElement("button");
+      detachBtn.type = "button";
+      detachBtn.style.cssText = "background: none; border: 1px solid rgba(255,255,255,0.1); border-radius: 4px; color: #94a3b8; font-size: 0.72rem; padding: 2px 6px; cursor: pointer;";
+      detachBtn.textContent = "Détacher";
+      detachBtn.title = `Détacher « ${src.name} » de ce théâtre`;
+      detachBtn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        try {
+          const res = await fetch(`/api/sources/${src.id}/folder`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ folder_id: null })
+          });
+          if (res.ok) {
+            showToast(`Source « ${src.name} » détachée.`, "info");
+            await Promise.all([loadFolders(), loadSources()]);
+            const updated = (state.folders || []).find(f => String(f.id) === String(folder.id));
+            if (updated) renderManageTheaterSources(updated);
+          } else {
+            showToast("Erreur lors du détachement", "error");
+          }
+        } catch (err) {
+          showToast("Erreur réseau", "error");
+        }
+      });
+
+      row.appendChild(left);
+      row.appendChild(detachBtn);
+      listEl.appendChild(row);
+    });
+  }
+
+  // Modale Gérer Théâtre - Fermeture & Actions
+  const manageTheaterModal = document.getElementById("manageTheaterModal");
+  const closeManageTheaterModalBtn = document.getElementById("closeManageTheaterModalBtn");
+  const btnCloseManageTheaterModal = document.getElementById("btnCloseManageTheaterModal");
+
+  function closeManageModal() {
+    if (manageTheaterModal) {
+      manageTheaterModal.style.display = "none";
+      document.body.style.overflow = "auto";
+    }
+  }
+
+  if (closeManageTheaterModalBtn) closeManageTheaterModalBtn.addEventListener("click", closeManageModal);
+  if (btnCloseManageTheaterModal) btnCloseManageTheaterModal.addEventListener("click", closeManageModal);
+  if (manageTheaterModal) {
+    manageTheaterModal.addEventListener("click", (e) => {
+      if (e.target === manageTheaterModal) closeManageModal();
+    });
+  }
+
+  // Ajout mot-clé au théâtre
+  const formAddTheaterKeyword = document.getElementById("formAddTheaterKeyword");
+  const theaterNewKeywordInput = document.getElementById("theaterNewKeywordInput");
+  if (formAddTheaterKeyword) {
+    formAddTheaterKeyword.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (!currentManagingFolderId) return;
+      const term = theaterNewKeywordInput ? theaterNewKeywordInput.value.trim() : "";
+      if (!term) return;
+      try {
+        const res = await fetch(`/api/folders/${currentManagingFolderId}/keywords`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ term, language: "all" })
+        });
+        if (res.ok) {
+          showToast(`Mot-clé « ${term} » ajouté au théâtre ! Veille mondiale synchronisée.`, "success");
+          if (theaterNewKeywordInput) theaterNewKeywordInput.value = "";
+          await loadFolders();
+          const updated = (state.folders || []).find(f => String(f.id) === String(currentManagingFolderId));
+          if (updated) renderManageTheaterKeywords(updated);
+          setTimeout(() => loadArticles(), 1200);
+        } else {
+          showToast("Erreur lors de l'ajout du mot-clé", "error");
+        }
+      } catch (err) {
+        showToast("Erreur réseau", "error");
+      }
+    });
+  }
+
+  // Ouvrir la découverte de source depuis le théâtre
+  const btnAddSourceToTheaterBtn = document.getElementById("btnAddSourceToTheaterBtn");
+  if (btnAddSourceToTheaterBtn) {
+    btnAddSourceToTheaterBtn.addEventListener("click", () => {
+      closeManageModal();
+      if (sourcesModal) {
+        sourcesModal.style.display = "flex";
+        document.body.style.overflow = "hidden";
+        const discoverFolderSelect = document.getElementById("discoverFolderSelect");
+        if (discoverFolderSelect && currentManagingFolderId) {
+          discoverFolderSelect.value = String(currentManagingFolderId);
+        }
+      }
+    });
+  }
+
+  // Supprimer le théâtre
+  const btnDeleteTheater = document.getElementById("btnDeleteTheater");
+  if (btnDeleteTheater) {
+    btnDeleteTheater.addEventListener("click", async () => {
+      if (!currentManagingFolderId) return;
+      const folder = (state.folders || []).find(f => String(f.id) === String(currentManagingFolderId));
+      const fName = folder ? folder.name : "ce théâtre";
+      if (!confirm(`Confirmer la suppression du théâtre d'opérations « ${fName} » ?\n(Les sources et articles existants ne seront pas supprimés, mais détachés).`)) {
+        return;
+      }
+      try {
+        const res = await fetch(`/api/folders/${currentManagingFolderId}`, { method: "DELETE" });
+        if (res.ok) {
+          showToast(`Théâtre « ${fName} » supprimé avec succès.`, "success");
+          closeManageModal();
+          if (String(state.folderId) === String(currentManagingFolderId)) {
+            state.folderId = null;
+          }
+          await loadFolders();
+          loadArticles();
+        } else {
+          showToast("Erreur lors de la suppression du théâtre", "error");
+        }
+      } catch (err) {
+        showToast("Erreur réseau", "error");
+      }
+    });
+  }
+
+  // Auto-suggestions intelligentes dans le modal Nouveau Théâtre
+  const folderKeywordsInput = document.getElementById("folderKeywordsInput");
+  const folderSourceUrlInput = document.getElementById("folderSourceUrlInput");
+
+  const THEATER_SUGGESTIONS = {
+    "erythr": { flag: "🇪🇷", keywords: "Eritrea, Érythrée, Asmara, Isaias Afwerki" },
+    "eritr": { flag: "🇪🇷", keywords: "Eritrea, Érythrée, Asmara, Isaias Afwerki" },
+    "djibout": { flag: "🇩🇯", keywords: "Djibouti, Guelleh, Doraleh, Bab-el-Mandeb" },
+    "ethiop": { flag: "🇪🇹", keywords: "Ethiopia, Éthiopie, Addis Abeba, Tigray, Oromia, Abiy Ahmed" },
+    "éthiop": { flag: "🇪🇹", keywords: "Ethiopia, Éthiopie, Addis Abeba, Tigray, Oromia, Abiy Ahmed" },
+    "somal": { flag: "🇸🇴", keywords: "Somalia, Somalie, Mogadishu, Mogadiscio, Al-Shabaab" },
+    "somaliland": { flag: "🇸🇴", keywords: "Somaliland, Hargeisa, Berbera, Muse Bihi" },
+    "yemen": { flag: "🇾🇪", keywords: "Yemen, Yémen, Sanaa, Houthis, Ansarallah, Bab-el-Mandeb" },
+    "yémen": { flag: "🇾🇪", keywords: "Yemen, Yémen, Sanaa, Houthis, Ansarallah, Bab-el-Mandeb" },
+    "soudan": { flag: "🇸🇩", keywords: "Sudan, Soudan, Khartoum, Darfour, RSF, SAF, Burhan" },
+    "sudan": { flag: "🇸🇩", keywords: "Sudan, Soudan, Khartoum, Darfour, RSF, SAF, Burhan" },
+    "kenya": { flag: "🇰🇪", keywords: "Kenya, Nairobi, Ruto, Mombasa, Lamu" },
+    "rouge": { flag: "⚓", keywords: "Mer Rouge, Red Sea, Bab el-Mandeb, Golfe d'Aden, Maritime" },
+    "maritime": { flag: "⚓", keywords: "Mer Rouge, Bab el-Mandeb, Golfe d'Aden, Détroit" },
+    "terror": { flag: "🚨", keywords: "Al-Shabaab, Al-Qaïda, Daech, Terrorisme Corne Afrique" },
+    "securit": { flag: "🛡️", keywords: "Sécurité, Défense, Forces armées, Opérations" },
+    "sécurit": { flag: "🛡️", keywords: "Sécurité, Défense, Forces armées, Opérations" }
+  };
+
+  let autoFilledKeywords = "";
+
+  if (folderNameInput) {
+    folderNameInput.addEventListener("input", () => {
+      const val = folderNameInput.value.toLowerCase().trim();
+      if (!val) return;
+      for (const [prefix, sug] of Object.entries(THEATER_SUGGESTIONS)) {
+        if (val.includes(prefix)) {
+          if (folderIconSelect) {
+            folderIconSelect.value = sug.flag;
+          }
+          if (folderKeywordsInput && (!folderKeywordsInput.value || folderKeywordsInput.value === autoFilledKeywords)) {
+            folderKeywordsInput.value = sug.keywords;
+            autoFilledKeywords = sug.keywords;
+          }
+          break;
+        }
+      }
+    });
+  }
+
+  // Modale Nouveau Théâtre - Ouverture & Fermeture
   if (btnOpenNewFolderModal && folderModal) {
     btnOpenNewFolderModal.addEventListener("click", () => {
       folderModal.style.display = "flex";
       folderNameInput.value = "";
+      if (folderKeywordsInput) folderKeywordsInput.value = "";
+      if (folderSourceUrlInput) folderSourceUrlInput.value = "";
+      autoFilledKeywords = "";
       folderNameInput.focus();
     });
   }
@@ -2868,27 +3178,50 @@ document.addEventListener("DOMContentLoaded", () => {
       if (e.target === folderModal) folderModal.style.display = "none";
     });
   }
+
+  // Soumission Nouveau Théâtre
   if (createFolderForm) {
     createFolderForm.addEventListener("submit", async (e) => {
       e.preventDefault();
       const name = folderNameInput.value.trim();
       const icon = folderIconSelect.value;
+      const kwRaw = folderKeywordsInput ? folderKeywordsInput.value.trim() : "";
+      const keywords = kwRaw ? kwRaw.split(",").map(k => k.trim()).filter(Boolean) : [];
+      const source_url = folderSourceUrlInput ? folderSourceUrlInput.value.trim() : "";
+
       if (!name) return;
+
+      const submitBtn = document.getElementById("btnSubmitNewTheater");
+      if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.textContent = "⏳ Création & Initialisation...";
+      }
+
       try {
         const resp = await fetch("/api/folders", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ name, icon })
+          body: JSON.stringify({ name, icon, keywords, source_url: source_url || null })
         });
         if (resp.ok) {
-          showToast(`Dossier « ${name} » créé avec succès`, "success");
+          const resData = await resp.json();
+          showToast(`Théâtre « ${name} » créé avec succès ! Veille mondiale lancée.`, "success");
           folderModal.style.display = "none";
-          loadFolders();
+          folderNameInput.value = "";
+          if (folderKeywordsInput) folderKeywordsInput.value = "";
+          if (folderSourceUrlInput) folderSourceUrlInput.value = "";
+          await Promise.all([loadFolders(), loadSources(), loadArticles(true)]);
         } else {
-          showToast("Erreur lors de la création du dossier", "error");
+          const err = await resp.json();
+          showToast(err.detail || "Erreur lors de la création du théâtre", "error");
         }
       } catch (e) {
         showToast("Erreur réseau", "error");
+      } finally {
+        if (submitBtn) {
+          submitBtn.disabled = false;
+          submitBtn.textContent = "🚀 Créer & Lancer la Veille";
+        }
       }
     });
   }
@@ -3995,16 +4328,17 @@ document.addEventListener("DOMContentLoaded", () => {
       e.preventDefault();
       const term = kwTermInput.value.trim();
       const category = kwCategorySelect.value;
-    const edition = document.getElementById("kwEditionSelect") ? document.getElementById("kwEditionSelect").value : "all";
+      const edition = document.getElementById("kwEditionSelect") ? document.getElementById("kwEditionSelect").value : "all";
+      const color = document.getElementById("kwColorInput") ? document.getElementById("kwColorInput").value : "#3b82f6";
 
-    if (!term) return;
+      if (!term) return;
 
-    try {
-      const resp = await fetch("/api/keywords", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ term, category, color, language: edition })
-      });
+      try {
+        const resp = await fetch("/api/keywords", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ term, category, color, language: edition })
+        });
 
       if (resp.ok) {
         showToast(`Veille active sur '${term}'. Aspiration massive multi-sources en cours...`, "success");
@@ -4226,7 +4560,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
     if (state.sources.length === 0) {
       const tr = document.createElement("tr");
-      tr.innerHTML = `<td colspan="6" style="text-align:center; padding: 24px; color: var(--text-muted);">
+      tr.innerHTML = `<td colspan="7" style="text-align:center; padding: 24px; color: var(--text-muted);">
         Aucune source directe abonnée pour le moment.<br>
         <span style="font-size: 0.85rem; color: #34d399;">Astuce : Activez les flux du Catalogue Recommandé en 1 clic !</span>
       </td>`;
@@ -4268,13 +4602,53 @@ document.addEventListener("DOMContentLoaded", () => {
       titleLink.style.cssText = "color: #fff; font-weight: 600; text-decoration: none;";
       titleLink.title = src.feed_url;
       nameWrap.appendChild(titleLink);
-      if (src.folder_name) {
-        const folderBadge = document.createElement("span");
-        folderBadge.style.cssText = "display: inline-block; margin-left: 6px; font-size: 0.7rem; padding: 1px 6px; border-radius: 3px; background: rgba(59,130,246,0.15); color: #93c5fd; border: 1px solid rgba(59,130,246,0.25);";
-        folderBadge.textContent = "📁 " + src.folder_name;
-        nameWrap.appendChild(folderBadge);
-      }
       tdName.appendChild(nameWrap);
+
+      // Colonne Théâtre d'affectation (Sélecteur rapide 1-clic)
+      const tdFolder = document.createElement("td");
+      const folderSelect = document.createElement("select");
+      folderSelect.className = "source-folder-quick-select";
+      folderSelect.title = "Déplacer ou réaffecter cette source à un théâtre d'opérations en 1 clic";
+
+      const optNone = document.createElement("option");
+      optNone.value = "";
+      optNone.textContent = "📁 Aucun (Général)";
+      folderSelect.appendChild(optNone);
+
+      (state.folders || []).forEach(f => {
+        const opt = document.createElement("option");
+        opt.value = f.id;
+        opt.textContent = `${f.icon && f.icon.length <= 4 ? f.icon : "🌍"} ${f.name}`;
+        if (src.folder_id && String(src.folder_id) === String(f.id)) {
+          opt.selected = true;
+        }
+        folderSelect.appendChild(opt);
+      });
+
+      folderSelect.addEventListener("change", async (e) => {
+        e.stopPropagation();
+        const chosenId = folderSelect.value ? parseInt(folderSelect.value, 10) : null;
+        try {
+          const res = await fetch(`/api/sources/${src.id}/folder`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ folder_id: chosenId })
+          });
+          if (res.ok) {
+            const data = await res.json();
+            src.folder_id = chosenId;
+            src.folder_name = data.folder_name;
+            const destName = data.folder_name ? `« ${data.folder_name} »` : "Général";
+            showToast(`✓ Source « ${src.name} » réaffectée à ${destName}`, "success");
+            loadFolders();
+          } else {
+            showToast("Erreur lors du déplacement de la source", "error");
+          }
+        } catch (err) {
+          showToast("Erreur réseau", "error");
+        }
+      });
+      tdFolder.appendChild(folderSelect);
 
       // Colonne Catégorie
       const tdCat = document.createElement("td");
@@ -4366,6 +4740,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
       tr.appendChild(tdHealth);
       tr.appendChild(tdName);
+      tr.appendChild(tdFolder);
       tr.appendChild(tdCat);
       tr.appendChild(tdCount);
       tr.appendChild(tdSync);
