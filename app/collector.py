@@ -242,6 +242,73 @@ def is_garbage_content(text: str) -> bool:
     return any(marker in t_low for marker in bad_markers)
 
 
+async def decode_google_news_url(url: str, timeout: float = 5.0) -> str:
+    """
+    Décode une URL obfusquée Google News (news.google.com/rss/articles/CBMi...)
+    vers la véritable URL de l'éditeur :
+    1. Décodage Base64 direct pour les jetons legacy contenant http:// ou https://
+    2. Appel RPC Google News batchexecute (Fbv4je) pour les jetons AU_yqL... (2024-2026)
+    """
+    if not url or "news.google.com" not in url or "/articles/" not in url:
+        return url
+
+    try:
+        article_token = url.split("/articles/")[1].split("?")[0].strip()
+        # 1. Tentative décodage Base64 hors-ligne (anciens jetons CBMi)
+        import base64
+        padded = article_token + "=" * (-len(article_token) % 4)
+        raw_bytes = base64.urlsafe_b64decode(padded)
+        raw_str = raw_bytes.decode("latin1", errors="ignore")
+        if "http://" in raw_str or "https://" in raw_str:
+            m_b64 = re.search(r"(https?://[^\x00-\x1f\x7f-\xff\"'\s<>]+)", raw_str)
+            if m_b64 and "news.google.com" not in m_b64.group(1):
+                return m_b64.group(1)
+
+        # 2. Résolution via Google News DotsSplashUi batchexecute (Fbv4je)
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        }
+        cookies = {
+            "SOCS": "CAESHAgBEhJnd3NfMjAyNDA4MjAtMF9SQzIaAmVuIAEaBgiAo_WyBg",
+            "CONSENT": "YES+cb.20240101-00-p0.fr+FX+999",
+        }
+        async with httpx.AsyncClient(headers=headers, cookies=cookies, follow_redirects=True, timeout=timeout, verify=False) as client:
+            r = await client.get(f"https://news.google.com/rss/articles/{article_token}")
+            if r.status_code == 200:
+                soup = BeautifulSoup(r.text, "html.parser")
+                cwiz = soup.select_one("c-wiz > div[jscontroller]")
+                if cwiz:
+                    ts = cwiz.get("data-n-a-ts")
+                    sg = cwiz.get("data-n-a-sg")
+                    if ts and sg:
+                        inner = (
+                            f'["garturlreq",[["X","X",["X","X"],null,null,1,1,"US:en",'
+                            f'null,1,null,null,null,null,null,0,1],"X","X",1,[1,1,1],1,1,'
+                            f'null,0,0,null,0],"{article_token}",{ts},"{sg}"]'
+                        )
+                        payload = [[["Fbv4je", inner, None, "generic"]]]
+                        r2 = await client.post(
+                            "https://news.google.com/_/DotsSplashUi/data/batchexecute",
+                            headers={
+                                "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
+                                "User-Agent": headers["User-Agent"],
+                            },
+                            data={"f.req": json.dumps(payload)},
+                        )
+                        if r2.status_code == 200 and "garturlres" in r2.text:
+                            idx = r2.text.find("garturlres")
+                            snippet = r2.text[idx:idx + 600]
+                            m_url = re.search(r'https?://[^"\\\s]+', snippet)
+                            if m_url:
+                                decoded = m_url.group(0).strip()
+                                if decoded.startswith("http") and "news.google.com" not in decoded:
+                                    return decoded
+    except Exception as e:
+        logger.debug(f"Décodage Google News impossible pour {url}: {e}")
+
+    return url
+
+
 async def enrich_article(url: str, rss_summary: str, default_image: str) -> Tuple[str, Optional[str], Optional[str], int]:
     """
     SPÉCIFICATION 2 : Enrichissement avec Fallback gracieux garanti & filtre anti-consentement RGPD.
@@ -261,6 +328,10 @@ async def enrich_article(url: str, rss_summary: str, default_image: str) -> Tupl
         continue_url = qs.get("continue", [None])[0]
         if continue_url:
             final_url = continue_url
+
+    # Décodage des URLs obfusquées Google News (CBMi... / AU_yqL...)
+    if "news.google.com" in final_url and "/articles/" in final_url:
+        final_url = await decode_google_news_url(final_url, timeout=4.5)
 
     # Dépaquetage instantané des URLs de redirection Bing News
     if "bing.com/news/apiclick" in final_url:
@@ -829,6 +900,37 @@ def apply_rules_to_article(
                                 "INSERT OR IGNORE INTO article_tags (article_id, tag_id) VALUES (?, ?)",
                                 (article_id, tag_id)
                             )
+                            # Notification Webhook externe si règle #Prioritaire (tag_id=1) et URL configurée
+                            webhook_url = act.get("webhook_url") or os.environ.get("OPENVEILLE_ALERT_WEBHOOK_URL", "").strip()
+                            if webhook_url and int(tag_id) == 1:
+                                try:
+                                    rule_name = rule[1] if isinstance(rule, (tuple, list)) else rule["name"]
+                                    alert_payload = {
+                                        "text": f"🚨 *[ALERTE SDAT — {rule_name}]*\n📰 *{title}*\n📡 Source : {source_name or 'OSINT'}\n🔑 Cible : {keyword_term or 'N/A'}",
+                                        "article_id": article_id,
+                                        "title": title,
+                                        "source": source_name,
+                                        "rule": rule_name,
+                                    }
+                                    with httpx.Client(timeout=3.0) as wh_client:
+                                        wh_client.post(webhook_url, json=alert_payload)
+                                except Exception as e_wh:
+                                    logger.debug(f"Webhook alerte non délivré : {e_wh}")
+                    elif act_type == "webhook":
+                        webhook_url = act.get("webhook_url") or os.environ.get("OPENVEILLE_ALERT_WEBHOOK_URL", "").strip()
+                        if webhook_url:
+                            try:
+                                rule_name = rule[1] if isinstance(rule, (tuple, list)) else rule["name"]
+                                alert_payload = {
+                                    "text": f"🚨 *[ALERTE SDAT — {rule_name}]*\n📰 *{title}*\n📡 Source : {source_name or 'OSINT'}",
+                                    "article_id": article_id,
+                                    "title": title,
+                                    "source": source_name,
+                                }
+                                with httpx.Client(timeout=3.0) as wh_client:
+                                    wh_client.post(webhook_url, json=alert_payload)
+                            except Exception as e_wh:
+                                logger.debug(f"Webhook action non délivrée : {e_wh}")
                     elif act_type == "bookmark":
                         conn.execute("UPDATE articles SET is_bookmarked = 1 WHERE id = ?", (article_id,))
                     elif act_type == "mark_read":

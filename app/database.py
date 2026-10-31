@@ -6,6 +6,7 @@ et la sauvegarde à chaud via l'API sqlite3.backup().
 
 import sqlite3
 import os
+import json
 import logging
 from datetime import datetime, timezone, timedelta
 from typing import List, Dict, Any, Optional
@@ -228,6 +229,10 @@ def init_db():
             cursor.execute("ALTER TABLE articles ADD COLUMN sdat_rubrique TEXT NULL")
         if "bulletin_order" not in art_cols:
             cursor.execute("ALTER TABLE articles ADD COLUMN bulletin_order INTEGER DEFAULT 0")
+        if "analyst_note" not in art_cols:
+            cursor.execute("ALTER TABLE articles ADD COLUMN analyst_note TEXT DEFAULT ''")
+        if "reliability_score" not in art_cols:
+            cursor.execute("ALTER TABLE articles ADD COLUMN reliability_score TEXT DEFAULT ''")
 
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_articles_source_id ON articles(source_id);")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_articles_engine ON articles(engine);")
@@ -329,6 +334,40 @@ def init_db():
                 created_at TEXT DEFAULT (datetime('now'))
             );
         """)
+
+        # Amorçage des 4 Vues Opérationnelles SDAT par défaut si la table est vide
+        sv_count = cursor.execute("SELECT COUNT(*) FROM saved_views").fetchone()[0]
+        if sv_count == 0:
+            default_views = [
+                (
+                    "Alertes Critiques Djibouti",
+                    "🚨",
+                    json.dumps({"tag_id": 1, "period": "48h", "unread_only": False}),
+                    1,
+                ),
+                (
+                    "Corridor Mer Rouge & Ports",
+                    "⚓",
+                    json.dumps({"search": "Doraleh OR Bab-el-Mandeb OR Hodeïda OR Aspides OR Houthis OR Berbera", "period": "48h"}),
+                    2,
+                ),
+                (
+                    "Terrain OSINT Telegram",
+                    "✈️",
+                    json.dumps({"engine": "telegram", "period": "48h"}),
+                    3,
+                ),
+                (
+                    "Sujets Corroborés (≥2 sources)",
+                    "🔗",
+                    json.dumps({"corroborated_only": True, "period": "48h"}),
+                    4,
+                ),
+            ]
+            cursor.executemany(
+                "INSERT INTO saved_views (name, icon, filters_json, position) VALUES (?, ?, ?, ?)",
+                default_views,
+            )
 
         # 8. Nettoyage préventif des faux articles et résidus de capture (AVANT indexation FTS5)
         cursor.execute("""

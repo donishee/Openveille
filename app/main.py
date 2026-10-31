@@ -36,7 +36,9 @@ from app.collector import (
     sanitize_existing_articles_in_db,
     sanctuary_french_articles_in_db,
     poll_direct_source,
-    poll_all_active_sources
+    poll_all_active_sources,
+    enrich_article,
+    decode_google_news_url
 )
 from app.feed_engine import (
     discover_feeds,
@@ -53,7 +55,7 @@ from app.bulletin_engine import (
     SDAT_RUBRIQUES,
     normalize_rubrique
 )
-from app.entity_engine import get_entity_matcher
+from app.entity_engine import get_entity_matcher, detect_article_entities
 
 # Configuration des logs
 logging.basicConfig(
@@ -1469,6 +1471,7 @@ async def get_articles(
     engine: Optional[str] = Query(None, description="Filtrer par moteur d'acquisition : google, bing, yahoo, direct"),
     bookmarked_only: bool = Query(False, description="Afficher uniquement les articles retenus pour la revue"),
     unread_only: bool = Query(False, description="Afficher uniquement les articles non lus"),
+    corroborated_only: bool = Query(False, description="Afficher uniquement les événements corroborés par >= 2 sources"),
     page: int = Query(1, ge=1),
     limit: int = Query(48, ge=1, le=2000)
 ):
@@ -1639,16 +1642,19 @@ async def get_articles(
             order_sql = "ORDER BY a.published_at DESC"
 
         # Récupération paginée des résultats
-        offset = (page - 1) * limit
+        fetch_limit = max(limit, 300) if corroborated_only else limit
+        offset = 0 if corroborated_only else (page - 1) * limit
         articles_query = f"""
             SELECT 
                 a.id, a.guid_hash, a.title, a.url, a.source_name, a.source_favicon,
-                a.published_at, a.summary, a.image_url, a.reading_time_min,
+                a.published_at, a.summary, a.content_clean, a.image_url, a.reading_time_min,
                 a.keyword_id, a.keyword_term, a.source_id, a.is_read, a.is_bookmarked,
                 COALESCE(a.engine, 'google') as engine,
                 a.title_fr, a.content_fr, a.translation_status,
                 a.local_image_path, a.is_sanctuarized, a.sanctuarized_at,
                 a.author, a.detected_entities_json, a.sdat_rubrique, a.bulletin_order,
+                COALESCE(a.analyst_note, '') as analyst_note,
+                COALESCE(a.reliability_score, '') as reliability_score,
                 COALESCE(s.source_type, 'presse_indep') as source_type,
                 k.color as keyword_color, k.category as keyword_category,
                 s.color as source_color
@@ -1659,7 +1665,7 @@ async def get_articles(
             {order_sql}
             LIMIT ? OFFSET ?
         """
-        articles_params = list(params) + [limit, offset]
+        articles_params = list(params) + [fetch_limit, offset]
         rows = conn.execute(articles_query, articles_params).fetchall()
 
         items = []
@@ -1711,6 +1717,13 @@ async def get_articles(
                     if len(toks_a.intersection(toks_b)) >= 3:
                         corroborated_sources.add(it_b.get("source_name") or "Presse")
             it_a["corroborated_count"] = len(corroborated_sources)
+            it_a["corroborated_sources"] = sorted(list(corroborated_sources))
+
+        if corroborated_only:
+            items = [it for it in items if it.get("corroborated_count", 1) >= 2]
+            total_items = len(items)
+            start_idx = (page - 1) * limit
+            items = items[start_idx:start_idx + limit]
 
         total_pages = max(1, (total_items + limit - 1) // limit)
 
@@ -1879,6 +1892,11 @@ class BulletinMetaPayload(BaseModel):
     bulletin_order: Optional[int] = 0
 
 
+class AnalystNotePayload(BaseModel):
+    analyst_note: Optional[str] = ""
+    reliability_score: Optional[str] = ""
+
+
 class CreateEntityAliasPayload(BaseModel):
     canonical_name: str
     alias: str
@@ -1949,6 +1967,245 @@ async def update_article_bulletin_meta(article_id: int, payload: BulletinMetaPay
         """, (rub, payload.bulletin_order or 0, article_id))
         conn.commit()
     return {"id": article_id, "sdat_rubrique": rub, "bulletin_order": payload.bulletin_order}
+
+
+@app.patch("/api/articles/{article_id}/note")
+async def update_article_analyst_note(article_id: int, payload: AnalystNotePayload):
+    """Enregistre la note opérationnelle de l'analyste et la cotation OTAN (A1, B2, C3)."""
+    note_clean = (payload.analyst_note or "").strip()
+    score_clean = (payload.reliability_score or "").strip()
+    with get_db_connection() as conn:
+        row = conn.execute("SELECT id FROM articles WHERE id = ?", (article_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Article introuvable.")
+        conn.execute(
+            "UPDATE articles SET analyst_note = ?, reliability_score = ? WHERE id = ?",
+            (note_clean, score_clean, article_id),
+        )
+        conn.commit()
+    return {
+        "id": article_id,
+        "analyst_note": note_clean,
+        "reliability_score": score_clean,
+        "status": "saved",
+    }
+
+
+@app.post("/api/articles/{article_id}/extract-fulltext")
+async def extract_article_fulltext_endpoint(article_id: int):
+    """
+    Décode l'URL Google News (si applicable), aspire le texte intégral de la dépêche via
+    enrich_article (httpx + curl_cffi + trafilatura), ré-extrait les entités NER,
+    et traduit immédiatement le corps complet en français.
+    """
+    conn = get_db_connection()
+    try:
+        row = conn.execute(
+            "SELECT id, title, url, summary, content_clean, image_url FROM articles WHERE id = ?",
+            (article_id,),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Article introuvable.")
+        orig_url = row["url"] or ""
+        orig_summary = row["summary"] or row["title"] or ""
+        orig_img = row["image_url"] or ""
+        old_clean = row["content_clean"] or ""
+    finally:
+        conn.close()
+
+    # 1. Décodage + extraction plein texte
+    final_url, new_content, new_img, reading_time = await enrich_article(orig_url, orig_summary, orig_img)
+    final_clean = new_content if (new_content and len(new_content) > len(old_clean)) else (old_clean or orig_summary)
+
+    # 2. Ré-indexation NER sur le texte intégral
+    entities_json = detect_article_entities(row["title"] or "", final_clean)
+
+    conn = get_db_connection()
+    try:
+        conn.execute(
+            """
+            UPDATE articles
+            SET url = ?, content_clean = ?, image_url = COALESCE(?, image_url),
+                reading_time_min = ?, detected_entities_json = ?
+            WHERE id = ?
+            """,
+            (final_url, final_clean, new_img, reading_time, entities_json, article_id),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    # 3. Traduction française forcée sur le nouveau texte intégral
+    tr_res = await asyncio.to_thread(translate_article_to_french, article_id, True)
+
+    conn = get_db_connection()
+    try:
+        updated = conn.execute("SELECT * FROM articles WHERE id = ?", (article_id,)).fetchone()
+        art_dict = dict(updated) if updated else {}
+        art_dict["translation_result"] = tr_res
+        return art_dict
+    finally:
+        conn.close()
+
+
+@app.get("/api/sitrep")
+async def get_geopolitical_sitrep(hours: int = Query(24, ge=1, le=168)):
+    """
+    Cockpit Géopolitique SITREP : Synthèse opérationnelle temps réel (Théâtres, Radar NER,
+    Clusters d'événements corroborés multi-sources, et Alertes #Prioritaire).
+    """
+    import json as _json
+    conn = get_db_connection()
+    try:
+        now_utc = datetime.now(timezone.utc)
+        cutoff_iso = (now_utc - timedelta(hours=hours)).isoformat()
+        cutoff_48h = (now_utc - timedelta(hours=48)).isoformat()
+
+        # 1. Articles de la fenêtre temporelle
+        rows = conn.execute(
+            """
+            SELECT a.id, a.title, a.title_fr, a.source_name, a.published_at, a.engine,
+                   a.keyword_id, a.keyword_term, a.source_id, a.is_read, a.is_bookmarked,
+                   a.detected_entities_json, a.analyst_note, a.reliability_score
+            FROM articles a
+            WHERE a.published_at >= ?
+            ORDER BY a.published_at DESC
+            """,
+            (cutoff_iso,),
+        ).fetchall()
+
+        total_period = len(rows)
+        unread_period = sum(1 for r in rows if not r["is_read"])
+
+        # Répartition par moteur sur la période
+        by_engine = {}
+        for r in rows:
+            eng = r["engine"] or "google"
+            by_engine[eng] = by_engine.get(eng, 0) + 1
+
+        # 2. Radar des Entités Stratégiques (NER)
+        entity_counts = {}
+        entity_by_cat = {}
+        for r in rows:
+            raw_ent = r["detected_entities_json"]
+            if not raw_ent:
+                continue
+            try:
+                ents = _json.loads(raw_ent)
+                if isinstance(ents, list):
+                    for e in ents:
+                        name = e.get("name")
+                        cat = e.get("category") or "Entité"
+                        color = e.get("color") or "#3b82f6"
+                        if not name:
+                            continue
+                        key = (name, cat, color)
+                        entity_counts[key] = entity_counts.get(key, 0) + 1
+                        cat_map = entity_by_cat.setdefault(cat, {})
+                        cat_map[name] = cat_map.get(name, 0) + 1
+            except Exception:
+                continue
+
+        top_entities = [
+            {"name": k[0], "category": k[1], "color": k[2], "count": v}
+            for k, v in sorted(entity_counts.items(), key=lambda x: x[1], reverse=True)[:18]
+        ]
+
+        # 3. Clusters d'événements corroborés (Multi-Sources >= 2 médias distincts)
+        _stop = {"dans", "pour", "avec", "plus", "sont", "cette", "après", "contre", "entre", "vers", "from", "with", "that", "this", "have", "over", "after", "into", "their", "about"}
+        art_list = [dict(r) for r in rows[:250]]
+        tok_sets = []
+        for it in art_list:
+            t_str = (it.get("title_fr") or it.get("title") or "").lower()
+            tok_sets.append({w for w in re.findall(r"[a-z\u00c0-\u017f]{4,}", t_str) if w not in _stop})
+
+        used_ids = set()
+        story_clusters = []
+        for i, it_a in enumerate(art_list):
+            if it_a["id"] in used_ids or len(tok_sets[i]) < 3:
+                continue
+            members = [it_a]
+            sources_set = {it_a.get("source_name") or "Presse"}
+            for j, it_b in enumerate(art_list):
+                if i == j or it_b["id"] in used_ids:
+                    continue
+                if len(tok_sets[i].intersection(tok_sets[j])) >= 3:
+                    members.append(it_b)
+                    sources_set.add(it_b.get("source_name") or "Presse")
+            if len(sources_set) >= 2:
+                for m in members:
+                    used_ids.add(m["id"])
+                story_clusters.append({
+                    "lead_id": it_a["id"],
+                    "title": it_a.get("title_fr") or it_a.get("title"),
+                    "published_at": it_a.get("published_at"),
+                    "published_relative": format_relative_date(it_a.get("published_at", "")),
+                    "sources_count": len(sources_set),
+                    "articles_count": len(members),
+                    "sources": sorted(list(sources_set)),
+                    "keyword_term": it_a.get("keyword_term") or "Régional",
+                    "article_ids": [m["id"] for m in members],
+                })
+
+        story_clusters.sort(key=lambda c: (c["sources_count"], c["articles_count"]), reverse=True)
+
+        # 4. Alertes Prioritaires & Sécurité Maritime
+        priority_rows = conn.execute(
+            """
+            SELECT a.id, a.title, a.title_fr, a.source_name, a.published_at, a.engine,
+                   t.name as tag_name, t.color as tag_color
+            FROM articles a
+            JOIN article_tags at ON at.article_id = a.id
+            JOIN tags t ON t.id = at.tag_id
+            WHERE t.id IN (1, 506) AND a.published_at >= ?
+            ORDER BY a.published_at DESC
+            LIMIT 15
+            """,
+            (cutoff_48h,),
+        ).fetchall()
+        priority_alerts = []
+        seen_alert_ids = set()
+        for pr in priority_rows:
+            if pr["id"] in seen_alert_ids:
+                continue
+            seen_alert_ids.add(pr["id"])
+            d = dict(pr)
+            d["published_relative"] = format_relative_date(d.get("published_at", ""))
+            priority_alerts.append(d)
+
+        # 5. Synthèse par Théâtre (réutilise get_folders)
+        folders_data = await list_folders()
+        theaters = [
+            {
+                "id": f["id"],
+                "name": f["name"],
+                "icon": f["icon"],
+                "count_24h": f.get("count_24h", 0),
+                "count_48h": f.get("count_48h", 0),
+                "articles_count": f.get("articles_count", 0),
+                "unread_count": f.get("unread_count", 0),
+                "sources_count": f.get("sources_count", 0),
+            }
+            for f in folders_data
+        ]
+
+        return {
+            "hours": hours,
+            "generated_at": now_utc.isoformat(),
+            "summary": {
+                "total_period": total_period,
+                "unread_period": unread_period,
+                "clusters_count": len(story_clusters),
+                "priority_alerts_count": len(priority_alerts),
+                "by_engine": by_engine,
+            },
+            "theaters": theaters,
+            "top_entities": top_entities,
+            "story_clusters": story_clusters[:12],
+            "priority_alerts": priority_alerts,
+        }
+    finally:
+        conn.close()
 
 
 @app.get("/api/bulletin/starred")

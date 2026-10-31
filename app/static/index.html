@@ -149,6 +149,10 @@
       </div>
 
       <div class="header-actions-group">
+        <button class="btn-sdat-bulletin" id="openSitrepModalBtn" title="Ouvrir le Cockpit Géopolitique SITREP 24h (Radar Entités, Théâtres, Sujets Corroborés)" style="background: linear-gradient(135deg, #0f766e, #0d9488); border-color: #14b8a6;">
+          <span>📊 Cockpit SITREP</span>
+        </button>
+
         <button class="btn-sdat-bulletin" id="openBulletinModalBtn" title="Générer la Revue de Presse officielle SDAT (A4 / PDF / Word)">
           <span>📑 Revue SDAT</span>
         </button>
@@ -255,6 +259,19 @@
           </div>
         </div>
 
+        <div class="sidebar-divider"></div>
+
+        <!-- Section 5 : Vues Opérationnelles Sauvegardées (Saved Views SDAT) -->
+        <div class="sidebar-section">
+          <div class="sidebar-section-header">
+            <span class="section-title">🔖 Vues Opérationnelles</span>
+            <button class="btn-sidebar-add" id="btnSaveCurrentView" title="Sauvegarder les filtres / la recherche actuelle comme Vue Opérationnelle">+</button>
+          </div>
+          <div class="sidebar-tags-list" id="sidebarSavedViewsList">
+            <!-- Injecté dynamiquement par JS -->
+          </div>
+        </div>
+
       </div>
     </aside>
 
@@ -350,6 +367,11 @@
           <span class="engine-name">Google News</span>
           <span class="engine-badge" id="ribbonCountGoogle">0</span>
         </button>
+        <button type="button" class="engine-ribbon-btn" data-engine="yahoo" title="Yahoo News International">
+          <span class="engine-icon">🟣</span>
+          <span class="engine-name">Yahoo News</span>
+          <span class="engine-badge" id="ribbonCountYahoo">0</span>
+        </button>
         <button type="button" class="engine-ribbon-btn" data-engine="direct" title="Flux RSS Directs d'Autorité">
           <span class="engine-icon">📡</span>
           <span class="engine-name">Flux Directs</span>
@@ -430,6 +452,14 @@
               <span class="tool-icon">📋</span>
               <span class="tool-text" id="readerCopyFlashText">Fiche Flash</span>
             </button>
+            <button class="btn-tool" id="readerExtractFullBtn" title="Décoder l'URL et extraire le texte intégral + traduction FR (e)">
+              <span class="tool-icon">⚡</span>
+              <span class="tool-text" id="readerExtractFullText">Texte intégral</span>
+            </button>
+            <button class="btn-tool" id="readerToggleNoteBtn" title="Ajouter / modifier une Note d'Analyste & Cotation SDAT (n)">
+              <span class="tool-icon">📝</span>
+              <span class="tool-text">Note SDAT</span>
+            </button>
           </div>
 
           <div class="reader-toolbar-right">
@@ -479,6 +509,24 @@
             <a href="#" target="_blank" rel="noopener noreferrer" id="readerPaneImageLink" title="Ouvrir l'article ou l'image">
               <img src="" id="readerPaneHeroImage" class="reader-hero-img" alt="">
             </a>
+          </div>
+
+          <!-- Encadré Opérationnel : Note d'Analyste & Cotation SDAT (Chantier 2 V3) -->
+          <div id="readerAnalystNoteBox" style="display: none; margin: 12px 0 16px 0; padding: 12px 14px; background: rgba(30, 58, 138, 0.18); border: 1px solid rgba(59, 130, 246, 0.38); border-left: 4px solid #3b82f6; border-radius: 8px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 8px; flex-wrap: wrap;">
+              <span style="font-size: 0.82rem; font-weight: 700; color: #93c5fd;">📝 Note d'Analyste &amp; Cotation SDAT (incluse dans Bulletin Word/PDF &amp; Fiche Flash)</span>
+              <div style="display: flex; align-items: center; gap: 8px;">
+                <select id="readerReliabilitySelect" style="background: #0f172a; color: #f8fafc; border: 1px solid #334155; border-radius: 6px; padding: 4px 8px; font-size: 0.78rem; font-weight: 600;">
+                  <option value="">Cotation (Optionnel)</option>
+                  <option value="A1 - Confirmé">🟢 A1 — Confirmé (Source sûre)</option>
+                  <option value="B2 - Probable">🔵 B2 — Probable / Crédible</option>
+                  <option value="C3 - À recouper">🟠 C3 — Possible / À recouper</option>
+                  <option value="D4 - Douteux / Propagande">🔴 D4 — Douteux / Info-guerre</option>
+                </select>
+                <button type="button" id="readerSaveNoteBtn" class="btn btn-primary" style="padding: 4px 12px; font-size: 0.78rem;">💾 Enregistrer</button>
+              </div>
+            </div>
+            <textarea id="readerAnalystNoteInput" rows="2" placeholder="Saisissez votre commentaire opérationnel (ex: Impact sécuritaire sur le corridor RN1, à croiser avec...)..." style="width: 100%; box-sizing: border-box; background: rgba(15, 23, 42, 0.75); color: #f1f5f9; border: 1px solid #334155; border-radius: 6px; padding: 8px 10px; font-size: 0.84rem; font-family: inherit; resize: vertical;"></textarea>
           </div>
 
           <!-- Texte complet nettoyé -->
@@ -1215,6 +1263,33 @@
 
       <div class="modal-footer" style="display: flex; justify-content: flex-end; gap: 10px; padding: 14px 20px; border-top: 1px solid var(--border-color);">
         <button type="button" class="btn btn-secondary" id="closeSdatModalBottomBtn">Fermer</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL COCKPIT GÉOPOLITIQUE SITREP 24H (Phase V3 - Chantier 3) -->
+  <div class="modal-overlay" id="sitrepModal" style="display: none; z-index: 2450;">
+    <div class="sdat-modal-container" style="max-width: 1120px; width: 95vw; max-height: 90vh; display: flex; flex-direction: column;">
+      <div class="modal-header">
+        <div class="modal-title-wrap">
+          <span style="font-size: 1.4rem;">📊</span>
+          <div>
+            <h2>Cockpit Géopolitique — SITREP Opérationnel</h2>
+            <p class="modal-subtitle-text">Synthèse de situation temps réel &bull; Théâtres, Radar NER, Recoupements Multi-Sources &amp; Alertes</p>
+          </div>
+        </div>
+        <div style="display: flex; align-items: center; gap: 10px;">
+          <select id="sitrepHoursSelect" class="sdat-edition-select" style="padding: 5px 10px;">
+            <option value="12">Dernières 12h</option>
+            <option value="24" selected>Dernières 24h</option>
+            <option value="48">Dernières 48h</option>
+          </select>
+          <button class="modal-close-btn" id="closeSitrepModalBtn">&times;</button>
+        </div>
+      </div>
+
+      <div id="sitrepModalBody" style="padding: 18px 22px; overflow-y: auto; flex: 1;">
+        <!-- Injecté dynamiquement par JS -->
       </div>
     </div>
   </div>

@@ -18,6 +18,8 @@ document.addEventListener("DOMContentLoaded", () => {
     source: "", // Filtre par agence/journal source textuel style Inoreader
     engine: "", // Filtre par moteur d'acquisition (google, bing, yahoo, direct)
     bookmarkedOnly: false,
+    corroboratedOnly: false,
+    lastPriorityAlertId: null,
     layout: (function() {
       try {
         return localStorage.getItem("openveille_layout") || "cards";
@@ -103,6 +105,19 @@ document.addEventListener("DOMContentLoaded", () => {
   const readerPaneTtsBtn = document.getElementById("readerPaneTtsBtn");
   const readerCopyFlashBtn = document.getElementById("readerCopyFlashBtn");
   const readerCopyFlashText = document.getElementById("readerCopyFlashText");
+  const readerExtractFullBtn = document.getElementById("readerExtractFullBtn");
+  const readerExtractFullText = document.getElementById("readerExtractFullText");
+  const readerToggleNoteBtn = document.getElementById("readerToggleNoteBtn");
+  const readerAnalystNoteBox = document.getElementById("readerAnalystNoteBox");
+  const readerReliabilitySelect = document.getElementById("readerReliabilitySelect");
+  const readerAnalystNoteInput = document.getElementById("readerAnalystNoteInput");
+  const readerSaveNoteBtn = document.getElementById("readerSaveNoteBtn");
+  const btnSaveCurrentView = document.getElementById("btnSaveCurrentView");
+  const openSitrepModalBtn = document.getElementById("openSitrepModalBtn");
+  const sitrepModal = document.getElementById("sitrepModal");
+  const closeSitrepModalBtn = document.getElementById("closeSitrepModalBtn");
+  const sitrepHoursSelect = document.getElementById("sitrepHoursSelect");
+  const sitrepModalBody = document.getElementById("sitrepModalBody");
   const readerPaneTopSourceBtn = document.getElementById("readerPaneTopSourceBtn");
   const readerPaneZenBtn = document.getElementById("readerPaneZenBtn");
   const readerPaneCloseBtn = document.getElementById("readerPaneCloseBtn");
@@ -191,6 +206,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const ribbonCountTelegram = document.getElementById("ribbonCountTelegram");
   const ribbonCountBing = document.getElementById("ribbonCountBing");
   const ribbonCountGoogle = document.getElementById("ribbonCountGoogle");
+  const ribbonCountYahoo = document.getElementById("ribbonCountYahoo");
   const ribbonCountDirect = document.getElementById("ribbonCountDirect");
   const readerEngineBadge = document.getElementById("readerEngineBadge");
 
@@ -709,6 +725,7 @@ document.addEventListener("DOMContentLoaded", () => {
           if (ribbonCountTelegram) ribbonCountTelegram.textContent = be.telegram || 0;
           if (ribbonCountBing) ribbonCountBing.textContent = be.bing || 0;
           if (ribbonCountGoogle) ribbonCountGoogle.textContent = be.google || 0;
+          if (ribbonCountYahoo) ribbonCountYahoo.textContent = be.yahoo || 0;
           if (ribbonCountDirect) ribbonCountDirect.textContent = be.direct || 0;
         }
 
@@ -1007,6 +1024,9 @@ document.addEventListener("DOMContentLoaded", () => {
       }
       if (state.unreadOnly) {
         params.set("unread_only", "true");
+      }
+      if (state.corroboratedOnly) {
+        params.set("corroborated_only", "true");
       }
 
       let fetchLimit = 48;
@@ -2006,6 +2026,23 @@ document.addEventListener("DOMContentLoaded", () => {
         if (artC) copyFlashIntelNote(artC);
         break;
 
+      case "e": // Extraire le texte intégral + traduire
+        e.preventDefault();
+        const artE = state.activeArticle || getActiveCardArticle();
+        if (artE) extractArticleFullText(artE.id, false);
+        break;
+
+      case "n": // Ouvrir / masquer la Note d'Analyste SDAT
+        e.preventDefault();
+        if (readerAnalystNoteBox) {
+          const isHidden = readerAnalystNoteBox.style.display === "none";
+          readerAnalystNoteBox.style.display = isHidden ? "block" : "none";
+          if (isHidden && readerAnalystNoteInput) {
+            readerAnalystNoteInput.focus();
+          }
+        }
+        break;
+
       case "[": // Masquer / Afficher barre latérale
         e.preventDefault();
         if (inoreaderSidebar) {
@@ -2532,6 +2569,24 @@ document.addEventListener("DOMContentLoaded", () => {
       state.activeArticle._showingOriginal = art._showingOriginal;
       updateReaderContentTranslation(art);
 
+      // Remplir l'encadré Note d'Analyste & Cotation SDAT (Chantier 2 V3)
+      if (readerAnalystNoteInput) {
+        readerAnalystNoteInput.value = art.analyst_note || "";
+      }
+      if (readerReliabilitySelect) {
+        readerReliabilitySelect.value = art.reliability_score || "";
+      }
+      if (readerAnalystNoteBox) {
+        const hasNote = Boolean((art.analyst_note && art.analyst_note.trim()) || (art.reliability_score && art.reliability_score.trim()));
+        readerAnalystNoteBox.style.display = hasNote ? "block" : "none";
+      }
+
+      // Extraction automatique plein texte en tâche de fond si dépêche Google News tronquée (< 220 caractères)
+      const currentBodyLen = (art.content_clean || "").trim().length;
+      if (currentBodyLen < 220 && art.url && art.url.includes("news.google.com")) {
+        extractArticleFullText(art.id, true);
+      }
+
       // Surbrillance de la carte active dans le flux central
       const cards = articlesContainer.querySelectorAll(".article-card");
       cards.forEach(card => {
@@ -2652,8 +2707,10 @@ document.addEventListener("DOMContentLoaded", () => {
     const rawBody = (art.content_fr || art.content_clean || art.summary || "").trim();
     const shortSummary = rawBody.length > 340 ? rawBody.slice(0, 340).trim() + "..." : rawBody;
     const cleanUrl = getCleanArticleUrl(art.url || "");
+    const cotationLine = art.reliability_score ? `\n🛡️ Cotation : ${art.reliability_score}` : "";
+    const noteLine = art.analyst_note ? `\n💡 Analyse SDAT : ${art.analyst_note}` : "";
 
-    const flashText = `📌 [${theater.toUpperCase()} — ${src}]\n*${titleVf}*\n🕒 ${pubDate}${entList}\n\n📝 ${shortSummary}\n🔗 ${cleanUrl}`;
+    const flashText = `📌 [${theater.toUpperCase()} — ${src}]\n*${titleVf}*\n🕒 ${pubDate}${cotationLine}${entList}\n\n📝 ${shortSummary}${noteLine}\n🔗 ${cleanUrl}`;
 
     try {
       await navigator.clipboard.writeText(flashText);
@@ -2671,6 +2728,101 @@ document.addEventListener("DOMContentLoaded", () => {
     readerCopyFlashBtn.addEventListener("click", () => {
       const art = state.activeArticle || getActiveCardArticle();
       if (art) copyFlashIntelNote(art);
+    });
+  }
+
+  // Chantier 1 V3 : Décodage Google News & Extraction Plein Texte + Traduction FR à la demande
+  async function extractArticleFullText(articleId, silent = false) {
+    if (!articleId) return;
+    if (readerExtractFullBtn) readerExtractFullBtn.disabled = true;
+    if (readerExtractFullText) readerExtractFullText.textContent = "Extraction...";
+    if (!silent) {
+      showToast("⚡ Décodage de la source et extraction du texte intégral en cours...", "info");
+    }
+    try {
+      const res = await fetch(`/api/articles/${articleId}/extract-fulltext`, { method: "POST" });
+      if (res.ok) {
+        const updated = await res.json();
+        if (state.activeArticle && String(state.activeArticle.id) === String(articleId)) {
+          Object.assign(state.activeArticle, updated);
+          updateReaderContentTranslation(state.activeArticle);
+          const cleanUrl = getCleanArticleUrl(updated.url);
+          const domain = getDomainFromUrl(cleanUrl);
+          if (readerPaneTopSourceBtn) {
+            readerPaneTopSourceBtn.href = cleanUrl;
+            const lbl = readerPaneTopSourceBtn.querySelector(".source-btn-label");
+            if (lbl) lbl.textContent = domain ? `Ouvrir (${domain}) ↗` : "Ouvrir source ↗";
+          }
+          if (readerPaneTitleLink) readerPaneTitleLink.href = cleanUrl;
+          if (readerPaneCalloutBtn) readerPaneCalloutBtn.href = cleanUrl;
+          if (readerPaneReadingTime) readerPaneReadingTime.textContent = `⏱️ ${updated.reading_time_min || 2} min`;
+        }
+        const idx = state.articles.findIndex(a => String(a.id) === String(articleId));
+        if (idx !== -1) {
+          Object.assign(state.articles[idx], updated);
+        }
+        if (!silent) {
+          showToast("✓ Texte intégral extrait et traduit en français !", "success");
+        }
+      } else if (!silent) {
+        showToast("Impossible d'extraire davantage de texte sur cette source", "warning");
+      }
+    } catch (err) {
+      if (!silent) showToast("Erreur lors de l'extraction plein texte", "error");
+    } finally {
+      if (readerExtractFullBtn) readerExtractFullBtn.disabled = false;
+      if (readerExtractFullText) readerExtractFullText.textContent = "Texte intégral";
+    }
+  }
+
+  if (readerExtractFullBtn) {
+    readerExtractFullBtn.addEventListener("click", () => {
+      const art = state.activeArticle || getActiveCardArticle();
+      if (art) extractArticleFullText(art.id, false);
+    });
+  }
+
+  if (readerToggleNoteBtn) {
+    readerToggleNoteBtn.addEventListener("click", () => {
+      if (!readerAnalystNoteBox) return;
+      const isHidden = readerAnalystNoteBox.style.display === "none";
+      readerAnalystNoteBox.style.display = isHidden ? "block" : "none";
+      if (isHidden && readerAnalystNoteInput) {
+        readerAnalystNoteInput.focus();
+      }
+    });
+  }
+
+  if (readerSaveNoteBtn) {
+    readerSaveNoteBtn.addEventListener("click", async () => {
+      const art = state.activeArticle || getActiveCardArticle();
+      if (!art) return;
+      const noteVal = readerAnalystNoteInput ? readerAnalystNoteInput.value.trim() : "";
+      const relVal = readerReliabilitySelect ? readerReliabilitySelect.value : "";
+      readerSaveNoteBtn.disabled = true;
+      try {
+        const res = await fetch(`/api/articles/${art.id}/note`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ analyst_note: noteVal, reliability_score: relVal })
+        });
+        if (res.ok) {
+          art.analyst_note = noteVal;
+          art.reliability_score = relVal;
+          const idx = state.articles.findIndex(a => String(a.id) === String(art.id));
+          if (idx !== -1) {
+            state.articles[idx].analyst_note = noteVal;
+            state.articles[idx].reliability_score = relVal;
+          }
+          showToast("💾 Note d'analyste & Cotation SDAT enregistrées !", "success");
+        } else {
+          showToast("Erreur lors de l'enregistrement de la note", "error");
+        }
+      } catch (e) {
+        showToast("Erreur réseau", "error");
+      } finally {
+        readerSaveNoteBtn.disabled = false;
+      }
     });
   }
 
@@ -2785,6 +2937,7 @@ document.addEventListener("DOMContentLoaded", () => {
     document.querySelectorAll(".sidebar-folders-tree .sidebar-nav-item").forEach(el => el.classList.remove("active"));
     document.querySelectorAll(".sidebar-saved-view-item").forEach(el => el.classList.remove("active"));
     state.activeSavedViewId = null;
+    state.corroboratedOnly = false;
   }
 
   function renderSidebarFolders() {
@@ -3399,13 +3552,14 @@ document.addEventListener("DOMContentLoaded", () => {
       if (filters.period) state.period = filters.period;
       if (filters.timeFilter) state.period = filters.timeFilter;
       state.engine = filters.engine || "";
-      state.folderId = filters.folderId || null;
-      state.sourceId = filters.sourceId || "";
-      state.tagId = filters.tagId || null;
-      state.keywordId = filters.keywordId || "";
+      state.folderId = filters.folderId || filters.folder_id || null;
+      state.sourceId = filters.sourceId || filters.source_id || "";
+      state.tagId = filters.tagId || filters.tag_id || null;
+      state.keywordId = filters.keywordId || filters.keyword_id || "";
       state.search = filters.search || filters.searchQuery || "";
-      state.bookmarkedOnly = Boolean(filters.bookmarkedOnly);
-      state.unreadOnly = Boolean(filters.unreadOnly);
+      state.bookmarkedOnly = Boolean(filters.bookmarkedOnly || filters.bookmarked_only);
+      state.unreadOnly = Boolean(filters.unreadOnly || filters.unread_only);
+      state.corroboratedOnly = Boolean(filters.corroboratedOnly || filters.corroborated_only);
       state.page = 1;
 
       // Actualiser les pilules de temps
@@ -5500,14 +5654,263 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
+  // Chantier 4 V3 : Sauvegarde rapide de la vue active depuis la Sidebar
+  if (btnSaveCurrentView) {
+    btnSaveCurrentView.addEventListener("click", async () => {
+      if (modalSaveView) {
+        openSaveViewModal();
+        return;
+      }
+      const defaultName = state.search ? `Recherche : ${state.search}` : (state.engine ? `Moteur ${state.engine.toUpperCase()}` : "Vue Opérationnelle");
+      const name = prompt("Nom de la nouvelle Vue Opérationnelle à mémoriser dans la barre latérale :", defaultName);
+      if (!name || !name.trim()) return;
+      const filters = {
+        period: state.period,
+        engine: state.engine,
+        folder_id: state.folderId,
+        source_id: state.sourceId,
+        tag_id: state.tagId,
+        keyword_id: state.keywordId,
+        search: state.search,
+        unread_only: state.unreadOnly,
+        bookmarked_only: state.bookmarkedOnly,
+        corroborated_only: state.corroboratedOnly
+      };
+      try {
+        const res = await fetch("/api/saved-views", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            name: name.trim(),
+            icon: "🔖",
+            filters_json: JSON.stringify(filters),
+            position: (state.savedViews || []).length + 1
+          })
+        });
+        if (res.ok) {
+          showToast(`🔖 Vue « ${name.trim()} » ajoutée à la barre latérale !`, "success");
+          loadSavedViews();
+        }
+      } catch (e) {
+        showToast("Erreur lors de la création de la vue", "error");
+      }
+    });
+  }
+
+  // Chantier 3 V3 : Cockpit Géopolitique SITREP 24h/48h
+  async function openSitrepModal() {
+    if (!sitrepModal || !sitrepModalBody) return;
+    sitrepModal.style.display = "flex";
+    const hours = sitrepHoursSelect ? (parseInt(sitrepHoursSelect.value, 10) || 24) : 24;
+    sitrepModalBody.innerHTML = `<div style="padding: 36px; text-align: center; color: #94a3b8;">⏳ Compilation du SITREP Géopolitique (${hours}h) en cours...</div>`;
+    try {
+      const res = await fetch(`/api/sitrep?hours=${hours}`);
+      if (!res.ok) throw new Error("Erreur API SITREP");
+      const data = await res.json();
+      renderSitrepDashboard(data);
+    } catch (e) {
+      sitrepModalBody.innerHTML = `<div style="padding: 24px; color: #ef4444;">Erreur lors du chargement du Cockpit SITREP.</div>`;
+    }
+  }
+
+  function renderSitrepDashboard(data) {
+    if (!sitrepModalBody || !data) return;
+    const sum = data.summary || {};
+    const theaters = data.theaters || [];
+    const topEnts = data.top_entities || [];
+    const clusters = data.story_clusters || [];
+    const alerts = data.priority_alerts || [];
+
+    sitrepModalBody.replaceChildren();
+
+    // 1. Bandeau KPIs exécutifs
+    const kpiGrid = document.createElement("div");
+    kpiGrid.style.cssText = "display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-bottom: 18px;";
+    const kpis = [
+      { label: `Volume (${data.hours}h)`, val: sum.total_period || 0, sub: `${sum.unread_period || 0} non lues`, color: "#3b82f6", icon: "📡" },
+      { label: "Événements Corroborés", val: sum.clusters_count || 0, sub: "Recoupés par ≥ 2 médias", color: "#10b981", icon: "🔗" },
+      { label: "Alertes Prioritaires", val: sum.priority_alerts_count || 0, sub: "Souveraineté & Mer Rouge", color: "#ef4444", icon: "🚨" },
+      { label: "Capteurs Actifs", val: Object.keys(sum.by_engine || {}).length, sub: "Google·Direct·Bing·GDELT·TG·Yahoo", color: "#a855f7", icon: "🌐" }
+    ];
+    kpis.forEach(k => {
+      const card = document.createElement("div");
+      card.style.cssText = `background: rgba(15, 23, 42, 0.7); border: 1px solid rgba(148, 163, 184, 0.16); border-left: 4px solid ${k.color}; border-radius: 8px; padding: 12px 14px;`;
+      card.innerHTML = `
+        <div style="font-size: 0.76rem; color: #94a3b8; font-weight: 600; text-transform: uppercase;">${k.icon} ${k.label}</div>
+        <div style="font-size: 1.55rem; font-weight: 800; color: #f8fafc; margin: 4px 0 2px 0;">${k.val}</div>
+        <div style="font-size: 0.74rem; color: #64748b;">${k.sub}</div>
+      `;
+      kpiGrid.appendChild(card);
+    });
+    sitrepModalBody.appendChild(kpiGrid);
+
+    // 2. Grille principale 2 colonnes : Théâtres d'Opérations + Radar Entités NER
+    const midGrid = document.createElement("div");
+    midGrid.style.cssText = "display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 16px; margin-bottom: 18px;";
+
+    // Colonne A : Météo des 7 Théâtres Géopolitiques
+    const thBox = document.createElement("div");
+    thBox.style.cssText = "background: rgba(15, 23, 42, 0.55); border: 1px solid rgba(148, 163, 184, 0.16); border-radius: 8px; padding: 14px;";
+    thBox.innerHTML = `<div style="font-size: 0.86rem; font-weight: 700; color: #e2e8f0; margin-bottom: 10px;">🌍 Pression Opérationnelle par Théâtre (Cliquer pour filtrer)</div>`;
+    const maxTh = Math.max(1, ...theaters.map(t => t.count_24h || 1));
+    theaters.forEach(th => {
+      const pct = Math.min(100, Math.round(((th.count_24h || 0) / maxTh) * 100));
+      const row = document.createElement("div");
+      row.style.cssText = "padding: 7px 8px; border-radius: 6px; cursor: pointer; margin-bottom: 6px; background: rgba(30, 41, 59, 0.5); transition: background 0.15s;";
+      row.innerHTML = `
+        <div style="display: flex; justify-content: space-between; font-size: 0.82rem; font-weight: 600; color: #f1f5f9; margin-bottom: 4px;">
+          <span>${th.name}</span>
+          <span style="color: #93c5fd;"><strong>${th.count_24h || 0}</strong> (24h) &bull; <small style="color:#64748b;">${th.articles_count || 0} tot.</small></span>
+        </div>
+        <div style="height: 5px; background: #1e293b; border-radius: 3px; overflow: hidden;">
+          <div style="width: ${pct}%; height: 100%; background: linear-gradient(90deg, #3b82f6, #14b8a6);"></div>
+        </div>
+      `;
+      row.addEventListener("click", () => {
+        sitrepModal.style.display = "none";
+        resetNavActiveStates();
+        state.folderId = th.id;
+        if (currentFeedTitle) currentFeedTitle.textContent = th.name;
+        loadArticles(true);
+      });
+      thBox.appendChild(row);
+    });
+    midGrid.appendChild(thBox);
+
+    // Colonne B : Radar des Entités Dominantes (NER FlashText)
+    const entBox = document.createElement("div");
+    entBox.style.cssText = "background: rgba(15, 23, 42, 0.55); border: 1px solid rgba(148, 163, 184, 0.16); border-radius: 8px; padding: 14px;";
+    entBox.innerHTML = `<div style="font-size: 0.86rem; font-weight: 700; color: #e2e8f0; margin-bottom: 10px;">🎯 Radar des Acteurs, Ports &amp; Forces Détectés (Cliquer pour filtrer)</div>`;
+    const chipsWrap = document.createElement("div");
+    chipsWrap.style.cssText = "display: flex; flex-wrap: wrap; gap: 7px;";
+    topEnts.forEach(ent => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.style.cssText = `background: ${ent.color || "#3b82f6"}22; border: 1px solid ${ent.color || "#3b82f6"}88; color: #f8fafc; border-radius: 999px; padding: 5px 11px; font-size: 0.78rem; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 6px;`;
+      btn.innerHTML = `<span>⚡ ${ent.name}</span><span style="background:${ent.color || "#3b82f6"}; color:#fff; border-radius:999px; padding:1px 6px; font-size:0.7rem;">${ent.count}</span>`;
+      btn.addEventListener("click", () => {
+        sitrepModal.style.display = "none";
+        const qTerm = ent.name.includes("/") ? ent.name.split("/")[0].trim() : ent.name;
+        state.search = `"${qTerm}"`;
+        if (searchInput) searchInput.value = state.search;
+        if (clearSearchBtn) clearSearchBtn.style.display = "block";
+        loadArticles(true);
+      });
+      chipsWrap.appendChild(btn);
+    });
+    entBox.appendChild(chipsWrap);
+    midGrid.appendChild(entBox);
+    sitrepModalBody.appendChild(midGrid);
+
+    // 3. Sujets Majeurs Corroborés (Story Clusters >= 2 sources)
+    const clBox = document.createElement("div");
+    clBox.style.cssText = "background: rgba(15, 23, 42, 0.55); border: 1px solid rgba(148, 163, 184, 0.16); border-radius: 8px; padding: 14px; margin-bottom: 16px;";
+    clBox.innerHTML = `<div style="font-size: 0.86rem; font-weight: 700; color: #10b981; margin-bottom: 10px;">🔗 Événements Majeurs Corroborés (Recoupement Multi-Agences)</div>`;
+    if (clusters.length === 0) {
+      clBox.innerHTML += `<div style="color: #64748b; font-size: 0.82rem;">Aucun cluster multi-sources sur cette fenêtre.</div>`;
+    } else {
+      clusters.forEach(c => {
+        const item = document.createElement("div");
+        item.style.cssText = "padding: 9px 12px; border-radius: 6px; background: rgba(30, 41, 59, 0.55); border-left: 3px solid #10b981; margin-bottom: 8px; cursor: pointer; display: flex; justify-content: space-between; align-items: center; gap: 12px;";
+        item.innerHTML = `
+          <div>
+            <div style="font-size: 0.85rem; font-weight: 700; color: #f8fafc;">${c.title}</div>
+            <div style="font-size: 0.75rem; color: #94a3b8; margin-top: 3px;">
+              📡 <strong>${c.sources_count} sources :</strong> ${(c.sources || []).join(" · ")} &bull; 🕒 ${c.published_relative || ""}
+            </div>
+          </div>
+          <span style="background: rgba(16, 185, 129, 0.2); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.4); border-radius: 999px; padding: 3px 10px; font-size: 0.75rem; font-weight: 700; white-space: nowrap;">🔗 ${c.sources_count} médias</span>
+        `;
+        item.addEventListener("click", () => {
+          sitrepModal.style.display = "none";
+          openReaderPane(c.lead_id);
+        });
+        clBox.appendChild(item);
+      });
+    }
+    sitrepModalBody.appendChild(clBox);
+
+    // 4. Dernières Alertes #Prioritaire & #Sécurité Maritime
+    const alBox = document.createElement("div");
+    alBox.style.cssText = "background: rgba(15, 23, 42, 0.55); border: 1px solid rgba(239, 68, 68, 0.28); border-radius: 8px; padding: 14px;";
+    alBox.innerHTML = `<div style="font-size: 0.86rem; font-weight: 700; color: #f87171; margin-bottom: 10px;">🚨 Dernières Dépêches Qualifiées (#Prioritaire &amp; #Sécurité Maritime)</div>`;
+    alerts.slice(0, 8).forEach(al => {
+      const row = document.createElement("div");
+      row.style.cssText = "padding: 7px 10px; border-bottom: 1px solid rgba(148, 163, 184, 0.1); cursor: pointer; display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 0.82rem;";
+      row.innerHTML = `
+        <div style="color: #f1f5f9;">
+          <span style="background:${al.tag_color || '#ef4444'}; color:#fff; border-radius:4px; padding:1px 6px; font-size:0.7rem; font-weight:700; margin-right:6px;">#${al.tag_name}</span>
+          <strong>${al.title_fr || al.title}</strong>
+          <span style="color:#94a3b8; font-size:0.75rem;"> — ${al.source_name || 'OSINT'}</span>
+        </div>
+        <span style="color:#64748b; font-size:0.74rem; white-space:nowrap;">${al.published_relative || ""}</span>
+      `;
+      row.addEventListener("click", () => {
+        sitrepModal.style.display = "none";
+        openReaderPane(al.id);
+      });
+      alBox.appendChild(row);
+    });
+    sitrepModalBody.appendChild(alBox);
+  }
+
+  if (openSitrepModalBtn) {
+    openSitrepModalBtn.addEventListener("click", openSitrepModal);
+  }
+  if (closeSitrepModalBtn) {
+    closeSitrepModalBtn.addEventListener("click", () => {
+      if (sitrepModal) sitrepModal.style.display = "none";
+    });
+  }
+  if (sitrepHoursSelect) {
+    sitrepHoursSelect.addEventListener("change", openSitrepModal);
+  }
+  if (sitrepModal) {
+    sitrepModal.addEventListener("click", (e) => {
+      if (e.target === sitrepModal) sitrepModal.style.display = "none";
+    });
+  }
+
+  // Chantier 5 V3 : Surveillance Temps Réel des Alertes #Prioritaire sur le Poste de Quart
+  async function checkPriorityAlertNotifications(isInitial = false) {
+    try {
+      const res = await fetch("/api/articles?tag_id=1&period=24h&limit=1");
+      if (!res.ok) return;
+      const data = await res.json();
+      const topAlert = (data.items || [])[0];
+      if (!topAlert) return;
+      if (isInitial || state.lastPriorityAlertId === null) {
+        state.lastPriorityAlertId = topAlert.id;
+        return;
+      }
+      if (topAlert.id > state.lastPriorityAlertId) {
+        state.lastPriorityAlertId = topAlert.id;
+        const alertTitle = topAlert.title_fr || topAlert.title;
+        showToast(`🚨 ALERTE PRIORITAIRE SDAT : ${alertTitle}`, "error");
+        if ("Notification" in window && Notification.permission === "granted") {
+          const n = new Notification("🚨 Alerte Prioritaire SDAT — OpenVeille", {
+            body: `${topAlert.source_name || "OSINT"} : ${alertTitle}`
+          });
+          n.onclick = () => {
+            window.focus();
+            openReaderPane(topAlert.id);
+          };
+        }
+      }
+    } catch (e) {}
+  }
+
   // Initialisation au chargement de page (F5) : affichage immédiat + synchro d'arrière-plan
   loadKeywords();
   loadSources();
   loadFolders();
   loadTags();
   loadRules();
+  loadSavedViews();
   loadArticles();
   loadStats();
+  checkPriorityAlertNotifications(true);
+  setInterval(() => checkPriorityAlertNotifications(false), 60000);
   triggerBackgroundSync();
 });
 

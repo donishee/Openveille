@@ -87,6 +87,8 @@ def get_starred_articles_for_bulletin() -> List[Dict[str, Any]]:
                 a.image_url, a.local_image_path, a.is_sanctuarized,
                 a.keyword_term, a.sdat_rubrique, a.bulletin_order,
                 a.detected_entities_json,
+                COALESCE(a.analyst_note, '') as analyst_note,
+                COALESCE(a.reliability_score, '') as reliability_score,
                 COALESCE(a.engine, 'google') as engine
             FROM articles a
             LEFT JOIN sources s ON a.source_id = s.id
@@ -312,6 +314,29 @@ def generate_sdat_bulletin_docx(edition: str = "Matinée", custom_date: Optional
                     b_run.font.name = "Arial"
                     b_run.font.size = Pt(9.5)
                     b_run.font.color.rgb = RGBColor(51, 65, 85)
+
+            # Note d'Analyste & Cotation de Fiabilité SDAT (si renseignée)
+            analyst_note = (art.get("analyst_note") or "").strip()
+            rel_score = (art.get("reliability_score") or "").strip()
+            if analyst_note or rel_score:
+                note_p = doc.add_paragraph()
+                note_p.paragraph_format.space_before = Pt(4)
+                note_p.paragraph_format.space_after = Pt(6)
+                note_p.paragraph_format.left_indent = Inches(0.25)
+                header_label = "💡 COMMENTAIRE D'ANALYSE SDAT"
+                if rel_score:
+                    header_label += f" [Cotation : {rel_score}]"
+                lbl_run = note_p.add_run(f"{header_label} : ")
+                lbl_run.font.name = "Arial"
+                lbl_run.font.size = Pt(9.5)
+                lbl_run.font.bold = True
+                lbl_run.font.color.rgb = RGBColor(30, 58, 138)
+                if analyst_note:
+                    txt_run = note_p.add_run(analyst_note)
+                    txt_run.font.name = "Arial"
+                    txt_run.font.size = Pt(9.5)
+                    txt_run.font.italic = True
+                    txt_run.font.color.rgb = RGBColor(15, 23, 42)
 
             # Séparateur subtil entre articles
             sep_sub = doc.add_paragraph()
@@ -597,6 +622,17 @@ def render_sdat_bulletin_html(edition: str = "Matinée", custom_date: Optional[s
                 paragraphs = [p.strip() for p in body.split("\n") if p.strip()]
                 body_html = "".join([f"<p>{p}</p>" for p in paragraphs[:6]])
 
+            analyst_note = (art.get("analyst_note") or "").strip()
+            rel_score = (art.get("reliability_score") or "").strip()
+            note_html = ""
+            if analyst_note or rel_score:
+                score_badge = f'<span style="background:#1e3a8a;color:#fff;padding:1px 7px;border-radius:4px;font-size:10.5px;margin-left:6px;">Cotation : {rel_score}</span>' if rel_score else ""
+                note_html = f"""
+      <div style="margin-top:10px;background:#eff6ff;border-left:4px solid #1d4ed8;padding:10px 14px;border-radius:4px;font-size:12.5px;color:#1e293b;">
+        <div style="font-weight:800;color:#1e3a8a;margin-bottom:3px;">💡 Commentaire d'Analyse SDAT {score_badge}</div>
+        <div style="font-style:italic;">{analyst_note or "Cotation opérationnelle enregistrée."}</div>
+      </div>"""
+
             html += f"""
     <article class="article-entry">
       <h2 class="article-title">{art['display_title']}</h2>
@@ -606,7 +642,7 @@ def render_sdat_bulletin_html(edition: str = "Matinée", custom_date: Optional[s
       {img_html}
       <div class="article-body">
         {body_html}
-      </div>
+      </div>{note_html}
     </article>
 """
 
