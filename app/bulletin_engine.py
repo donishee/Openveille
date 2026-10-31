@@ -75,40 +75,184 @@ def normalize_rubrique(name: Optional[str], keyword_term: Optional[str] = None) 
     return "ACTUALITÉ INTERNATIONALE & TERRORISME"
 
 
-def get_starred_articles_for_bulletin() -> List[Dict[str, Any]]:
-    """Récupère tous les articles étoilés du jour, classés par rubrique et par bulletin_order."""
+def set_cell_background(cell, hex_color: str):
+    """Applique une couleur d'arrière-plan à une cellule de tableau Word."""
+    clean_hex = hex_color.replace("#", "").upper()
+    shading = parse_xml(f'<w:shd {nsdecls("w")} w:fill="{clean_hex}"/>')
+    cell._tc.get_or_add_tcPr().append(shading)
+
+
+def set_cell_margins(cell, top=100, bottom=100, left=140, right=140):
+    """Définit les marges internes (padding) d'une cellule Word en dxa."""
+    tcPr = cell._tc.get_or_add_tcPr()
+    tcMar = OxmlElement('w:tcMar')
+    for m, val in (('top', top), ('bottom', bottom), ('left', left), ('right', right)):
+        node = OxmlElement(f'w:{m}')
+        node.set(qn('w:w'), str(val))
+        node.set(qn('w:type'), 'dxa')
+        tcMar.append(node)
+    tcPr.append(tcMar)
+
+
+def get_starred_articles_for_bulletin(period_filter: str = "all", include_excluded: bool = False) -> List[Dict[str, Any]]:
+    """
+    Récupère les articles pour le bulletin SDAT selon le filtre temporel.
+    Gère les surcharges (titre, résumé, inclusion), la détection de doublons/recoupements,
+    les cotations OTAN, tags et indicateurs de préparation.
+    """
+    period_clauses = {
+        "12h": "AND (a.published_at >= datetime('now', '-12 hours') OR a.created_at >= datetime('now', '-12 hours'))",
+        "24h": "AND (a.published_at >= datetime('now', '-24 hours') OR a.created_at >= datetime('now', '-24 hours'))",
+        "7d": "AND (a.published_at >= datetime('now', '-7 days') OR a.created_at >= datetime('now', '-7 days'))",
+        "all": ""
+    }
+    period_sql = period_clauses.get(period_filter, "")
+
+    included_sql = ""
+    if not include_excluded:
+        included_sql = "AND (a.bulletin_included = 1 OR a.bulletin_included IS NULL)"
+
+    query = f"""
+        SELECT 
+            a.id, a.title, a.title_fr,
+            a.url, a.source_name, COALESCE(s.source_type, 'presse_indep') as source_type,
+            a.published_at, a.summary, a.content_clean, a.content_fr,
+            a.translation_status,
+            a.image_url, a.local_image_path, a.is_sanctuarized,
+            a.keyword_term, a.sdat_rubrique, a.bulletin_order,
+            COALESCE(a.bulletin_included, 1) as bulletin_included,
+            a.bulletin_title_override, a.bulletin_summary_override,
+            a.detected_entities_json,
+            COALESCE(a.analyst_note, '') as analyst_note,
+            COALESCE(a.reliability_score, '') as reliability_score,
+            COALESCE(a.engine, 'google') as engine,
+            a.canonical_hash, a.created_at
+        FROM articles a
+        LEFT JOIN sources s ON a.source_id = s.id
+        WHERE (a.is_bookmarked = 1 OR (a.sdat_rubrique IS NOT NULL AND a.sdat_rubrique != ''))
+        {included_sql}
+        {period_sql}
+        ORDER BY a.bulletin_order ASC, a.published_at DESC
+    """
     with get_db_connection() as conn:
-        rows = conn.execute("""
-            SELECT 
-                a.id, a.title, COALESCE(a.title_fr, a.title) as display_title,
-                a.url, a.source_name, COALESCE(s.source_type, 'presse_indep') as source_type,
-                a.published_at, a.summary, a.content_clean,
-                COALESCE(a.content_fr, a.content_clean, a.summary) as display_content,
-                a.image_url, a.local_image_path, a.is_sanctuarized,
-                a.keyword_term, a.sdat_rubrique, a.bulletin_order,
-                a.detected_entities_json,
-                COALESCE(a.analyst_note, '') as analyst_note,
-                COALESCE(a.reliability_score, '') as reliability_score,
-                COALESCE(a.engine, 'google') as engine
-            FROM articles a
-            LEFT JOIN sources s ON a.source_id = s.id
-            WHERE a.is_bookmarked = 1
-            ORDER BY a.bulletin_order ASC, a.published_at DESC
-        """).fetchall()
+        rows = conn.execute(query).fetchall()
+        if not rows:
+            return []
+
+        article_ids = [r["id"] for r in rows]
+        placeholders = ",".join("?" * len(article_ids))
+        tags_rows = conn.execute(f"""
+            SELECT at.article_id, t.name, t.color
+            FROM article_tags at
+            JOIN tags t ON at.tag_id = t.id
+            WHERE at.article_id IN ({placeholders})
+        """, article_ids).fetchall()
+
+        tags_by_art: Dict[int, List[Dict[str, str]]] = {}
+        for tr in tags_rows:
+            aid = tr["article_id"]
+            if aid not in tags_by_art:
+                tags_by_art[aid] = []
+            tags_by_art[aid].append({"name": tr["name"], "color": tr["color"]})
 
         articles = []
         for r in rows:
             art = dict(r)
+            # Priorisation des surcharges éditoriales
+            t_override = (art.get("bulletin_title_override") or "").strip()
+            if t_override:
+                art["display_title"] = t_override
+            elif art.get("title_fr"):
+                art["display_title"] = art["title_fr"].strip()
+            else:
+                art["display_title"] = (art.get("title") or "").strip()
+
+            s_override = (art.get("bulletin_summary_override") or "").strip()
+            if s_override:
+                art["display_content"] = s_override
+            elif art.get("content_fr"):
+                art["display_content"] = art["content_fr"].strip()
+            elif art.get("content_clean"):
+                art["display_content"] = art["content_clean"].strip()
+            else:
+                art["display_content"] = (art.get("summary") or "").strip()
+
             art["sdat_rubrique"] = normalize_rubrique(art.get("sdat_rubrique"), art.get("keyword_term"))
+
+            # Tags et drapeaux de priorité
+            art_tags = tags_by_art.get(art["id"], [])
+            art["tags"] = art_tags
+            rel_score = (art.get("reliability_score") or "").upper().strip()
+            art["is_priority"] = (
+                any(t["name"] == "Prioritaire" for t in art_tags)
+                or rel_score in ("A1", "A2", "B1", "B2")
+            )
+            art["is_maritime"] = any(t["name"] == "Sécurité Maritime" for t in art_tags)
+
+            # Indicateurs de préparation qualité (1-clic)
+            clean_len = len((art.get("content_clean") or "").strip())
+            art["has_fulltext"] = clean_len >= 200
+            art["is_translated"] = (
+                art.get("translation_status") in ("translated", "already_fr")
+                or bool((art.get("title_fr") or "").strip() or (art.get("content_fr") or "").strip())
+            )
+            local_img = art.get("local_image_path")
+            if local_img:
+                abs_img = os.path.join(MEDIA_DIR, os.path.basename(local_img))
+                art["has_local_jpeg"] = os.path.exists(abs_img) and os.path.getsize(abs_img) > 500
+            else:
+                art["has_local_jpeg"] = False
+
+            art["duplicate_warning_with"] = None
+            art["corroborated_sources"] = []
             articles.append(art)
+
+        # Détection de doublons et recoupements multi-sources
+        import re
+        def get_words(text):
+            return set(re.findall(r'\b[a-zA-ZÀ-ÿ0-9]{4,}\b', text.lower()))
+
+        for i, a1 in enumerate(articles):
+            words1 = get_words(a1["display_title"])
+            for j, a2 in enumerate(articles):
+                if i == j:
+                    continue
+                c1 = (a1.get("canonical_hash") or "").strip()
+                c2 = (a2.get("canonical_hash") or "").strip()
+                is_dup = False
+                if c1 and c2 and c1 == c2:
+                    is_dup = True
+                else:
+                    words2 = get_words(a2["display_title"])
+                    if words1 and words2:
+                        inter = len(words1 & words2)
+                        union = len(words1 | words2)
+                        if union > 0 and (inter / union) >= 0.5:
+                            is_dup = True
+
+                if is_dup:
+                    if not a1["duplicate_warning_with"]:
+                        a1["duplicate_warning_with"] = f"#{a2['id']} — {a2['display_title'][:55]}"
+                    if a2["source_name"] not in a1["corroborated_sources"] and a2["source_name"] != a1["source_name"]:
+                        a1["corroborated_sources"].append(a2["source_name"])
+
         return articles
 
 
-def generate_sdat_bulletin_docx(edition: str = "Matinée", custom_date: Optional[str] = None) -> bytes:
+def generate_sdat_bulletin_docx(
+    edition: str = "Matinée",
+    custom_date: Optional[str] = None,
+    period_filter: str = "all",
+    density_mode: str = "complet",
+    chief_note: str = "",
+    articles_list: Optional[List[Dict[str, Any]]] = None,
+    ref_code: Optional[str] = None
+) -> bytes:
     """
     Génère le document Word (.docx) officiel de la Revue de Presse SDAT.
     Intègre les en-têtes républicains, la mise en page normée,
-    les photos sanctuarisées en JPEG pur (sans bug de WebP) et les textes traduits.
+    les photos sanctuarisées en JPEG pur (taille stricte 5.4 pouces, sans QR Code),
+    le tableau sommaire exécutif, le chapeau du chef de quart et les alertes.
     """
     doc = docx.Document()
 
@@ -120,10 +264,25 @@ def generate_sdat_bulletin_docx(edition: str = "Matinée", custom_date: Optional
         section.right_margin = Inches(0.8)
 
     date_str = custom_date or datetime.now(timezone.utc).strftime("%d/%m/%Y")
+    date_slug = datetime.now(timezone.utc).strftime("%Y%m%d")
+    code_ref = ref_code or f"SDAT-RP-{date_slug}-{edition.upper().replace(' ', '')}"
+
+    # 0. Bandeau de classification confidentielle
+    class_p = doc.add_paragraph()
+    class_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    class_p.paragraph_format.space_before = Pt(0)
+    class_p.paragraph_format.space_after = Pt(8)
+    class_run = class_p.add_run("CONFIDENTIEL POLICE NATIONALE — DIFFUSION RESTREINTE SDAT")
+    class_run.font.name = "Arial"
+    class_run.font.size = Pt(9)
+    class_run.font.bold = True
+    class_run.font.color.rgb = RGBColor(185, 28, 28)
 
     # 1. En-tête réglementaire SDAT
     header_p = doc.add_paragraph()
     header_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    header_p.paragraph_format.space_after = Pt(2)
+
     run_rep = header_p.add_run("RÉPUBLIQUE DE DJIBOUTI\n")
     run_rep.font.name = "Arial"
     run_rep.font.size = Pt(11)
@@ -140,9 +299,9 @@ def generate_sdat_bulletin_docx(edition: str = "Matinée", custom_date: Optional
     run_sdat.font.name = "Arial"
     run_sdat.font.size = Pt(12)
     run_sdat.font.bold = True
-    run_sdat.font.color.rgb = RGBColor(30, 58, 138)  # Bleu institutionnel
+    run_sdat.font.color.rgb = RGBColor(30, 58, 138)
 
-    run_cell = header_p.add_run("CELLULE DE VEILLE NUMÉRIQUE & STRATÉGIQUE\n")
+    run_cell = header_p.add_run("CELLULE DE VEILLE NUMÉRIQUE & STRATÉGIQUE")
     run_cell.font.name = "Arial"
     run_cell.font.size = Pt(9.5)
     run_cell.font.bold = True
@@ -151,8 +310,8 @@ def generate_sdat_bulletin_docx(edition: str = "Matinée", custom_date: Optional
     # 2. Titre officiel du Bulletin
     title_p = doc.add_paragraph()
     title_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    title_p.paragraph_format.space_before = Pt(12)
-    title_p.paragraph_format.space_after = Pt(16)
+    title_p.paragraph_format.space_before = Pt(10)
+    title_p.paragraph_format.space_after = Pt(12)
 
     title_run = title_p.add_run(f"REVUE DE PRESSE DE LA {edition.upper()}\n")
     title_run.font.name = "Arial"
@@ -160,82 +319,171 @@ def generate_sdat_bulletin_docx(edition: str = "Matinée", custom_date: Optional
     title_run.font.bold = True
     title_run.font.color.rgb = RGBColor(15, 23, 42)
 
-    date_run = title_p.add_run(f"Édition du {date_str}")
+    date_run = title_p.add_run(f"Édition du {date_str}  |  Réf : {code_ref}")
     date_run.font.name = "Arial"
-    date_run.font.size = Pt(11)
+    date_run.font.size = Pt(10)
     date_run.font.italic = True
     date_run.font.color.rgb = RGBColor(71, 85, 105)
 
-    # Ligne de séparation
-    sep_p = doc.add_paragraph()
-    sep_p.paragraph_format.space_after = Pt(14)
-    sep_run = sep_p.add_run("―" * 45)
-    sep_run.font.color.rgb = RGBColor(203, 213, 225)
-    sep_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-
-    articles = get_starred_articles_for_bulletin()
+    # Récupération des articles
+    if articles_list is None:
+        articles = get_starred_articles_for_bulletin(period_filter=period_filter, include_excluded=False)
+    else:
+        articles = articles_list
 
     if not articles:
-        empty_p = doc.add_paragraph("Aucune dépêche n'a été sélectionnée (⭐) pour cette édition.")
+        empty_p = doc.add_paragraph("Aucune dépêche n'a été sélectionnée pour cette édition.")
         empty_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
         bio = io.BytesIO()
         doc.save(bio)
         return bio.getvalue()
 
+    # 2b. Encadré Point de situation du Chef de Quart (si renseigné)
+    if chief_note and chief_note.strip():
+        cn_table = doc.add_table(rows=1, cols=1)
+        cn_table.alignment = WD_TABLE_ALIGNMENT.CENTER
+        cn_cell = cn_table.rows[0].cells[0]
+        cn_cell.width = Inches(6.8)
+        set_cell_background(cn_cell, "F1F5F9")
+        set_cell_margins(cn_cell, top=140, bottom=140, left=180, right=180)
+
+        cp = cn_cell.paragraphs[0]
+        cp.paragraph_format.space_after = Pt(4)
+        c_head = cp.add_run("🎙️ POINT DE SITUATION DU CHEF DE QUART\n")
+        c_head.font.name = "Arial"
+        c_head.font.size = Pt(10)
+        c_head.font.bold = True
+        c_head.font.color.rgb = RGBColor(30, 58, 138)
+
+        c_body = cp.add_run(chief_note.strip())
+        c_body.font.name = "Arial"
+        c_body.font.size = Pt(9.5)
+        c_body.font.italic = True
+        c_body.font.color.rgb = RGBColor(15, 23, 42)
+
+        doc.add_paragraph().paragraph_format.space_before = Pt(4)
+
+    # 2c. Encadré Alertes & Signaux Prioritaires
+    alerts = [a for a in articles if a.get("is_priority") or a.get("is_maritime")]
+    if alerts:
+        al_table = doc.add_table(rows=1, cols=1)
+        al_table.alignment = WD_TABLE_ALIGNMENT.CENTER
+        al_cell = al_table.rows[0].cells[0]
+        al_cell.width = Inches(6.8)
+        set_cell_background(al_cell, "FEF2F2")
+        set_cell_margins(al_cell, top=120, bottom=120, left=180, right=180)
+
+        ap = al_cell.paragraphs[0]
+        ap.paragraph_format.space_after = Pt(3)
+        a_head = ap.add_run(f"🚨 ALERTES & SIGNAUX PRIORITAIRES ({len(alerts)})\n")
+        a_head.font.name = "Arial"
+        a_head.font.size = Pt(10)
+        a_head.font.bold = True
+        a_head.font.color.rgb = RGBColor(185, 28, 28)
+
+        for al in alerts:
+            al_rub = al.get("sdat_rubrique", "SDAT")
+            score_txt = f" [Cote {al['reliability_score']}]" if al.get("reliability_score") else ""
+            arun = ap.add_run(f"• [{al_rub}] {al['display_title']} ({al['source_name']}{score_txt})\n")
+            arun.font.name = "Arial"
+            arun.font.size = Pt(9)
+            arun.font.color.rgb = RGBColor(30, 41, 59)
+
+        doc.add_paragraph().paragraph_format.space_before = Pt(4)
+
+    # 2d. Tableau Sommaire Exécutif
+    somm_p = doc.add_paragraph()
+    somm_p.paragraph_format.space_before = Pt(6)
+    somm_p.paragraph_format.space_after = Pt(4)
+    somm_run = somm_p.add_run(f"TABLEAU SOMMAIRE EXÉCUTIF — {len(articles)} DÉPÊCHE(S) RETENUE(S)")
+    somm_run.font.name = "Arial"
+    somm_run.font.size = Pt(10.5)
+    somm_run.font.bold = True
+    somm_run.font.color.rgb = RGBColor(30, 58, 138)
+
+    table = doc.add_table(rows=1, cols=5)
+    table.alignment = WD_TABLE_ALIGNMENT.CENTER
+    table.autofit = False
+
+    headers = [("N°", Inches(0.4)), ("Théâtre", Inches(1.3)), ("Titre de la dépêche", Inches(2.7)), ("Source & Date", Inches(1.6)), ("Cote", Inches(0.7))]
+    hdr_cells = table.rows[0].cells
+    for idx, (title, width) in enumerate(headers):
+        hdr_cells[idx].width = width
+        set_cell_background(hdr_cells[idx], "1E3A8A")
+        set_cell_margins(hdr_cells[idx], top=80, bottom=80, left=80, right=80)
+        hp = hdr_cells[idx].paragraphs[0]
+        hp.alignment = WD_ALIGN_PARAGRAPH.CENTER if idx in (0, 4) else WD_ALIGN_PARAGRAPH.LEFT
+        hrun = hp.add_run(title)
+        hrun.font.name = "Arial"
+        hrun.font.size = Pt(8.5)
+        hrun.font.bold = True
+        hrun.font.color.rgb = RGBColor(255, 255, 255)
+
+    for i, a in enumerate(articles, 1):
+        row_cells = table.add_row().cells
+        bg_col = "F8FAFC" if i % 2 == 0 else "FFFFFF"
+        for idx, (title, width) in enumerate(headers):
+            row_cells[idx].width = width
+            set_cell_background(row_cells[idx], bg_col)
+            set_cell_margins(row_cells[idx], top=70, bottom=70, left=80, right=80)
+
+        # Col 0: N°
+        p0 = row_cells[0].paragraphs[0]
+        p0.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        r0 = p0.add_run(str(i))
+        r0.font.name = "Arial"
+        r0.font.size = Pt(8)
+
+        # Col 1: Rubrique courte
+        p1 = row_cells[1].paragraphs[0]
+        rub_short = a.get("sdat_rubrique", "").split("&")[0].strip()
+        r1 = p1.add_run(rub_short[:22])
+        r1.font.name = "Arial"
+        r1.font.size = Pt(8)
+        r1.font.bold = True
+
+        # Col 2: Titre
+        p2 = row_cells[2].paragraphs[0]
+        t_trunc = a["display_title"][:75] + ("..." if len(a["display_title"]) > 75 else "")
+        r2 = p2.add_run(t_trunc)
+        r2.font.name = "Arial"
+        r2.font.size = Pt(8)
+
+        # Col 3: Source & Date
+        p3 = row_cells[3].paragraphs[0]
+        p_date = (a.get("published_at") or "")[:10]
+        r3 = p3.add_run(f"{a['source_name'][:18]}\n{p_date}")
+        r3.font.name = "Arial"
+        r3.font.size = Pt(7.5)
+        r3.font.color.rgb = RGBColor(100, 116, 139)
+
+        # Col 4: Cote
+        p4 = row_cells[4].paragraphs[0]
+        p4.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        r4 = p4.add_run(a.get("reliability_score") or "—")
+        r4.font.name = "Arial"
+        r4.font.size = Pt(8)
+        r4.font.bold = True
+
+    doc.add_paragraph().paragraph_format.space_before = Pt(8)
+
     # Regroupement par rubriques
     rubriques_dict: Dict[str, List[Dict[str, Any]]] = {rub: [] for rub in SDAT_RUBRIQUES}
-    entity_counts: Dict[str, int] = {}
     for art in articles:
+        if "sdat_rubrique" not in art or not art["sdat_rubrique"]:
+            art["sdat_rubrique"] = normalize_rubrique(art.get("sdat_rubrique"), art.get("keyword_term"))
+        if "display_title" not in art:
+            art["display_title"] = art.get("bulletin_title_override") or art.get("title_fr") or art.get("title", "")
+        if "source_name" not in art:
+            art["source_name"] = "Presse"
+        if "url" not in art:
+            art["url"] = "#"
         rub = art["sdat_rubrique"]
         if rub not in rubriques_dict:
             rubriques_dict[rub] = []
         rubriques_dict[rub].append(art)
-        if art.get("detected_entities_json"):
-            try:
-                ents = json.loads(art["detected_entities_json"])
-                for e in ents:
-                    ename = e.get("name")
-                    if ename:
-                        entity_counts[ename] = entity_counts.get(ename, 0) + 1
-            except Exception:
-                pass
 
-    # 2b. Encadré Synthèse Exécutive & Points Clés en tête du Bulletin Word (.docx)
-    exec_p = doc.add_paragraph()
-    exec_p.paragraph_format.space_before = Pt(4)
-    exec_p.paragraph_format.space_after = Pt(6)
-    exec_title_run = exec_p.add_run(f"SYNTHÈSE EXÉCUTIVE — {len(articles)} DÉPÊCHE(S) RETENUE(S)\n")
-    exec_title_run.font.name = "Arial"
-    exec_title_run.font.size = Pt(10.5)
-    exec_title_run.font.bold = True
-    exec_title_run.font.color.rgb = RGBColor(30, 58, 138)
-
-    if entity_counts:
-        top_ents = sorted(entity_counts.items(), key=lambda x: x[1], reverse=True)[:8]
-        ent_str = ", ".join([f"{k} ({v})" for k, v in top_ents])
-        ent_run = exec_p.add_run(f"Acteurs & Zones clés identifiés : {ent_str}\n")
-        ent_run.font.name = "Arial"
-        ent_run.font.size = Pt(9)
-        ent_run.font.italic = True
-        ent_run.font.color.rgb = RGBColor(71, 85, 105)
-
-    for rub_idx, rub_n in enumerate(SDAT_RUBRIQUES, 1):
-        r_arts = rubriques_dict.get(rub_n, [])
-        if r_arts:
-            lead_title = r_arts[0]["display_title"]
-            if len(lead_title) > 95:
-                lead_title = lead_title[:92] + "..."
-            r_line = exec_p.add_run(f"• {rub_n} ({len(r_arts)}) : ")
-            r_line.font.name = "Arial"
-            r_line.font.size = Pt(9)
-            r_line.font.bold = True
-            r_line.font.color.rgb = RGBColor(15, 23, 42)
-            r_lead = exec_p.add_run(f"{lead_title}\n")
-            r_lead.font.name = "Arial"
-            r_lead.font.size = Pt(9)
-            r_lead.font.color.rgb = RGBColor(51, 65, 85)
-
-    # 3. Parcours des rubriques
+    # 3. Parcours des rubriques et dépêches détaillées
     for rub_index, rub_name in enumerate(SDAT_RUBRIQUES, 1):
         rub_articles = rubriques_dict.get(rub_name, [])
         if not rub_articles:
@@ -243,8 +491,8 @@ def generate_sdat_bulletin_docx(edition: str = "Matinée", custom_date: Optional
 
         # Bandeau de rubrique
         rub_p = doc.add_paragraph()
-        rub_p.paragraph_format.space_before = Pt(18)
-        rub_p.paragraph_format.space_after = Pt(10)
+        rub_p.paragraph_format.space_before = Pt(16)
+        rub_p.paragraph_format.space_after = Pt(8)
         rub_p.paragraph_format.keep_with_next = True
 
         rub_run = rub_p.add_run(f"{rub_index}. {rub_name}")
@@ -253,12 +501,11 @@ def generate_sdat_bulletin_docx(edition: str = "Matinée", custom_date: Optional
         rub_run.font.bold = True
         rub_run.font.color.rgb = RGBColor(30, 58, 138)
 
-        # Articles de la rubrique
         for art in rub_articles:
-            # Titre de l'article (Français)
+            # Titre de la dépêche
             art_title_p = doc.add_paragraph()
             art_title_p.paragraph_format.space_before = Pt(8)
-            art_title_p.paragraph_format.space_after = Pt(3)
+            art_title_p.paragraph_format.space_after = Pt(2)
             art_title_p.paragraph_format.keep_with_next = True
 
             bullet_run = art_title_p.add_run("▪ ")
@@ -273,7 +520,7 @@ def generate_sdat_bulletin_docx(edition: str = "Matinée", custom_date: Optional
 
             # Métadonnées
             meta_p = doc.add_paragraph()
-            meta_p.paragraph_format.space_after = Pt(6)
+            meta_p.paragraph_format.space_after = Pt(4)
             meta_p.paragraph_format.keep_with_next = True
 
             st_label = SOURCE_TYPE_LABELS.get(art.get("source_type", ""), "Presse")
@@ -285,28 +532,37 @@ def generate_sdat_bulletin_docx(edition: str = "Matinée", custom_date: Optional
             m_run.font.italic = True
             m_run.font.color.rgb = RGBColor(100, 116, 139)
 
-            # Image de Une (Sanctuarisée en JPEG)
-            local_img = art.get("local_image_path")
-            img_inserted = False
-            if local_img:
-                filename = os.path.basename(local_img)
-                abs_path = os.path.join(MEDIA_DIR, filename)
-                if os.path.exists(abs_path) and os.path.getsize(abs_path) > 500:
-                    try:
-                        doc.add_picture(abs_path, width=Inches(5.4))
-                        last_p = doc.paragraphs[-1]
-                        last_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-                        last_p.paragraph_format.space_after = Pt(6)
-                        img_inserted = True
-                    except Exception as e:
-                        logger.warning(f"Impossible d'insérer l'image {abs_path} dans le docx: {e}")
+            # Recoupement multi-sources
+            if art.get("corroborated_sources"):
+                c_p = doc.add_paragraph()
+                c_p.paragraph_format.space_after = Pt(4)
+                c_run = c_p.add_run(f"🔗 Recoupement multi-sources : couvert également par {', '.join(art['corroborated_sources'])}")
+                c_run.font.name = "Arial"
+                c_run.font.size = Pt(8.5)
+                c_run.font.bold = True
+                c_run.font.color.rgb = RGBColor(21, 128, 61)
 
-            # Corps d'article nettoyé et traduit
+            # Insertion de l'image (Strictement taille Inches(5.4), AUCUN QR Code)
+            if density_mode != "executif":
+                local_img = art.get("local_image_path")
+                if local_img:
+                    filename = os.path.basename(local_img)
+                    abs_path = os.path.join(MEDIA_DIR, filename)
+                    if os.path.exists(abs_path) and os.path.getsize(abs_path) > 500:
+                        try:
+                            doc.add_picture(abs_path, width=Inches(5.4))
+                            last_p = doc.paragraphs[-1]
+                            last_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                            last_p.paragraph_format.space_after = Pt(6)
+                        except Exception as e:
+                            logger.warning(f"Impossible d'insérer l'image {abs_path} dans le docx: {e}")
+
+            # Corps d'article
             body = (art.get("display_content") or "").strip()
             if body:
-                # Éviter les pavés trop longs dans le docx : 4 premiers paragraphes significatifs
                 paragraphs = [p.strip() for p in body.split("\n") if p.strip()]
-                for p_text in paragraphs[:6]:
+                limit_p = 2 if density_mode == "executif" else 6
+                for p_text in paragraphs[:limit_p]:
                     bp = doc.add_paragraph()
                     bp.paragraph_format.space_after = Pt(4)
                     bp.paragraph_format.line_spacing = 1.15
@@ -315,7 +571,7 @@ def generate_sdat_bulletin_docx(edition: str = "Matinée", custom_date: Optional
                     b_run.font.size = Pt(9.5)
                     b_run.font.color.rgb = RGBColor(51, 65, 85)
 
-            # Note d'Analyste & Cotation de Fiabilité SDAT (si renseignée)
+            # Note d'Analyste & Cotation de Fiabilité SDAT
             analyst_note = (art.get("analyst_note") or "").strip()
             rel_score = (art.get("reliability_score") or "").strip()
             if analyst_note or rel_score:
@@ -325,7 +581,7 @@ def generate_sdat_bulletin_docx(edition: str = "Matinée", custom_date: Optional
                 note_p.paragraph_format.left_indent = Inches(0.25)
                 header_label = "💡 COMMENTAIRE D'ANALYSE SDAT"
                 if rel_score:
-                    header_label += f" [Cotation : {rel_score}]"
+                    header_label += f" [Cotation OTAN : {rel_score}]"
                 lbl_run = note_p.add_run(f"{header_label} : ")
                 lbl_run.font.name = "Arial"
                 lbl_run.font.size = Pt(9.5)
@@ -338,32 +594,130 @@ def generate_sdat_bulletin_docx(edition: str = "Matinée", custom_date: Optional
                     txt_run.font.italic = True
                     txt_run.font.color.rgb = RGBColor(15, 23, 42)
 
-            # Séparateur subtil entre articles
+            # Séparateur entre articles
             sep_sub = doc.add_paragraph()
-            sep_sub.paragraph_format.space_after = Pt(8)
+            sep_sub.paragraph_format.space_after = Pt(6)
             s_run = sep_sub.add_run("· · ·")
-            s_run.font.color.rgb = RGBColor(226, 232, 240)
+            s_run.font.color.rgb = RGBColor(203, 213, 225)
             sep_sub.alignment = WD_ALIGN_PARAGRAPH.CENTER
+
+    # 4. Bloc final de clôture et signature
+    doc.add_paragraph().paragraph_format.space_before = Pt(14)
+    sign_table = doc.add_table(rows=1, cols=2)
+    sign_table.alignment = WD_TABLE_ALIGNMENT.CENTER
+    sign_table.autofit = False
+    c1 = sign_table.rows[0].cells[0]
+    c2 = sign_table.rows[0].cells[1]
+    c1.width = Inches(3.4)
+    c2.width = Inches(3.4)
+    set_cell_background(c1, "F8FAFC")
+    set_cell_background(c2, "F8FAFC")
+    set_cell_margins(c1, top=100, bottom=100, left=120, right=120)
+    set_cell_margins(c2, top=100, bottom=100, left=120, right=120)
+
+    p1 = c1.paragraphs[0]
+    r_c1 = p1.add_run("Document souverain émis par OpenVeille Desk\nCellule de Veille Stratégique — DGPN / SDAT\nSecret professionnel — Loi Sûreté Nationale")
+    r_c1.font.name = "Arial"
+    r_c1.font.size = Pt(8)
+    r_c1.font.color.rgb = RGBColor(100, 116, 139)
+
+    p2 = c2.paragraphs[0]
+    p2.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+    r_c2 = p2.add_run("Visa du Chef de la Cellule de Veille SDAT :\n\n_________________________________")
+    r_c2.font.name = "Arial"
+    r_c2.font.size = Pt(8)
+    r_c2.font.bold = True
+    r_c2.font.color.rgb = RGBColor(30, 41, 59)
 
     bio = io.BytesIO()
     doc.save(bio)
     return bio.getvalue()
 
 
-def render_sdat_bulletin_html(edition: str = "Matinée", custom_date: Optional[str] = None) -> str:
+def render_sdat_bulletin_html(
+    edition: str = "Matinée",
+    custom_date: Optional[str] = None,
+    period_filter: str = "all",
+    density_mode: str = "complet",
+    chief_note: str = "",
+    articles_list: Optional[List[Dict[str, Any]]] = None,
+    ref_code: Optional[str] = None
+) -> str:
     """
     Rend la page HTML de la Revue de Presse SDAT avec styles A4 d'impression
     prêts pour l'export PDF (via Ctrl+P / Impression du navigateur).
+    Photos en taille actuelle max-height: 280px (sans QR Code).
     """
     date_str = custom_date or datetime.now(timezone.utc).strftime("%d/%m/%Y")
-    articles = get_starred_articles_for_bulletin()
+    date_slug = datetime.now(timezone.utc).strftime("%Y%m%d")
+    code_ref = ref_code or f"SDAT-RP-{date_slug}-{edition.upper().replace(' ', '')}"
+
+    if articles_list is None:
+        articles = get_starred_articles_for_bulletin(period_filter=period_filter, include_excluded=False)
+    else:
+        articles = articles_list
 
     rubriques_dict: Dict[str, List[Dict[str, Any]]] = {rub: [] for rub in SDAT_RUBRIQUES}
     for art in articles:
+        if "sdat_rubrique" not in art or not art["sdat_rubrique"]:
+            art["sdat_rubrique"] = normalize_rubrique(art.get("sdat_rubrique"), art.get("keyword_term"))
+        if "display_title" not in art:
+            art["display_title"] = art.get("bulletin_title_override") or art.get("title_fr") or art.get("title", "")
+        if "source_name" not in art:
+            art["source_name"] = "Presse"
+        if "url" not in art:
+            art["url"] = "#"
         rub = art["sdat_rubrique"]
         if rub not in rubriques_dict:
             rubriques_dict[rub] = []
         rubriques_dict[rub].append(art)
+
+    # Alertes prioritaires
+    alerts = [a for a in articles if a.get("is_priority") or a.get("is_maritime")]
+    alerts_html = ""
+    if alerts:
+        al_items = "".join([
+            f'<li style="margin:3px 0;"><strong>[{a.get("sdat_rubrique", "SDAT")}]</strong> {a["display_title"]} <span style="color:#64748b;">({a["source_name"]}{" &bull; Cote " + a["reliability_score"] if a.get("reliability_score") else ""})</span></li>'
+            for a in alerts
+        ])
+        alerts_html = f"""
+    <div style="background:#fef2f2;border:1px solid #fecaca;border-left:5px solid #dc2626;border-radius:6px;padding:12px 16px;margin-bottom:20px;">
+      <div style="font-size:12.5px;font-weight:800;color:#991b1b;text-transform:uppercase;letter-spacing:0.04em;margin-bottom:4px;">
+        🚨 Alertes &amp; Signaux Prioritaires ({len(alerts)})
+      </div>
+      <ul style="margin:4px 0 0 16px;padding:0;font-size:12px;color:#1e293b;">
+        {al_items}
+      </ul>
+    </div>"""
+
+    # Point de situation du Chef de Quart
+    chief_html = ""
+    if chief_note and chief_note.strip():
+        chief_html = f"""
+    <div style="background:#f1f5f9;border:1px solid #cbd5e1;border-left:5px solid #1e3a8a;border-radius:6px;padding:12px 16px;margin-bottom:20px;">
+      <div style="font-size:12px;font-weight:800;color:#1e3a8a;text-transform:uppercase;letter-spacing:0.05em;margin-bottom:4px;">
+        🎙️ Point de Situation du Chef de Quart
+      </div>
+      <div style="font-size:13px;font-style:italic;color:#0f172a;line-height:1.5;">
+        "{chief_note.strip()}"
+      </div>
+    </div>"""
+
+    # Lignes du tableau sommaire exécutif
+    summary_table_rows = ""
+    for idx, a in enumerate(articles, 1):
+        rub_short = a.get("sdat_rubrique", "").split("&")[0].strip()
+        bg_tr = "#f8fafc" if idx % 2 == 0 else "#ffffff"
+        score_badge = f'<span style="background:#1e3a8a;color:#fff;font-weight:800;padding:1px 6px;border-radius:3px;font-size:10.5px;">{a["reliability_score"]}</span>' if a.get("reliability_score") else "—"
+        p_date = (a.get("published_at") or "")[:10]
+        summary_table_rows += f"""
+        <tr style="background:{bg_tr};">
+          <td style="padding:6px 8px;text-align:center;font-weight:700;border:1px solid #e2e8f0;font-size:11px;">{idx}</td>
+          <td style="padding:6px 8px;font-weight:700;color:#1e3a8a;border:1px solid #e2e8f0;font-size:11px;">{rub_short}</td>
+          <td style="padding:6px 8px;color:#0f172a;border:1px solid #e2e8f0;font-size:11.5px;font-weight:600;">{a['display_title']}</td>
+          <td style="padding:6px 8px;color:#475569;border:1px solid #e2e8f0;font-size:10.5px;">{a['source_name']}<br><span style="color:#94a3b8;">{p_date}</span></td>
+          <td style="padding:6px 8px;text-align:center;border:1px solid #e2e8f0;">{score_badge}</td>
+        </tr>"""
 
     html = f"""<!DOCTYPE html>
 <html lang="fr">
@@ -373,7 +727,12 @@ def render_sdat_bulletin_html(edition: str = "Matinée", custom_date: Optional[s
   <style>
     @page {{
       size: A4;
-      margin: 18mm 15mm 18mm 15mm;
+      margin: 16mm 14mm 16mm 14mm;
+    }}
+    * {{
+      box-sizing: border-box;
+      -webkit-print-color-adjust: exact !important;
+      print-color-adjust: exact !important;
     }}
     body {{
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
@@ -387,70 +746,83 @@ def render_sdat_bulletin_html(edition: str = "Matinée", custom_date: Optional[s
       max-width: 820px;
       margin: 0 auto;
       background: #ffffff;
-      padding: 40px;
+      padding: 36px 40px;
       box-shadow: 0 4px 20px rgba(0, 0, 0, 0.08);
       border-radius: 8px;
+    }}
+    .classified-banner {{
+      background: #fee2e2;
+      border: 1px solid #f87171;
+      color: #991b1b;
+      font-size: 11px;
+      font-weight: 800;
+      text-align: center;
+      padding: 4px 0;
+      border-radius: 4px;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      margin-bottom: 16px;
     }}
     .bulletin-header {{
       text-align: center;
       border-bottom: 2px solid #0f172a;
-      padding-bottom: 18px;
-      margin-bottom: 24px;
+      padding-bottom: 14px;
+      margin-bottom: 20px;
     }}
     .official-republic {{
-      font-size: 13px;
+      font-size: 12px;
       font-weight: 800;
-      letter-spacing: 0.12em;
+      letter-spacing: 0.1em;
       color: #0f172a;
       text-transform: uppercase;
       margin-bottom: 2px;
     }}
     .official-sdat {{
-      font-size: 16px;
+      font-size: 15px;
       font-weight: 900;
       color: #1e3a8a;
       letter-spacing: 0.08em;
       text-transform: uppercase;
-      margin: 4px 0;
+      margin: 3px 0;
     }}
     .official-cell {{
-      font-size: 11px;
+      font-size: 10.5px;
       font-weight: 700;
       color: #64748b;
-      letter-spacing: 0.1em;
+      letter-spacing: 0.08em;
       text-transform: uppercase;
     }}
     .bulletin-title-box {{
       text-align: center;
-      margin: 20px 0 30px;
+      margin: 16px 0 24px;
     }}
     .bulletin-main-title {{
-      font-size: 22px;
+      font-size: 20px;
       font-weight: 900;
       color: #0f172a;
       text-transform: uppercase;
-      margin: 0 0 6px 0;
+      margin: 0 0 4px 0;
     }}
     .bulletin-sub-date {{
-      font-size: 14px;
+      font-size: 13px;
       font-weight: 600;
       color: #475569;
     }}
     .rubrique-banner {{
       background: #1e3a8a;
       color: #ffffff;
-      font-size: 13px;
+      font-size: 12.5px;
       font-weight: 800;
       text-transform: uppercase;
       letter-spacing: 0.06em;
       padding: 6px 14px;
       border-radius: 4px;
-      margin: 28px 0 16px 0;
+      margin: 24px 0 14px 0;
       page-break-after: avoid;
     }}
     .article-entry {{
-      margin-bottom: 24px;
-      padding-bottom: 18px;
+      margin-bottom: 22px;
+      padding-bottom: 16px;
       border-bottom: 1px dashed #cbd5e1;
       page-break-inside: avoid;
     }}
@@ -458,16 +830,16 @@ def render_sdat_bulletin_html(edition: str = "Matinée", custom_date: Optional[s
       border-bottom: none;
     }}
     .article-title {{
-      font-size: 16px;
+      font-size: 15px;
       font-weight: 800;
       color: #0f172a;
-      margin: 0 0 6px 0;
+      margin: 0 0 4px 0;
       line-height: 1.3;
     }}
     .article-meta {{
       font-size: 11px;
       color: #64748b;
-      margin-bottom: 10px;
+      margin-bottom: 8px;
       font-style: italic;
     }}
     .article-meta a {{
@@ -486,12 +858,12 @@ def render_sdat_bulletin_html(edition: str = "Matinée", custom_date: Optional[s
       box-shadow: 0 2px 8px rgba(0,0,0,0.12);
     }}
     .article-body {{
-      font-size: 13px;
+      font-size: 12.5px;
       color: #334155;
       line-height: 1.5;
     }}
     .article-body p {{
-      margin: 6px 0;
+      margin: 5px 0;
     }}
     .toolbar-actions {{
       position: sticky;
@@ -514,86 +886,62 @@ def render_sdat_bulletin_html(edition: str = "Matinée", custom_date: Optional[s
       align-items: center;
       gap: 6px;
       box-shadow: 0 2px 6px rgba(0,0,0,0.15);
-      transition: all 0.15s ease;
+      text-decoration: none;
     }}
-    .btn-print {{
-      background: #2563eb;
-      color: #fff;
-    }}
+    .btn-print {{ background: #2563eb; color: #fff; }}
     .btn-print:hover {{ background: #1d4ed8; }}
-    .btn-docx {{
-      background: #059669;
-      color: #fff;
-    }}
+    .btn-docx {{ background: #059669; color: #fff; }}
     .btn-docx:hover {{ background: #047857; }}
     @media print {{
-      body {{
-        background: #fff;
-        padding: 0;
-      }}
-      .bulletin-sheet {{
-        box-shadow: none;
-        padding: 0;
-        max-width: 100%;
-      }}
-      .toolbar-actions {{
-        display: none !important;
-      }}
+      body {{ background: #fff; padding: 0; }}
+      .bulletin-sheet {{ box-shadow: none; padding: 0; max-width: 100%; }}
+      .toolbar-actions {{ display: none !important; }}
     }}
   </style>
 </head>
 <body>
   <div class="toolbar-actions">
     <button class="btn-action btn-print" onclick="window.print()">🖨️ Imprimer en PDF (A4)</button>
-    <a class="btn-action btn-docx" href="/api/bulletin/export/docx?edition={edition}">📥 Télécharger Word (.docx)</a>
+    <a class="btn-action btn-docx" href="/api/bulletin/export/docx?edition={edition}&density={density_mode}&period={period_filter}">📥 Télécharger Word (.docx)</a>
   </div>
 
   <div class="bulletin-sheet">
+    <div class="classified-banner">
+      CONFIDENTIEL POLICE NATIONALE &bull; DIFFUSION RESTREINTE SDAT &bull; LOI SÛRETÉ NATIONALE
+    </div>
+
     <div class="bulletin-header">
       <div class="official-republic">République de Djibouti — Police Nationale</div>
       <div class="official-sdat">Sous-Direction Anti-Terroriste (SDAT)</div>
-      <div class="official-cell">Cellule de Veille Numérique & Stratégique</div>
+      <div class="official-cell">Cellule de Veille Numérique &amp; Stratégique</div>
     </div>
 
     <div class="bulletin-title-box">
       <h1 class="bulletin-main-title">Revue de Presse de la {edition}</h1>
-      <div class="bulletin-sub-date">Édition du {date_str} &bull; {len(articles)} dépêche(s) sélectionnée(s)</div>
+      <div class="bulletin-sub-date">Édition du {date_str} &bull; Réf : <strong>{code_ref}</strong> &bull; {len(articles)} dépêche(s) retenue(s)</div>
     </div>
-"""
 
-    if articles:
-        ent_counts_html: Dict[str, int] = {}
-        for a in articles:
-            if a.get("detected_entities_json"):
-                try:
-                    for e in json.loads(a["detected_entities_json"]):
-                        en = e.get("name")
-                        if en:
-                            ent_counts_html[en] = ent_counts_html.get(en, 0) + 1
-                except Exception:
-                    pass
-        top_ents_str = ""
-        if ent_counts_html:
-            top_list = sorted(ent_counts_html.items(), key=lambda x: x[1], reverse=True)[:8]
-            badges = " ".join([f'<span style="display:inline-block;background:#e2e8f0;color:#0f172a;padding:2px 8px;border-radius:12px;font-size:11px;font-weight:700;margin:2px;">{k} ({v})</span>' for k, v in top_list])
-            top_ents_str = f'<div style="margin-top:8px;font-size:12px;color:#475569;"><strong>Acteurs &amp; points focaux du jour :</strong> {badges}</div>'
+    {chief_html}
+    {alerts_html}
 
-        summary_rows = ""
-        for r_name in SDAT_RUBRIQUES:
-            r_list = rubriques_dict.get(r_name, [])
-            if r_list:
-                lead = r_list[0]["display_title"]
-                summary_rows += f'<li style="margin:4px 0;font-size:12.5px;"><strong>{r_name} ({len(r_list)}) :</strong> {lead}</li>'
-
-        html += f"""
-    <div style="background:#f8fafc;border:1px solid #cbd5e1;border-left:4px solid #1e3a8a;border-radius:6px;padding:14px 18px;margin-bottom:24px;">
-      <div style="font-size:13px;font-weight:800;color:#1e3a8a;text-transform:uppercase;letter-spacing:0.05em;margin-bottom:6px;">
-        📋 Synthèse Exécutive &amp; Sommaire Opérationnel
+    <div style="margin-bottom:24px;">
+      <div style="font-size:12.5px;font-weight:800;color:#1e3a8a;text-transform:uppercase;letter-spacing:0.04em;margin-bottom:8px;">
+        📋 Tableau Sommaire Exécutif
       </div>
-      <ul style="margin:6px 0;padding-left:18px;color:#1e293b;">
-        {summary_rows}
-      </ul>
-      {top_ents_str}
+      <table style="width:100%;border-collapse:collapse;border:1px solid #cbd5e1;font-size:12px;">
+        <thead>
+          <tr style="background:#1e3a8a;color:#ffffff;text-align:left;">
+            <th style="padding:6px 8px;width:30px;text-align:center;">N°</th>
+            <th style="padding:6px 8px;width:120px;">Théâtre</th>
+            <th style="padding:6px 8px;">Titre de la dépêche</th>
+            <th style="padding:6px 8px;width:140px;">Source &amp; Date</th>
+            <th style="padding:6px 8px;width:60px;text-align:center;">Cote</th>
+          </tr>
+        </thead>
+        <tbody>
+          {summary_table_rows}
+        </tbody>
+      </table>
     </div>
 """
 
@@ -611,25 +959,33 @@ def render_sdat_bulletin_html(edition: str = "Matinée", custom_date: Optional[s
             pub_date = art.get("published_at", "")[:16].replace("T", " ")
             local_img = art.get("local_image_path")
             img_html = ""
-            if local_img:
-                img_html = f'<div class="article-image-wrap"><img src="{local_img}" alt="Illustration"></div>'
-            elif art.get("image_url"):
-                img_html = f'<div class="article-image-wrap"><img src="{art["image_url"]}" alt="Illustration"></div>'
+            if density_mode != "executif":
+                if local_img and os.path.exists(local_img):
+                    img_html = f'<div class="article-image-wrap"><img src="{local_img}" alt="Illustration"></div>'
+                elif art.get("image_url"):
+                    img_html = f'<div class="article-image-wrap"><img src="{art["image_url"]}" alt="Illustration"></div>'
+
+            # Recoupement multi-sources
+            corrob_html = ""
+            if art.get("corroborated_sources"):
+                sources_str = ", ".join(art["corroborated_sources"])
+                corrob_html = f'<div style="font-size:11px;font-weight:700;color:#166534;background:#f0fdf4;border-left:3px solid:#22c55e;padding:3px 8px;border-radius:3px;margin:4px 0 8px 0;">🔗 Recoupement multi-sources : couvert également par {sources_str}</div>'
 
             body_html = ""
             body = (art.get("display_content") or "").strip()
             if body:
                 paragraphs = [p.strip() for p in body.split("\n") if p.strip()]
-                body_html = "".join([f"<p>{p}</p>" for p in paragraphs[:6]])
+                limit_p = 2 if density_mode == "executif" else 6
+                body_html = "".join([f"<p>{p}</p>" for p in paragraphs[:limit_p]])
 
             analyst_note = (art.get("analyst_note") or "").strip()
             rel_score = (art.get("reliability_score") or "").strip()
             note_html = ""
             if analyst_note or rel_score:
-                score_badge = f'<span style="background:#1e3a8a;color:#fff;padding:1px 7px;border-radius:4px;font-size:10.5px;margin-left:6px;">Cotation : {rel_score}</span>' if rel_score else ""
+                score_badge = f'<span style="background:#1e3a8a;color:#fff;padding:1px 7px;border-radius:4px;font-size:10.5px;margin-left:6px;">Cotation OTAN : {rel_score}</span>' if rel_score else ""
                 note_html = f"""
-      <div style="margin-top:10px;background:#eff6ff;border-left:4px solid #1d4ed8;padding:10px 14px;border-radius:4px;font-size:12.5px;color:#1e293b;">
-        <div style="font-weight:800;color:#1e3a8a;margin-bottom:3px;">💡 Commentaire d'Analyse SDAT {score_badge}</div>
+      <div style="margin-top:10px;background:#eff6ff;border-left:4px solid #1d4ed8;padding:8px 12px;border-radius:4px;font-size:12px;color:#1e293b;">
+        <div style="font-weight:800;color:#1e3a8a;margin-bottom:2px;">💡 Commentaire d'Analyse SDAT {score_badge}</div>
         <div style="font-style:italic;">{analyst_note or "Cotation opérationnelle enregistrée."}</div>
       </div>"""
 
@@ -639,6 +995,7 @@ def render_sdat_bulletin_html(edition: str = "Matinée", custom_date: Optional[s
       <div class="article-meta">
         Source : <strong>{art['source_name']}</strong> ({st_label}) &bull; Date : {pub_date} &bull; <a href="{art['url']}" target="_blank" rel="noopener">Lien d'origine</a>
       </div>
+      {corrob_html}
       {img_html}
       <div class="article-body">
         {body_html}
@@ -649,16 +1006,132 @@ def render_sdat_bulletin_html(edition: str = "Matinée", custom_date: Optional[s
     if not has_content:
         html += """
     <p style="text-align: center; color: #64748b; padding: 40px 0;">
-      Aucune dépêche n'a été marquée comme retenue (⭐) pour cette édition.
+      Aucune dépêche n'a été marquée comme retenue pour cette édition.
     </p>
 """
 
-    html += """
+    html += f"""
+    <div style="margin-top:32px;border-top:1px dashed #94a3b8;padding-top:14px;display:flex;justify-content:space-between;font-size:11px;color:#64748b;">
+      <div>
+        Édition souveraine OpenVeille Desk &bull; Cellule SDAT<br>
+        Document confidentiel soumis au secret professionnel — Loi Sûreté Nationale
+      </div>
+      <div style="text-align:right;">
+        Visa du Chef de la Cellule de Veille :<br>
+        <span style="display:inline-block;width:140px;border-bottom:1px solid #475569;margin-top:16px;"></span>
+      </div>
+    </div>
   </div>
 </body>
 </html>
 """
     return html
+
+
+def generate_bulletin_messaging_summary(
+    edition: str = "Matinée",
+    custom_date: Optional[str] = None,
+    period_filter: str = "all",
+    chief_note: str = "",
+    articles_list: Optional[List[Dict[str, Any]]] = None
+) -> str:
+    """Génère un sommaire exécutif structuré au format texte/émojis optimisé pour WhatsApp & Telegram."""
+    date_str = custom_date or datetime.now(timezone.utc).strftime("%d/%m/%Y")
+    date_slug = datetime.now(timezone.utc).strftime("%Y%m%d")
+    ref_code = f"SDAT-RP-{date_slug}-{edition.upper().replace(' ', '')}"
+    
+    if articles_list is None:
+        articles = get_starred_articles_for_bulletin(period_filter=period_filter, include_excluded=False)
+    else:
+        articles = articles_list
+
+    lines = []
+    lines.append(f"🚨 *REVUE DE PRESSE SDAT — ÉDITION {edition.upper()}*")
+    lines.append(f"📅 *{date_str}* | Réf : `{ref_code}`")
+    lines.append("🔒 _CONFIDENTIEL POLICE NATIONALE — DIFFUSION RESTREINTE SDAT_")
+    lines.append("")
+
+    if chief_note and chief_note.strip():
+        lines.append("🎙️ *POINT DE SITUATION DU CHEF DE QUART :*")
+        lines.append(f"_{chief_note.strip()}_")
+        lines.append("")
+
+    # Alertes prioritaires
+    alerts = [a for a in articles if a.get("is_priority") or a.get("is_maritime")]
+    if alerts:
+        lines.append(f"⚠️ *SIGNAUX PRIORITAIRES ({len(alerts)}) :*")
+        for al in alerts:
+            score = f" [{al['reliability_score']}]" if al.get("reliability_score") else ""
+            lines.append(f"• *{al['display_title']}* — {al['source_name']}{score}")
+        lines.append("")
+
+    # Regroupement par rubriques
+    rubriques_dict: Dict[str, List[Dict[str, Any]]] = {rub: [] for rub in SDAT_RUBRIQUES}
+    for art in articles:
+        if "sdat_rubrique" not in art or not art["sdat_rubrique"]:
+            art["sdat_rubrique"] = normalize_rubrique(art.get("sdat_rubrique"), art.get("keyword_term"))
+        if "display_title" not in art:
+            art["display_title"] = art.get("bulletin_title_override") or art.get("title_fr") or art.get("title", "")
+        if "source_name" not in art:
+            art["source_name"] = "Presse"
+        if "url" not in art:
+            art["url"] = "#"
+        rub = art["sdat_rubrique"]
+        if rub not in rubriques_dict:
+            rubriques_dict[rub] = []
+        rubriques_dict[rub].append(art)
+
+    rub_icons = {
+        "DJIBOUTI & SÛRETÉ NATIONALE": "🇩🇯",
+        "SOMALIE & CORNE DE L'AFRIQUE": "🧭",
+        "ÉTHIOPIE & DIPLOMATIE RÉGIONALE": "🏛️",
+        "YÉMEN & MER ROUGE / BAB-EL-MANDEB": "⚓",
+        "ACTUALITÉ INTERNATIONALE & TERRORISME": "🌐"
+    }
+
+    lines.append(f"📋 *SOMMAIRE OPÉRATIONNEL ({len(articles)} dépêches retenues) :*")
+    for rub_name in SDAT_RUBRIQUES:
+        r_arts = rubriques_dict.get(rub_name, [])
+        if not r_arts:
+            continue
+        icon = rub_icons.get(rub_name, "📁")
+        lines.append(f"\n{icon} *{rub_name}* ({len(r_arts)})")
+        for a in r_arts:
+            score_txt = f" [{a['reliability_score']}]" if a.get("reliability_score") else ""
+            pub_time = (a.get("published_at") or "")[11:16]
+            time_txt = f" ({pub_time})" if pub_time else ""
+            lines.append(f"  ▪ *{a['display_title']}*{score_txt}")
+            lines.append(f"    _Source : {a['source_name']}{time_txt}_")
+            if a.get("analyst_note"):
+                lines.append(f"    💡 _{a['analyst_note'].strip()}_")
+
+    lines.append("")
+    lines.append("🔗 _Accès au Desk SDAT : http://127.0.0.1:8080_")
+    return "\n".join(lines)
+
+
+def render_archived_bulletin_html(archive_id: int) -> str:
+    """Rend la page HTML complète d'une édition de revue de presse archivée à partir de son snapshot_json."""
+    from app.database import get_archived_bulletin_by_id
+    archive = get_archived_bulletin_by_id(archive_id)
+    if not archive:
+        return "<html><body><h1>Archive de revue de presse introuvable.</h1></body></html>"
+
+    try:
+        articles = json.loads(archive.get("snapshot_json") or "[]")
+    except Exception:
+        articles = []
+
+    return render_sdat_bulletin_html(
+        edition=archive.get("edition", "Matinée"),
+        custom_date=archive.get("edition_date"),
+        period_filter=archive.get("period_filter", "all"),
+        density_mode=archive.get("density_mode", "complet"),
+        chief_note=archive.get("chief_note", ""),
+        articles_list=articles,
+        ref_code=archive.get("ref_code")
+    )
+
 
 
 def render_single_article_fiche_html(article_id: int) -> str:

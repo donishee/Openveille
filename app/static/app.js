@@ -5747,16 +5747,35 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
-  // Modale Revue de Presse SDAT (Axe 7 & Correction 2)
+  // =============================================================
+  // MODALE REVUE DE PRESSE SDAT — PHASE V5
+  // =============================================================
   const openBulletinModalBtn = document.getElementById("openBulletinModalBtn");
   const sdatBulletinModal = document.getElementById("sdatBulletinModal");
   const closeSdatBulletinModalBtn = document.getElementById("closeSdatBulletinModalBtn");
   const closeSdatModalBottomBtn = document.getElementById("closeSdatModalBottomBtn");
+
+  const tabBtnBulletinEditor = document.getElementById("tabBtnBulletinEditor");
+  const tabBtnBulletinArchives = document.getElementById("tabBtnBulletinArchives");
+  const bulletinEditorTabContent = document.getElementById("bulletinEditorTabContent");
+  const bulletinArchivesTabContent = document.getElementById("bulletinArchivesTabContent");
+
   const sdatStarredArticlesList = document.getElementById("sdatStarredArticlesList");
   const bulletinStarredCountBadge = document.getElementById("bulletinStarredCountBadge");
   const bulletinEditionSelect = document.getElementById("bulletinEditionSelect");
+  const bulletinPeriodSelect = document.getElementById("bulletinPeriodSelect");
+  const bulletinDensitySelect = document.getElementById("bulletinDensitySelect");
+  const bulletinChiefNote = document.getElementById("bulletinChiefNote");
+  const chiefNoteSaveStatus = document.getElementById("chiefNoteSaveStatus");
+
+  const btnPrepareAllBulletin = document.getElementById("btnPrepareAllBulletin");
+  const btnCopyMessagingSummary = document.getElementById("btnCopyMessagingSummary");
   const btnPreviewBulletinHtml = document.getElementById("btnPreviewBulletinHtml");
   const btnExportBulletinDocx = document.getElementById("btnExportBulletinDocx");
+  const btnArchiveBulletin = document.getElementById("btnArchiveBulletin");
+
+  const btnRefreshArchivesList = document.getElementById("btnRefreshArchivesList");
+  const sdatArchivesListContainer = document.getElementById("sdatArchivesListContainer");
 
   const SDAT_RUBRIQUES_LIST = [
     "DJIBOUTI & SÛRETÉ NATIONALE",
@@ -5766,9 +5785,36 @@ document.addEventListener("DOMContentLoaded", () => {
     "ACTUALITÉ INTERNATIONALE & TERRORISME"
   ];
 
+  let chiefNoteDebounceTimer = null;
+  let activeBulletinArticles = [];
+
+  // Gestion des Onglets Atelier vs Archives
+  if (tabBtnBulletinEditor && tabBtnBulletinArchives) {
+    tabBtnBulletinEditor.addEventListener("click", () => {
+      tabBtnBulletinEditor.classList.add("active");
+      tabBtnBulletinArchives.classList.remove("active");
+      if (bulletinEditorTabContent) bulletinEditorTabContent.style.display = "flex";
+      if (bulletinArchivesTabContent) bulletinArchivesTabContent.style.display = "none";
+    });
+
+    tabBtnBulletinArchives.addEventListener("click", () => {
+      tabBtnBulletinArchives.classList.add("active");
+      tabBtnBulletinEditor.classList.remove("active");
+      if (bulletinArchivesTabContent) bulletinArchivesTabContent.style.display = "flex";
+      if (bulletinEditorTabContent) bulletinEditorTabContent.style.display = "none";
+      loadSdatArchives();
+    });
+  }
+
   async function openSdatBulletinModal() {
     if (!sdatBulletinModal) return;
     sdatBulletinModal.style.display = "flex";
+    
+    // Par défaut sur l'atelier
+    if (tabBtnBulletinEditor) tabBtnBulletinEditor.click();
+
+    // Charger les métadonnées de brouillon existantes
+    await loadBulletinDraftMeta();
     await loadSdatStarredArticles();
   }
 
@@ -5776,25 +5822,90 @@ document.addEventListener("DOMContentLoaded", () => {
     if (sdatBulletinModal) sdatBulletinModal.style.display = "none";
   }
 
+  async function loadBulletinDraftMeta() {
+    try {
+      const resp = await fetch("/api/bulletin/draft-meta");
+      if (!resp.ok) return;
+      const data = await resp.json();
+      if (bulletinEditionSelect && data.edition) bulletinEditionSelect.value = data.edition;
+      if (bulletinPeriodSelect && data.period_filter) bulletinPeriodSelect.value = data.period_filter;
+      if (bulletinDensitySelect && data.density_mode) bulletinDensitySelect.value = data.density_mode;
+      if (bulletinChiefNote) bulletinChiefNote.value = data.chief_note || "";
+    } catch (e) {
+      console.warn("Impossible de charger les métadonnées de brouillon du bulletin:", e);
+    }
+  }
+
+  async function saveBulletinDraftMeta() {
+    if (!bulletinEditionSelect || !bulletinPeriodSelect || !bulletinDensitySelect || !bulletinChiefNote) return;
+    try {
+      if (chiefNoteSaveStatus) chiefNoteSaveStatus.textContent = "Sauvegarde...";
+      await fetch("/api/bulletin/draft-meta", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          edition: bulletinEditionSelect.value,
+          period_filter: bulletinPeriodSelect.value,
+          density_mode: bulletinDensitySelect.value,
+          chief_note: bulletinChiefNote.value
+        })
+      });
+      if (chiefNoteSaveStatus) chiefNoteSaveStatus.textContent = "Enregistré ✓";
+      setTimeout(() => {
+        if (chiefNoteSaveStatus) chiefNoteSaveStatus.textContent = "Enregistrement automatique";
+      }, 2000);
+    } catch (e) {
+      if (chiefNoteSaveStatus) chiefNoteSaveStatus.textContent = "Erreur de sauvegarde";
+    }
+  }
+
+  // Écouteurs de mise à jour du brouillon
+  if (bulletinChiefNote) {
+    bulletinChiefNote.addEventListener("input", () => {
+      clearTimeout(chiefNoteDebounceTimer);
+      chiefNoteDebounceTimer = setTimeout(saveBulletinDraftMeta, 600);
+    });
+  }
+
+  if (bulletinEditionSelect) {
+    bulletinEditionSelect.addEventListener("change", saveBulletinDraftMeta);
+  }
+
+  if (bulletinDensitySelect) {
+    bulletinDensitySelect.addEventListener("change", saveBulletinDraftMeta);
+  }
+
+  if (bulletinPeriodSelect) {
+    bulletinPeriodSelect.addEventListener("change", async () => {
+      await saveBulletinDraftMeta();
+      await loadSdatStarredArticles();
+    });
+  }
+
+  // Chargement et affichage des articles de l'atelier
   async function loadSdatStarredArticles() {
     if (!sdatStarredArticlesList) return;
     sdatStarredArticlesList.innerHTML = "<div style='text-align:center; padding:30px; color:#94a3b8;'>Chargement des dépêches sélectionnées...</div>";
 
+    const period = bulletinPeriodSelect ? bulletinPeriodSelect.value : "all";
+
     try {
-      const resp = await fetch("/api/bulletin/starred");
+      const resp = await fetch(`/api/bulletin/starred?period=${encodeURIComponent(period)}&include_excluded=1`);
       const data = await resp.json();
       const articles = data.items || [];
       const rubriques = data.rubriques || SDAT_RUBRIQUES_LIST;
+      activeBulletinArticles = articles;
 
+      const activeCount = articles.filter(a => a.bulletin_included !== 0).length;
       if (bulletinStarredCountBadge) {
-        bulletinStarredCountBadge.textContent = `${articles.length} article(s) sélectionné(s) ⭐`;
+        bulletinStarredCountBadge.textContent = `${activeCount}/${articles.length} dépêche(s) retenue(s) ⭐`;
       }
 
       if (articles.length === 0) {
         sdatStarredArticlesList.innerHTML = `
           <div style="text-align: center; padding: 40px; color: #94a3b8;">
-            <p style="font-size: 1.1rem; margin-bottom: 8px;">Aucun article n'est actuellement marqué d'une étoile (⭐).</p>
-            <p style="font-size: 0.85rem; color: #64748b;">Parcourez votre flux et cliquez sur l'étoile des articles importants pour les inclure dans la revue.</p>
+            <p style="font-size: 1.05rem; margin-bottom: 8px;">Aucune dépêche étoilée trouvée pour la fenêtre temporelle choisie (${period}).</p>
+            <p style="font-size: 0.85rem; color: #64748b;">Marquez d'une étoile (⭐) des dépêches importantes dans le flux ou élargissez la fenêtre temporelle.</p>
           </div>
         `;
         return;
@@ -5804,15 +5915,60 @@ document.addEventListener("DOMContentLoaded", () => {
 
       articles.forEach((art, idx) => {
         const item = document.createElement("div");
-        item.className = "sdat-article-item";
+        item.className = "sdat-article-item" + (art.bulletin_included === 0 ? " excluded" : "");
+        item.id = `bulletin-art-${art.id}`;
 
-        // Ordre & flèches
+        // Conteneur principal gauche : ordre & flèches & case d'inclusion
         const orderDiv = document.createElement("div");
         orderDiv.className = "sdat-item-order";
+
+        const inclCheckbox = document.createElement("input");
+        inclCheckbox.type = "checkbox";
+        inclCheckbox.checked = art.bulletin_included !== 0;
+        inclCheckbox.title = "Inclure ou exclure de cette édition";
+        inclCheckbox.style.cursor = "pointer";
+        inclCheckbox.addEventListener("change", async () => {
+          const isInc = inclCheckbox.checked ? 1 : 0;
+          art.bulletin_included = isInc;
+          item.classList.toggle("excluded", !inclCheckbox.checked);
+          await fetch(`/api/articles/${art.id}/bulletin-meta`, {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ bulletin_included: isInc })
+          });
+          const newActive = activeBulletinArticles.filter(a => a.bulletin_included !== 0).length;
+          if (bulletinStarredCountBadge) {
+            bulletinStarredCountBadge.textContent = `${newActive}/${activeBulletinArticles.length} dépêche(s) retenue(s) ⭐`;
+          }
+        });
+
         const orderBadge = document.createElement("span");
         orderBadge.className = "sdat-order-badge";
         orderBadge.textContent = `#${idx + 1}`;
+
+        const arrowDiv = document.createElement("div");
+        arrowDiv.className = "sdat-order-arrows";
+
+        const upBtn = document.createElement("button");
+        upBtn.className = "sdat-arrow-btn";
+        upBtn.innerHTML = "▲";
+        upBtn.title = "Monter";
+        upBtn.disabled = idx === 0;
+        upBtn.addEventListener("click", () => swapArticleOrder(idx, idx - 1));
+
+        const downBtn = document.createElement("button");
+        downBtn.className = "sdat-arrow-btn";
+        downBtn.innerHTML = "▼";
+        downBtn.title = "Descendre";
+        downBtn.disabled = idx === articles.length - 1;
+        downBtn.addEventListener("click", () => swapArticleOrder(idx, idx + 1));
+
+        arrowDiv.appendChild(upBtn);
+        arrowDiv.appendChild(downBtn);
+
+        orderDiv.appendChild(inclCheckbox);
         orderDiv.appendChild(orderBadge);
+        orderDiv.appendChild(arrowDiv);
 
         // Thumbnail
         const thumb = document.createElement("img");
@@ -5827,23 +5983,55 @@ document.addEventListener("DOMContentLoaded", () => {
         const titleH4 = document.createElement("h4");
         titleH4.className = "sdat-item-title";
         titleH4.textContent = art.display_title || art.title;
+        if (art.bulletin_title_override) {
+          titleH4.title = `Titre original : ${art.title}`;
+        }
 
         const metaDiv = document.createElement("div");
         metaDiv.className = "sdat-item-meta";
         const pubDate = (art.published_at || "").slice(0, 16).replace("T", " ");
+
+        // Badges qualité
+        const fulltextBadge = art.has_fulltext 
+          ? `<span class="badge-quality-ok">🟢 Texte OK</span>` 
+          : `<span class="badge-quality-warn">⚠️ Court</span>`;
+        const transBadge = art.is_translated 
+          ? `<span class="badge-lang-vf">🇫🇷 VF</span>` 
+          : `<span class="badge-quality-warn">🌐 VO</span>`;
+        const mediaBadge = art.has_local_jpeg 
+          ? `<span class="badge-quality-ok">📸 JPEG</span>` 
+          : `<span class="badge-quality-warn">☁️ Distant</span>`;
+        const natoBadge = art.reliability_score 
+          ? `<span class="badge-nato-score">Cote: ${art.reliability_score}</span>` 
+          : "";
+
         metaDiv.innerHTML = `
           <span>${art.source_name}</span> &bull; 
           <span>${pubDate}</span> &bull; 
-          <span style="color:#60a5fa;">Moteur: ${(art.engine || 'google').toUpperCase()}</span>
+          ${fulltextBadge}
+          ${transBadge}
+          ${mediaBadge}
+          ${natoBadge}
         `;
-        if (art.is_sanctuarized || art.local_image_path) {
-          metaDiv.innerHTML += ` &bull; <span style="color:#34d399;">📸 JPEG Sanctuarisé</span>`;
-        }
 
         mainDiv.appendChild(titleH4);
         mainDiv.appendChild(metaDiv);
 
-        // Rubrique select
+        // Alerte doublon si détectée
+        if (art.duplicate_warning_with) {
+          const dupBanner = document.createElement("div");
+          dupBanner.className = "duplicate-warning-banner";
+          dupBanner.innerHTML = `⚠️ Recoupement / doublon thématique détecté avec : <em>${art.duplicate_warning_with}</em>`;
+          mainDiv.appendChild(dupBanner);
+        }
+
+        // Actions côté droit : Rubrique + Bouton Éditer + Désétoiler
+        const rightDiv = document.createElement("div");
+        rightDiv.style.display = "flex";
+        rightDiv.style.flexDirection = "column";
+        rightDiv.style.alignItems = "flex-end";
+        rightDiv.style.gap = "6px";
+
         const rubSelect = document.createElement("select");
         rubSelect.className = "sdat-rubrique-select";
         rubriques.forEach(rub => {
@@ -5856,27 +6044,341 @@ document.addEventListener("DOMContentLoaded", () => {
 
         rubSelect.addEventListener("change", async () => {
           const newRub = rubSelect.value;
+          art.sdat_rubrique = newRub;
           await fetch(`/api/articles/${art.id}/bulletin-meta`, {
             method: "PUT",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ sdat_rubrique: newRub, bulletin_order: art.bulletin_order || 0 })
+            body: JSON.stringify({ sdat_rubrique: newRub })
           });
-          showToast(`Article affecté à : ${newRub}`, "success");
+          showToast(`Rubrique mise à jour : ${newRub}`, "success");
         });
 
-        item.appendChild(orderDiv);
-        item.appendChild(thumb);
-        item.appendChild(mainDiv);
-        item.appendChild(rubSelect);
+        const btnRow = document.createElement("div");
+        btnRow.style.display = "flex";
+        btnRow.style.gap = "6px";
+
+        const editBtn = document.createElement("button");
+        editBtn.type = "button";
+        editBtn.className = "btn-sdat-action";
+        editBtn.style.background = "#334155";
+        editBtn.style.color = "#f8fafc";
+        editBtn.style.padding = "4px 8px";
+        editBtn.style.fontSize = "0.75rem";
+        editBtn.textContent = "✏️ Éditer";
+        editBtn.title = "Modifier le titre ou résumé pour la revue, la note ou la cote";
+
+        const unstarBtn = document.createElement("button");
+        unstarBtn.type = "button";
+        unstarBtn.className = "btn-sdat-action";
+        unstarBtn.style.background = "transparent";
+        unstarBtn.style.border = "1px solid rgba(255,255,255,0.15)";
+        unstarBtn.style.color = "#f87171";
+        unstarBtn.style.padding = "4px 8px";
+        unstarBtn.style.fontSize = "0.75rem";
+        unstarBtn.textContent = "🗑️";
+        unstarBtn.title = "Retirer l'étoile";
+        unstarBtn.addEventListener("click", async () => {
+          await toggleBookmark(art.id);
+          await loadSdatStarredArticles();
+        });
+
+        btnRow.appendChild(editBtn);
+        btnRow.appendChild(unstarBtn);
+
+        rightDiv.appendChild(rubSelect);
+        rightDiv.appendChild(btnRow);
+
+        // Tiroir d'édition inline (collapsible)
+        const drawer = document.createElement("div");
+        drawer.className = "bulletin-edit-drawer";
+        drawer.style.display = "none";
+        drawer.innerHTML = `
+          <div class="drawer-field">
+            <label class="drawer-label">Titre pour le bulletin (surcharge) :</label>
+            <input type="text" class="drawer-input inp-title-override" value="${escapeHtml(art.bulletin_title_override || '')}" placeholder="${escapeHtml(art.title_fr || art.title)}">
+          </div>
+          <div class="drawer-field">
+            <label class="drawer-label">Résumé / Chapeau pour le bulletin (surcharge) :</label>
+            <textarea class="drawer-input inp-summary-override" rows="3" placeholder="Surcharge facultative du résumé">${escapeHtml(art.bulletin_summary_override || '')}</textarea>
+          </div>
+          <div style="display:flex; gap:12px; flex-wrap:wrap;">
+            <div class="drawer-field" style="flex:1;">
+              <label class="drawer-label">Commentaire d'Analyse SDAT :</label>
+              <input type="text" class="drawer-input inp-analyst-note" value="${escapeHtml(art.analyst_note || '')}" placeholder="Observation de l'officier">
+            </div>
+            <div class="drawer-field" style="width:140px;">
+              <label class="drawer-label">Cotation OTAN :</label>
+              <select class="drawer-input inp-reliability-score">
+                <option value="">(Non coté)</option>
+                <option value="A1" ${art.reliability_score === 'A1' ? 'selected' : ''}>A1 (Certifié)</option>
+                <option value="A2" ${art.reliability_score === 'A2' ? 'selected' : ''}>A2 (Très probable)</option>
+                <option value="B1" ${art.reliability_score === 'B1' ? 'selected' : ''}>B1 (Fiable/Confirmé)</option>
+                <option value="B2" ${art.reliability_score === 'B2' ? 'selected' : ''}>B2 (Fiable/Probable)</option>
+                <option value="C3" ${art.reliability_score === 'C3' ? 'selected' : ''}>C3 (Possible)</option>
+                <option value="D4" ${art.reliability_score === 'D4' ? 'selected' : ''}>D4 (Douteux)</option>
+                <option value="F6" ${art.reliability_score === 'F6' ? 'selected' : ''}>F6 (Non vérifiable)</option>
+              </select>
+            </div>
+          </div>
+          <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:6px;">
+            <button type="button" class="btn-sdat-action btn-cancel-drawer" style="background:#334155; color:#cbd5e1;">Annuler</button>
+            <button type="button" class="btn-sdat-action btn-save-drawer" style="background:#2563eb; color:#fff;">💾 Enregistrer</button>
+          </div>
+        `;
+
+        editBtn.addEventListener("click", () => {
+          drawer.style.display = drawer.style.display === "none" ? "flex" : "none";
+        });
+
+        drawer.querySelector(".btn-cancel-drawer").addEventListener("click", () => {
+          drawer.style.display = "none";
+        });
+
+        drawer.querySelector(".btn-save-drawer").addEventListener("click", async () => {
+          const tOver = drawer.querySelector(".inp-title-override").value.trim();
+          const sOver = drawer.querySelector(".inp-summary-override").value.trim();
+          const aNote = drawer.querySelector(".inp-analyst-note").value.trim();
+          const rScore = drawer.querySelector(".inp-reliability-score").value;
+
+          await fetch(`/api/articles/${art.id}/bulletin-meta`, {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              bulletin_title_override: tOver,
+              bulletin_summary_override: sOver,
+              analyst_note: aNote,
+              reliability_score: rScore
+            })
+          });
+
+          art.bulletin_title_override = tOver;
+          art.bulletin_summary_override = sOver;
+          art.analyst_note = aNote;
+          art.reliability_score = rScore;
+          art.display_title = tOver || art.title_fr || art.title;
+
+          titleH4.textContent = art.display_title;
+          drawer.style.display = "none";
+          showToast("Dépêche mise à jour pour la revue de presse !", "success");
+          await loadSdatStarredArticles();
+        });
+
+        // Structure rangée
+        const rowTop = document.createElement("div");
+        rowTop.style.display = "flex";
+        rowTop.style.alignItems = "center";
+        rowTop.style.gap = "14px";
+        rowTop.style.width = "100%";
+
+        rowTop.appendChild(orderDiv);
+        rowTop.appendChild(thumb);
+        rowTop.appendChild(mainDiv);
+        rowTop.appendChild(rightDiv);
+
+        item.appendChild(rowTop);
+        item.appendChild(drawer);
 
         sdatStarredArticlesList.appendChild(item);
       });
 
     } catch (e) {
+      console.error(e);
       sdatStarredArticlesList.innerHTML = "<div style='color:#ef4444; padding:20px;'>Erreur lors de la récupération des articles.</div>";
     }
   }
 
+  // Permuter l'ordre de 2 articles
+  async function swapArticleOrder(fromIdx, toIdx) {
+    if (fromIdx < 0 || toIdx < 0 || fromIdx >= activeBulletinArticles.length || toIdx >= activeBulletinArticles.length) return;
+    const temp = activeBulletinArticles[fromIdx];
+    activeBulletinArticles[fromIdx] = activeBulletinArticles[toIdx];
+    activeBulletinArticles[toIdx] = temp;
+
+    const orderedIds = activeBulletinArticles.map(a => a.id);
+    await fetch("/api/bulletin/reorder", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ordered_ids: orderedIds })
+    });
+    await loadSdatStarredArticles();
+  }
+
+  // Action 1-clic : Préparer et Traduire tout
+  if (btnPrepareAllBulletin) {
+    btnPrepareAllBulletin.addEventListener("click", async () => {
+      const period = bulletinPeriodSelect ? bulletinPeriodSelect.value : "all";
+      btnPrepareAllBulletin.disabled = true;
+      const originalText = btnPrepareAllBulletin.innerHTML;
+      btnPrepareAllBulletin.innerHTML = "<span>⏳ Traitement en cours...</span>";
+      showToast("Enrichissement, sanctuarisation et traduction en cours...", "info");
+
+      try {
+        const resp = await fetch(`/api/bulletin/prepare-all?period=${encodeURIComponent(period)}`, {
+          method: "POST"
+        });
+        const data = await resp.json();
+        showToast(`Préparation 1-clic terminée : ${data.fulltext_extracted || 0} texte(s) extrait(s), ${data.translated || 0} traduction(s), ${data.media_sanctuarized || 0} image(s) JPEG.`, "success");
+        await loadSdatStarredArticles();
+      } catch (e) {
+        showToast("Erreur lors de la préparation 1-clic.", "error");
+      } finally {
+        btnPrepareAllBulletin.disabled = false;
+        btnPrepareAllBulletin.innerHTML = originalText;
+      }
+    });
+  }
+
+  // Copier le Sommaire formaté pour WhatsApp / Telegram
+  if (btnCopyMessagingSummary) {
+    btnCopyMessagingSummary.addEventListener("click", async () => {
+      const edition = bulletinEditionSelect ? bulletinEditionSelect.value : "Matinée";
+      const period = bulletinPeriodSelect ? bulletinPeriodSelect.value : "all";
+      try {
+        const resp = await fetch(`/api/bulletin/messaging-summary?edition=${encodeURIComponent(edition)}&period=${encodeURIComponent(period)}`);
+        const data = await resp.json();
+        if (data.text) {
+          await navigator.clipboard.writeText(data.text);
+          showToast("📲 Sommaire WhatsApp / Telegram copié dans le presse-papier !", "success");
+        } else {
+          showToast("Aucun sommaire généré.", "warning");
+        }
+      } catch (e) {
+        showToast("Impossible de copier le sommaire messagerie.", "error");
+      }
+    });
+  }
+
+  // Clôturer & Archiver l'édition
+  if (btnArchiveBulletin) {
+    btnArchiveBulletin.addEventListener("click", async () => {
+      const edition = bulletinEditionSelect ? bulletinEditionSelect.value : "Matinée";
+      const period = bulletinPeriodSelect ? bulletinPeriodSelect.value : "all";
+      const density = bulletinDensitySelect ? bulletinDensitySelect.value : "complet";
+      const chiefNote = bulletinChiefNote ? bulletinChiefNote.value : "";
+
+      const confirmArchive = confirm(`Voulez-vous clôturer et sceller l'édition « ${edition} » ?\nLe fichier Word officiel sera archivé et l'état des articles sera figé.`);
+      if (!confirmArchive) return;
+
+      const unstarAfter = confirm("Voulez-vous réinitialiser les étoiles (⭐) des articles clôturés pour préparer la prochaine vacation ?");
+
+      btnArchiveBulletin.disabled = true;
+      try {
+        const resp = await fetch("/api/bulletin/archive", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            edition: edition,
+            period_filter: period,
+            density_mode: density,
+            chief_note: chiefNote,
+            unstar_after: unstarAfter
+          })
+        });
+
+        if (!resp.ok) {
+          const err = await resp.json();
+          showToast(err.detail || "Erreur lors de l'archivage.", "error");
+          return;
+        }
+
+        const res = await resp.json();
+        showToast(res.message || "Édition archivée avec succès !", "success");
+
+        // Basculer sur l'onglet Archives
+        if (tabBtnBulletinArchives) tabBtnBulletinArchives.click();
+      } catch (e) {
+        showToast("Erreur réseau lors de l'archivage.", "error");
+      } finally {
+        btnArchiveBulletin.disabled = false;
+      }
+    });
+  }
+
+  // Chargement des revues archivées
+  async function loadSdatArchives() {
+    if (!sdatArchivesListContainer) return;
+    sdatArchivesListContainer.innerHTML = "<div style='text-align:center; padding:30px; color:#94a3b8;'>Chargement des archives...</div>";
+
+    try {
+      const resp = await fetch("/api/bulletin/archives");
+      const archives = await resp.json();
+
+      if (!archives || archives.length === 0) {
+        sdatArchivesListContainer.innerHTML = `
+          <div style="text-align: center; padding: 40px; color: #94a3b8;">
+            <p style="font-size: 1.05rem; margin-bottom: 8px;">Aucune revue de presse n'a encore été archivée.</p>
+            <p style="font-size: 0.85rem; color: #64748b;">Utilisez le bouton « 📦 Clôturer &amp; Archiver » dans l'atelier pour enregistrer une édition.</p>
+          </div>
+        `;
+        return;
+      }
+
+      let rowsHtml = "";
+      archives.forEach(arc => {
+        const cNote = arc.chief_note ? `<em>« ${escapeHtml(arc.chief_note.slice(0, 50))}${arc.chief_note.length > 50 ? '...' : ''} »</em>` : '<span style="color:#64748b;">—</span>';
+        rowsHtml += `
+          <tr>
+            <td style="font-weight:700; color:#60a5fa;">${escapeHtml(arc.ref_code)}</td>
+            <td>${escapeHtml(arc.edition)}</td>
+            <td>${escapeHtml(arc.edition_date)}</td>
+            <td><span class="badge-quality-ok">${arc.articles_count} dépêche(s)</span></td>
+            <td>${cNote}</td>
+            <td style="text-align:right; white-space:nowrap;">
+              <a href="/api/bulletin/archives/${arc.id}/preview" target="_blank" class="btn-sdat-action btn-preview-html" style="padding:4px 8px; font-size:0.75rem; text-decoration:none; display:inline-flex;">👁️ A4</a>
+              <a href="/api/bulletin/archives/${arc.id}/docx" class="btn-sdat-action btn-export-docx" style="padding:4px 8px; font-size:0.75rem; text-decoration:none; display:inline-flex;">📥 Word</a>
+              <button type="button" class="btn-sdat-action btn-del-archive" data-id="${arc.id}" style="background:transparent; border:1px solid rgba(255,255,255,0.15); color:#f87171; padding:4px 8px; font-size:0.75rem;">🗑️</button>
+            </td>
+          </tr>
+        `;
+      });
+
+      sdatArchivesListContainer.innerHTML = `
+        <table class="archives-table">
+          <thead>
+            <tr>
+              <th>Référence SDAT</th>
+              <th>Édition</th>
+              <th>Date</th>
+              <th>Dépêches</th>
+              <th>Point Chef de Quart</th>
+              <th style="text-align:right;">Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${rowsHtml}
+          </tbody>
+        </table>
+      `;
+
+      // Écouteurs suppression d'archive
+      sdatArchivesListContainer.querySelectorAll(".btn-del-archive").forEach(btn => {
+        btn.addEventListener("click", async () => {
+          const arcId = btn.getAttribute("data-id");
+          if (!confirm("Voulez-vous supprimer définitivement cette archive de revue de presse ?")) return;
+          try {
+            const delResp = await fetch(`/api/bulletin/archives/${arcId}`, { method: "DELETE" });
+            if (delResp.ok) {
+              showToast("Archive supprimée avec succès.", "success");
+              await loadSdatArchives();
+            } else {
+              showToast("Impossible de supprimer l'archive.", "error");
+            }
+          } catch (e) {
+            showToast("Erreur lors de la suppression.", "error");
+          }
+        });
+      });
+
+    } catch (e) {
+      sdatArchivesListContainer.innerHTML = "<div style='color:#ef4444; padding:20px;'>Erreur lors du chargement des archives.</div>";
+    }
+  }
+
+  if (btnRefreshArchivesList) {
+    btnRefreshArchivesList.addEventListener("click", loadSdatArchives);
+  }
+
+  // Événements globaux d'ouverture et fermeture modale
   if (openBulletinModalBtn) {
     openBulletinModalBtn.addEventListener("click", openSdatBulletinModal);
   }
@@ -5899,14 +6401,18 @@ document.addEventListener("DOMContentLoaded", () => {
   if (btnPreviewBulletinHtml) {
     btnPreviewBulletinHtml.addEventListener("click", () => {
       const edition = bulletinEditionSelect ? bulletinEditionSelect.value : "Matinée";
-      window.open(`/api/bulletin/preview?edition=${encodeURIComponent(edition)}`, "_blank");
+      const period = bulletinPeriodSelect ? bulletinPeriodSelect.value : "all";
+      const density = bulletinDensitySelect ? bulletinDensitySelect.value : "complet";
+      window.open(`/api/bulletin/preview?edition=${encodeURIComponent(edition)}&period=${encodeURIComponent(period)}&density=${encodeURIComponent(density)}`, "_blank");
     });
   }
 
   if (btnExportBulletinDocx) {
     btnExportBulletinDocx.addEventListener("click", () => {
       const edition = bulletinEditionSelect ? bulletinEditionSelect.value : "Matinée";
-      window.location.href = `/api/bulletin/export/docx?edition=${encodeURIComponent(edition)}`;
+      const period = bulletinPeriodSelect ? bulletinPeriodSelect.value : "all";
+      const density = bulletinDensitySelect ? bulletinDensitySelect.value : "complet";
+      window.location.href = `/api/bulletin/export/docx?edition=${encodeURIComponent(edition)}&period=${encodeURIComponent(period)}&density=${encodeURIComponent(density)}`;
     });
   }
 

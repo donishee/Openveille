@@ -8,6 +8,7 @@ import asyncio
 import logging
 import os
 import re
+import json
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone, timedelta
 from typing import Optional, List, Dict, Any
@@ -28,7 +29,13 @@ from app.database import (
     get_entity_aliases,
     add_entity_alias,
     delete_entity_alias,
-    sanitize_fts_query
+    sanitize_fts_query,
+    save_bulletin_draft,
+    get_bulletin_draft,
+    archive_bulletin_edition,
+    get_archived_bulletins,
+    get_archived_bulletin_by_id,
+    delete_archived_bulletin
 )
 from app.collector import (
     sync_keyword,
@@ -54,6 +61,8 @@ from app.bulletin_engine import (
     render_sdat_bulletin_html,
     render_single_article_fiche_html,
     get_starred_articles_for_bulletin,
+    generate_bulletin_messaging_summary,
+    render_archived_bulletin_html,
     SDAT_RUBRIQUES,
     normalize_rubrique
 )
@@ -1928,6 +1937,30 @@ async def trigger_sanitize_consent():
 class BulletinMetaPayload(BaseModel):
     sdat_rubrique: Optional[str] = None
     bulletin_order: Optional[int] = 0
+    bulletin_title_override: Optional[str] = None
+    bulletin_summary_override: Optional[str] = None
+    bulletin_included: Optional[int] = 1
+    analyst_note: Optional[str] = None
+    reliability_score: Optional[str] = None
+
+
+class BulletinReorderPayload(BaseModel):
+    ordered_ids: List[int]
+
+
+class BulletinDraftPayload(BaseModel):
+    edition: Optional[str] = "matin"
+    period_filter: Optional[str] = "all"
+    density_mode: Optional[str] = "complet"
+    chief_note: Optional[str] = ""
+
+
+class BulletinArchivePayload(BaseModel):
+    edition: Optional[str] = "Matinée"
+    period_filter: Optional[str] = "all"
+    density_mode: Optional[str] = "complet"
+    chief_note: Optional[str] = ""
+    unstar_after: Optional[bool] = False
 
 
 class AnalystNotePayload(BaseModel):
@@ -1995,16 +2028,52 @@ async def sanctuarize_article_endpoint(article_id: int):
 
 @app.put("/api/articles/{article_id}/bulletin-meta")
 async def update_article_bulletin_meta(article_id: int, payload: BulletinMetaPayload):
-    """Met à jour la rubrique officielle SDAT et l'ordre dans le bulletin (Axe 7 & Correction 2)."""
+    """Met à jour les métadonnées et surcharges éditoriales du bulletin pour un article (Phase V5)."""
     rub = normalize_rubrique(payload.sdat_rubrique) if payload.sdat_rubrique else None
     with get_db_connection() as conn:
-        conn.execute("""
-            UPDATE articles 
-            SET sdat_rubrique = ?, bulletin_order = ?
-            WHERE id = ?
-        """, (rub, payload.bulletin_order or 0, article_id))
-        conn.commit()
-    return {"id": article_id, "sdat_rubrique": rub, "bulletin_order": payload.bulletin_order}
+        row = conn.execute("SELECT id FROM articles WHERE id = ?", (article_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Article introuvable.")
+
+        updates = []
+        params = []
+        if payload.sdat_rubrique is not None:
+            updates.append("sdat_rubrique = ?")
+            params.append(rub)
+        if payload.bulletin_order is not None:
+            updates.append("bulletin_order = ?")
+            params.append(payload.bulletin_order)
+        if payload.bulletin_title_override is not None:
+            updates.append("bulletin_title_override = ?")
+            params.append(payload.bulletin_title_override.strip() or None)
+        if payload.bulletin_summary_override is not None:
+            updates.append("bulletin_summary_override = ?")
+            params.append(payload.bulletin_summary_override.strip() or None)
+        if payload.bulletin_included is not None:
+            updates.append("bulletin_included = ?")
+            params.append(payload.bulletin_included)
+        if payload.analyst_note is not None:
+            updates.append("analyst_note = ?")
+            params.append(payload.analyst_note.strip())
+        if payload.reliability_score is not None:
+            updates.append("reliability_score = ?")
+            params.append(payload.reliability_score.strip().upper())
+
+        if updates:
+            params.append(article_id)
+            conn.execute(f"UPDATE articles SET {', '.join(updates)} WHERE id = ?", params)
+            conn.commit()
+
+    return {
+        "id": article_id,
+        "sdat_rubrique": rub,
+        "bulletin_order": payload.bulletin_order,
+        "bulletin_title_override": payload.bulletin_title_override,
+        "bulletin_summary_override": payload.bulletin_summary_override,
+        "bulletin_included": payload.bulletin_included,
+        "analyst_note": payload.analyst_note,
+        "reliability_score": payload.reliability_score
+    }
 
 
 @app.patch("/api/articles/{article_id}/note")
@@ -2365,9 +2434,12 @@ async def get_geopolitical_sitrep(hours: int = Query(24, ge=1, le=168)):
 
 
 @app.get("/api/bulletin/starred")
-async def list_starred_for_bulletin():
-    """Récupère tous les articles retenus (⭐) ordonnés par rubrique et par rang (Axe 7)."""
-    articles = get_starred_articles_for_bulletin()
+async def list_starred_for_bulletin(
+    period: str = "all",
+    include_excluded: bool = True
+):
+    """Récupère tous les articles retenus pour l'atelier d'édition SDAT avec surcharges et filtres."""
+    articles = get_starred_articles_for_bulletin(period_filter=period, include_excluded=include_excluded)
     return {
         "rubriques": SDAT_RUBRIQUES,
         "total": len(articles),
@@ -2376,23 +2448,275 @@ async def list_starred_for_bulletin():
 
 
 @app.get("/api/bulletin/preview")
-async def preview_bulletin_html(edition: str = "Matinée"):
+async def preview_bulletin_html(
+    edition: str = "Matinée",
+    period: str = "all",
+    density: str = "complet"
+):
     """Rend la vue web prête à l'impression / PDF haute fidélité (Axe 7)."""
-    html_content = render_sdat_bulletin_html(edition=edition)
+    draft = get_bulletin_draft()
+    chief = draft.get("chief_note", "")
+    html_content = render_sdat_bulletin_html(
+        edition=edition,
+        period_filter=period,
+        density_mode=density,
+        chief_note=chief
+    )
     return Response(content=html_content, media_type="text/html")
 
 
 @app.get("/api/bulletin/export/docx")
-async def export_bulletin_docx(edition: str = "Matinée"):
+async def export_bulletin_docx(
+    edition: str = "Matinée",
+    period: str = "all",
+    density: str = "complet"
+):
     """Génère et télécharge le document Word .docx officiel de la SDAT (Axe 7 & Correction 1)."""
-    docx_bytes = generate_sdat_bulletin_docx(edition=edition)
+    draft = get_bulletin_draft()
+    chief = draft.get("chief_note", "")
+    docx_bytes = generate_sdat_bulletin_docx(
+        edition=edition,
+        period_filter=period,
+        density_mode=density,
+        chief_note=chief
+    )
     now_tag = datetime.now().strftime("%Y%m%d_%H%M")
-    filename = f"Revue_Presse_SDAT_{edition}_{now_tag}.docx"
+    clean_ed = re.sub(r'[^a-zA-Z0-9]', '', edition).upper()
+    filename = f"Revue_Presse_SDAT_{clean_ed}_{now_tag}.docx"
     return Response(
         content=docx_bytes,
         media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'}
     )
+
+
+@app.post("/api/bulletin/reorder")
+async def reorder_bulletin_articles(payload: BulletinReorderPayload):
+    """Met à jour l'ordre des articles dans le bulletin en masse."""
+    with get_db_connection() as conn:
+        for order_idx, art_id in enumerate(payload.ordered_ids, 1):
+            conn.execute("UPDATE articles SET bulletin_order = ? WHERE id = ?", (order_idx, art_id))
+        conn.commit()
+    return {"status": "ok", "count": len(payload.ordered_ids)}
+
+
+@app.post("/api/bulletin/prepare-all")
+async def prepare_all_bulletin_articles(period: str = "all"):
+    """
+    Action 1-clic pour enrichir, sanctuariser et traduire toutes les dépêches de la revue de presse.
+    1. Résolution URL Google News + extraction intégrale trafilatura si < 200 car.
+    2. Sanctuarisation locale JPEG si absente
+    3. Traduction française si non encore traduite
+    """
+    articles = get_starred_articles_for_bulletin(period_filter=period, include_excluded=False)
+    extracted = 0
+    sanctuarized = 0
+    translated = 0
+
+    for a in articles:
+        art_id = a["id"]
+        # 1. Trafilatura fulltext si contenu court
+        content = (a.get("content_clean") or "").strip()
+        if len(content) < 200:
+            try:
+                final_url, new_image, content_clean, read_time = await enrich_article(
+                    a["url"],
+                    a.get("summary") or "",
+                    a.get("image_url") or ""
+                )
+                if content_clean and len(content_clean) >= 80:
+                    with get_db_connection() as conn:
+                        conn.execute("""
+                            UPDATE articles
+                            SET content_clean = ?, reading_time_min = ?,
+                                image_url = COALESCE(?, image_url),
+                                original_resolved_url = ?
+                            WHERE id = ?
+                        """, (content_clean, read_time, new_image, final_url, art_id))
+                        conn.commit()
+                    extracted += 1
+            except Exception as e:
+                logger.warning(f"Erreur enrichissement article #{art_id}: {e}")
+
+        # 2. Sanctuarisation image JPEG si absente
+        if not a.get("has_local_jpeg") and a.get("image_url"):
+            try:
+                loc_path = await sanctuarize_article_media(art_id)
+                if loc_path:
+                    sanctuarized += 1
+            except Exception as e:
+                logger.warning(f"Erreur sanctuarisation media #{art_id}: {e}")
+
+        # 3. Traduction française si non encore traduite
+        if not a.get("is_translated"):
+            try:
+                res_trans = await asyncio.to_thread(translate_article_to_french, art_id)
+                if res_trans and "error" not in res_trans:
+                    translated += 1
+            except Exception as e:
+                logger.warning(f"Erreur traduction article #{art_id}: {e}")
+
+    return {
+        "status": "success",
+        "total_selected": len(articles),
+        "fulltext_extracted": extracted,
+        "media_sanctuarized": sanctuarized,
+        "translated": translated
+    }
+
+
+@app.get("/api/bulletin/draft-meta")
+async def get_bulletin_draft_meta():
+    """Récupère les paramètres du brouillon de revue de presse en cours (Chef de quart)."""
+    return get_bulletin_draft()
+
+
+@app.post("/api/bulletin/draft-meta")
+async def save_bulletin_draft_meta(payload: BulletinDraftPayload):
+    """Enregistre le point de situation du chef de quart et les options du brouillon actif."""
+    return save_bulletin_draft(
+        edition=payload.edition or "matin",
+        period_filter=payload.period_filter or "all",
+        density_mode=payload.density_mode or "complet",
+        chief_note=payload.chief_note or ""
+    )
+
+
+@app.get("/api/bulletin/messaging-summary")
+async def get_bulletin_messaging_summary_endpoint(
+    edition: str = "Matinée",
+    period: str = "all"
+):
+    """Retourne la synthèse textuelle formatée prête pour diffusion WhatsApp / Telegram."""
+    draft = get_bulletin_draft()
+    chief_note = draft.get("chief_note", "")
+    summary_text = generate_bulletin_messaging_summary(
+        edition=edition,
+        period_filter=period,
+        chief_note=chief_note
+    )
+    return {"text": summary_text}
+
+
+@app.post("/api/bulletin/archive")
+async def archive_bulletin_endpoint(payload: BulletinArchivePayload):
+    """
+    Clôture, génère le document .docx d'archive, fige le snapshot des articles et stocke l'édition.
+    Optionnellement réinitialise les étoiles pour la prochaine vacation si unstar_after=True.
+    """
+    edition_label = payload.edition or "Matinée"
+    period = payload.period_filter or "all"
+    density = payload.density_mode or "complet"
+    chief = payload.chief_note or ""
+
+    date_str = datetime.now(timezone.utc).strftime("%d/%m/%Y")
+    date_slug = datetime.now(timezone.utc).strftime("%Y%m%d")
+    clean_ed = re.sub(r'[^a-zA-Z0-9]', '', edition_label).upper()
+    now_ts = datetime.now().strftime("%H%M%S")
+    ref_code = f"SDAT-RP-{date_slug}-{clean_ed}-{now_ts}"
+
+    # Récupérer les articles retenus pour figer le snapshot
+    articles = get_starred_articles_for_bulletin(period_filter=period, include_excluded=False)
+    if not articles:
+        raise HTTPException(status_code=400, detail="Aucun article retenu à archiver dans cette édition.")
+
+    # Générer le fichier .docx et l'enregistrer sur disque
+    docx_bytes = generate_sdat_bulletin_docx(
+        edition=edition_label,
+        custom_date=date_str,
+        period_filter=period,
+        density_mode=density,
+        chief_note=chief,
+        articles_list=articles,
+        ref_code=ref_code
+    )
+
+    BULLETINS_DIR = os.environ.get("BULLETINS_DIR", "/root/veille/data/bulletins")
+    os.makedirs(BULLETINS_DIR, exist_ok=True)
+    docx_filename = f"{ref_code}.docx"
+    docx_file_path = os.path.join(BULLETINS_DIR, docx_filename)
+    with open(docx_file_path, "wb") as f:
+        f.write(docx_bytes)
+
+    # Sauvegarder dans bulletin_editions
+    snapshot_json = json.dumps(articles, ensure_ascii=False)
+    archive_result = archive_bulletin_edition(
+        ref_code=ref_code,
+        edition=edition_label,
+        edition_date=date_str,
+        period_filter=period,
+        density_mode=density,
+        chief_note=chief,
+        articles_count=len(articles),
+        snapshot_json=snapshot_json,
+        docx_path=docx_file_path
+    )
+
+    # Réinitialisation facultative des étoiles pour la vacation suivante
+    if payload.unstar_after:
+        with get_db_connection() as conn:
+            conn.execute("UPDATE articles SET is_bookmarked = 0 WHERE is_bookmarked = 1")
+            conn.commit()
+
+    return {
+        "status": "success",
+        "archive": archive_result,
+        "message": f"Édition {ref_code} clôturée et archivée avec succès ({len(articles)} dépêches)."
+    }
+
+
+@app.get("/api/bulletin/archives")
+async def list_archived_bulletins_endpoint(limit: int = 50):
+    """Liste l'historique des éditions publiées et archivées de la revue de presse."""
+    return get_archived_bulletins(limit=limit)
+
+
+@app.get("/api/bulletin/archives/{edition_id}/preview")
+async def preview_archived_bulletin_endpoint(edition_id: int):
+    """Affiche la vue web haute fidélité (A4/PDF) d'une édition archivée."""
+    html_content = render_archived_bulletin_html(edition_id)
+    return Response(content=html_content, media_type="text/html")
+
+
+@app.get("/api/bulletin/archives/{edition_id}/docx")
+async def download_archived_bulletin_docx(edition_id: int):
+    """Télécharge le fichier Word (.docx) original d'une édition archivée."""
+    archive = get_archived_bulletin_by_id(edition_id)
+    if not archive:
+        raise HTTPException(status_code=404, detail="Archive introuvable.")
+
+    docx_path = archive.get("docx_path")
+    if not docx_path or not os.path.exists(docx_path):
+        articles = json.loads(archive.get("snapshot_json") or "[]")
+        docx_bytes = generate_sdat_bulletin_docx(
+            edition=archive["edition"],
+            custom_date=archive["edition_date"],
+            period_filter=archive.get("period_filter", "all"),
+            density_mode=archive.get("density_mode", "complet"),
+            chief_note=archive.get("chief_note", ""),
+            articles_list=articles,
+            ref_code=archive["ref_code"]
+        )
+        return Response(
+            content=docx_bytes,
+            media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            headers={"Content-Disposition": f'attachment; filename="{archive["ref_code"]}.docx"'}
+        )
+
+    return FileResponse(
+        path=docx_path,
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        filename=f"{archive['ref_code']}.docx"
+    )
+
+
+@app.delete("/api/bulletin/archives/{edition_id}")
+async def delete_archived_bulletin_endpoint(edition_id: int):
+    """Supprime une revue de presse archivée."""
+    success = delete_archived_bulletin(edition_id)
+    if not success:
+        raise HTTPException(status_code=404, detail="Archive introuvable.")
+    return {"status": "success", "id": edition_id}
 
 
 @app.get("/api/entities/aliases")

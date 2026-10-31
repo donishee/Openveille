@@ -1321,10 +1321,10 @@
     </div>
   </div>
 
-  <!-- MODAL REVUE DE PRESSE SDAT (Axe 7 & Correction 2) -->
+  <!-- MODAL REVUE DE PRESSE SDAT (Phase V5 - Excellence Éditoriale & Archivage) -->
   <div class="modal-overlay" id="sdatBulletinModal" style="display: none; z-index: 2400;">
-    <div class="sdat-modal-container">
-      <div class="modal-header">
+    <div class="sdat-modal-container" style="max-width: 1060px; width: 95vw; max-height: 90vh;">
+      <div class="modal-header" style="flex-wrap: wrap; gap: 12px; padding: 14px 20px;">
         <div class="modal-title-wrap">
           <span style="font-size: 1.3rem;">📑</span>
           <div>
@@ -1332,40 +1332,117 @@
             <p class="modal-subtitle-text">Direction Générale de la Police Nationale &bull; Sous-Direction Anti-Terroriste</p>
           </div>
         </div>
+        
+        <!-- Navigation Onglets -->
+        <div class="bulletin-tab-nav" style="display: flex; gap: 6px; background: rgba(15, 23, 42, 0.6); padding: 4px; border-radius: 8px; border: 1px solid rgba(255, 255, 255, 0.1);">
+          <button type="button" class="bulletin-tab-btn active" id="tabBtnBulletinEditor">🛠️ Atelier de Rédaction</button>
+          <button type="button" class="bulletin-tab-btn" id="tabBtnBulletinArchives">📚 Historique &amp; Archives</button>
+        </div>
+
         <button class="modal-close-btn" id="closeSdatBulletinModalBtn">&times;</button>
       </div>
 
-      <div class="sdat-modal-toolbar">
-        <div class="sdat-toolbar-left">
-          <label for="bulletinEditionSelect"><strong>Édition :</strong></label>
-          <select id="bulletinEditionSelect" class="sdat-edition-select">
-            <option value="Matinée">Matinée (08h00)</option>
-            <option value="Soirée">Soirée (18h00)</option>
-          </select>
-          <span class="bulletin-total-count" id="bulletinStarredCountBadge">0 article(s) sélectionné(s) ⭐</span>
+      <!-- ONGLET 1 : ATELIER DE RÉDACTION -->
+      <div id="bulletinEditorTabContent" style="display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: hidden;">
+        <div class="sdat-modal-toolbar">
+          <div class="sdat-toolbar-left" style="flex-wrap: wrap; gap: 10px;">
+            <div>
+              <label for="bulletinEditionSelect" style="font-size: 0.78rem; color: #94a3b8; display: block; margin-bottom: 2px;">Édition :</label>
+              <select id="bulletinEditionSelect" class="sdat-edition-select">
+                <option value="Matinée">Matinée (08h00)</option>
+                <option value="Soirée">Soirée (18h00)</option>
+                <option value="Hebdo">Synthèse Hebdomadaire</option>
+                <option value="Spéciale">Édition Spéciale</option>
+              </select>
+            </div>
+
+            <div>
+              <label for="bulletinPeriodSelect" style="font-size: 0.78rem; color: #94a3b8; display: block; margin-bottom: 2px;">Fenêtre :</label>
+              <select id="bulletinPeriodSelect" class="sdat-edition-select">
+                <option value="all">Tous les étoilés</option>
+                <option value="12h">12h (Vacation)</option>
+                <option value="24h">24h (Quotidienne)</option>
+                <option value="7d">7 jours (Hebdo)</option>
+              </select>
+            </div>
+
+            <div>
+              <label for="bulletinDensitySelect" style="font-size: 0.78rem; color: #94a3b8; display: block; margin-bottom: 2px;">Format :</label>
+              <select id="bulletinDensitySelect" class="sdat-edition-select">
+                <option value="complet">Complet illustré</option>
+                <option value="executif">Synthèse Exécutive</option>
+              </select>
+            </div>
+
+            <div style="align-self: flex-end; margin-bottom: 4px;">
+              <span class="bulletin-total-count" id="bulletinStarredCountBadge">0 dépêche(s)</span>
+            </div>
+          </div>
+
+          <div class="sdat-toolbar-right" style="flex-wrap: wrap; gap: 8px;">
+            <button type="button" class="btn-sdat-action" id="btnPrepareAllBulletin" style="background: #7c3aed; color: #fff;" title="Extraction texte intégrale + Traduction + Sanctuarisation JPEG en 1 clic">
+              <span>⚡ Préparer tout (1-clic)</span>
+            </button>
+            <button type="button" class="btn-sdat-action" id="btnCopyMessagingSummary" style="background: #0284c7; color: #fff;" title="Copier la synthèse optimisée pour WhatsApp et Telegram">
+              <span>📲 WhatsApp / Telegram</span>
+            </button>
+            <button type="button" class="btn-sdat-action btn-preview-html" id="btnPreviewBulletinHtml">
+              <span>👁️ Aperçu (A4)</span>
+            </button>
+            <button type="button" class="btn-sdat-action btn-export-docx" id="btnExportBulletinDocx">
+              <span>📥 Word (.docx)</span>
+            </button>
+            <button type="button" class="btn-sdat-action" id="btnArchiveBulletin" style="background: #dc2626; color: #fff;" title="Clôturer l'édition et archiver de manière immuable">
+              <span>📦 Clôturer &amp; Archiver</span>
+            </button>
+          </div>
         </div>
-        <div class="sdat-toolbar-right">
-          <button type="button" class="btn-sdat-action btn-preview-html" id="btnPreviewBulletinHtml">
-            <span>👁️ Aperçu Imprimable (PDF A4)</span>
-          </button>
-          <button type="button" class="btn-sdat-action btn-export-docx" id="btnExportBulletinDocx">
-            <span>📥 Télécharger Word (.docx)</span>
-          </button>
+
+        <div class="sdat-modal-body" style="overflow-y: auto; flex: 1;">
+          <!-- Encadré Point de situation du Chef de Quart -->
+          <div class="chief-note-container" style="background: rgba(30, 58, 138, 0.18); border: 1px solid rgba(96, 165, 250, 0.3); border-radius: 8px; padding: 12px 16px; margin-bottom: 16px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+              <span style="font-size: 0.82rem; font-weight: 800; color: #93c5fd; text-transform: uppercase; letter-spacing: 0.04em;">
+                🎙️ Point de Situation du Chef de Quart (Chapeau de la Revue)
+              </span>
+              <span id="chiefNoteSaveStatus" style="font-size: 0.72rem; color: #94a3b8;">Enregistrement automatique</span>
+            </div>
+            <textarea id="bulletinChiefNote" class="chief-note-textarea" rows="2" placeholder="Consignes d'orientation, faits saillants du quart, points de vigilance pour l'équipe montante et le commandement..."></textarea>
+          </div>
+
+          <div class="sdat-notice-box">
+            <span class="notice-icon">ℹ️</span>
+            <span>Ordonnancez vos dépêches, surchargez titres et résumés pour la revue, et activez/désactivez l'inclusion sans perdre l'étoile.</span>
+          </div>
+
+          <div class="sdat-articles-list" id="sdatStarredArticlesList">
+            <!-- Injecté dynamiquement par JS -->
+          </div>
         </div>
       </div>
 
-      <div class="sdat-modal-body">
-        <div class="sdat-notice-box">
-          <span class="notice-icon">ℹ️</span>
-          <span>Ordonnancez vos dépêches étoilées et attribuez-leur leur rubrique officielle parmi les 5 théâtres de la SDAT avant publication.</span>
+      <!-- ONGLET 2 : HISTORIQUE & ARCHIVES -->
+      <div id="bulletinArchivesTabContent" style="display: none; flex-direction: column; flex: 1; min-height: 0; overflow: hidden;">
+        <div class="sdat-modal-toolbar">
+          <div class="sdat-toolbar-left">
+            <span style="font-weight: 700; color: #f8fafc;">Archives des Revues de Presse SDAT</span>
+            <span style="font-size: 0.78rem; color: #94a3b8;">&bull; Éditions clôturées et scellées au format officiel</span>
+          </div>
+          <div class="sdat-toolbar-right">
+            <button type="button" class="btn-sdat-action" id="btnRefreshArchivesList" style="background: #334155; color: #cbd5e1;">
+              <span>🔄 Actualiser</span>
+            </button>
+          </div>
         </div>
 
-        <div class="sdat-articles-list" id="sdatStarredArticlesList">
-          <!-- Injecté dynamiquement par JS -->
+        <div class="sdat-modal-body" style="overflow-y: auto; flex: 1;">
+          <div id="sdatArchivesListContainer">
+            <!-- Tableau des archives injecté dynamiquement par JS -->
+          </div>
         </div>
       </div>
 
-      <div class="modal-footer" style="display: flex; justify-content: flex-end; gap: 10px; padding: 14px 20px; border-top: 1px solid var(--border-color);">
+      <div class="modal-footer" style="display: flex; justify-content: flex-end; gap: 10px; padding: 12px 20px; border-top: 1px solid var(--border-color);">
         <button type="button" class="btn btn-secondary" id="closeSdatModalBottomBtn">Fermer</button>
       </div>
     </div>

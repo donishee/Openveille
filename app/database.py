@@ -246,6 +246,14 @@ def init_db():
         if "original_resolved_url" not in art_cols:
             cursor.execute("ALTER TABLE articles ADD COLUMN original_resolved_url TEXT NULL")
 
+        # NOUVELLES COLONNES PHASE V5 (REVUE DE PRESSE SDAT)
+        if "bulletin_title_override" not in art_cols:
+            cursor.execute("ALTER TABLE articles ADD COLUMN bulletin_title_override TEXT NULL")
+        if "bulletin_summary_override" not in art_cols:
+            cursor.execute("ALTER TABLE articles ADD COLUMN bulletin_summary_override TEXT NULL")
+        if "bulletin_included" not in art_cols:
+            cursor.execute("ALTER TABLE articles ADD COLUMN bulletin_included INTEGER DEFAULT 1")
+
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_articles_source_id ON articles(source_id);")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_articles_engine ON articles(engine);")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_articles_canonical_hash ON articles(canonical_hash);")
@@ -253,6 +261,7 @@ def init_db():
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_articles_sdat_rubrique ON articles(sdat_rubrique);")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_articles_translation_status ON articles(translation_status);")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_articles_fulltext_attempts ON articles(fulltext_attempts);")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_articles_bulletin_included ON articles(bulletin_included);")
 
         # Migration dynamique pour la table sources
         cursor.execute("PRAGMA table_info(sources)")
@@ -424,6 +433,40 @@ def init_db():
                 INSERT OR IGNORE INTO entity_aliases (canonical_name, alias, category, color)
                 VALUES (?, ?, ?, ?)
             """, (ea["canonical_name"], ea["alias"], ea["category"], ea["color"]))
+
+        # 8c. Tables Revue de Presse SDAT & Historique des Éditions (Phase V5)
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS bulletin_editions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ref_code TEXT NOT NULL UNIQUE,
+                edition TEXT NOT NULL,
+                edition_date TEXT NOT NULL,
+                period_filter TEXT DEFAULT 'all',
+                density_mode TEXT DEFAULT 'complet',
+                chief_note TEXT DEFAULT '',
+                articles_count INTEGER DEFAULT 0,
+                snapshot_json TEXT NOT NULL,
+                docx_path TEXT NULL,
+                created_at TEXT DEFAULT (datetime('now'))
+            );
+        """)
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_bulletin_editions_date ON bulletin_editions(edition_date DESC);")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_bulletin_editions_ref ON bulletin_editions(ref_code);")
+
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS bulletin_drafts (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                edition TEXT DEFAULT 'matin',
+                period_filter TEXT DEFAULT 'all',
+                density_mode TEXT DEFAULT 'complet',
+                chief_note TEXT DEFAULT '',
+                updated_at TEXT DEFAULT (datetime('now'))
+            );
+        """)
+        cursor.execute("""
+            INSERT OR IGNORE INTO bulletin_drafts (id, edition, period_filter, density_mode, chief_note)
+            VALUES (1, 'matin', 'all', 'complet', '')
+        """)
 
         # 9. Moteur de Recherche Plein Texte SQLite FTS5 (Enrichi avec title_fr et content_fr)
         cursor.execute("PRAGMA table_info(articles_fts)")
@@ -964,5 +1007,141 @@ def delete_entity_alias(alias_id: int) -> bool:
         cursor.execute("DELETE FROM entity_aliases WHERE id = ?", (alias_id,))
         conn.commit()
         return cursor.rowcount > 0
+
+
+# -------------------------------------------------------------
+# REVUE DE PRESSE SDAT : BROUILLON & ARCHIVAGE (PHASE V5)
+# -------------------------------------------------------------
+
+def save_bulletin_draft(edition: str = "matin", period_filter: str = "all", density_mode: str = "complet", chief_note: str = "") -> dict:
+    """Enregistre ou met à jour les paramètres du brouillon de travail de la revue de presse (Chef de quart)."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+            INSERT INTO bulletin_drafts (id, edition, period_filter, density_mode, chief_note, updated_at)
+            VALUES (1, ?, ?, ?, ?, datetime('now'))
+            ON CONFLICT(id) DO UPDATE SET
+                edition = excluded.edition,
+                period_filter = excluded.period_filter,
+                density_mode = excluded.density_mode,
+                chief_note = excluded.chief_note,
+                updated_at = datetime('now');
+        """, (edition, period_filter, density_mode, chief_note))
+        conn.commit()
+        return {
+            "id": 1,
+            "edition": edition,
+            "period_filter": period_filter,
+            "density_mode": density_mode,
+            "chief_note": chief_note
+        }
+
+
+def get_bulletin_draft() -> dict:
+    """Récupère les paramètres du brouillon actuel de la revue de presse."""
+    with get_db_connection() as conn:
+        row = conn.execute("""
+            SELECT id, edition, period_filter, density_mode, chief_note, updated_at
+            FROM bulletin_drafts
+            WHERE id = 1
+        """).fetchone()
+        if row:
+            return dict(row)
+        return {
+            "id": 1,
+            "edition": "matin",
+            "period_filter": "all",
+            "density_mode": "complet",
+            "chief_note": "",
+            "updated_at": None
+        }
+
+
+def archive_bulletin_edition(
+    ref_code: str,
+    edition: str,
+    edition_date: str,
+    period_filter: str,
+    density_mode: str,
+    chief_note: str,
+    articles_count: int,
+    snapshot_json: str,
+    docx_path: str = ""
+) -> dict:
+    """Archive de façon immuable une édition publiée de la Revue de Presse SDAT."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+            INSERT INTO bulletin_editions (
+                ref_code, edition, edition_date, period_filter, density_mode,
+                chief_note, articles_count, snapshot_json, docx_path, created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+        """, (
+            ref_code, edition, edition_date, period_filter, density_mode,
+            chief_note, articles_count, snapshot_json, docx_path
+        ))
+        new_id = cursor.lastrowid
+        conn.commit()
+        return {
+            "id": new_id,
+            "ref_code": ref_code,
+            "edition": edition,
+            "edition_date": edition_date,
+            "period_filter": period_filter,
+            "density_mode": density_mode,
+            "chief_note": chief_note,
+            "articles_count": articles_count,
+            "docx_path": docx_path
+        }
+
+
+def get_archived_bulletins(limit: int = 50) -> list:
+    """Retourne la liste des revues de presse archivées (sans le lourd snapshot_json pour la vitesse)."""
+    with get_db_connection() as conn:
+        rows = conn.execute("""
+            SELECT id, ref_code, edition, edition_date, period_filter, density_mode,
+                   chief_note, articles_count, docx_path, created_at
+            FROM bulletin_editions
+            ORDER BY id DESC
+            LIMIT ?
+        """, (limit,)).fetchall()
+        return [dict(r) for r in rows]
+
+
+def get_archived_bulletin_by_id(edition_id: int) -> Optional[dict]:
+    """Récupère une revue de presse archivée complète par son ID, y compris son snapshot_json."""
+    with get_db_connection() as conn:
+        row = conn.execute("""
+            SELECT id, ref_code, edition, edition_date, period_filter, density_mode,
+                   chief_note, articles_count, snapshot_json, docx_path, created_at
+            FROM bulletin_editions
+            WHERE id = ?
+        """, (edition_id,)).fetchone()
+        if row:
+            return dict(row)
+        return None
+
+
+def delete_archived_bulletin(edition_id: int) -> bool:
+    """Supprime une archive de revue de presse et son fichier .docx associé le cas échéant."""
+    archive = get_archived_bulletin_by_id(edition_id)
+    if not archive:
+        return False
+
+    docx_path = archive.get("docx_path")
+    if docx_path and os.path.exists(docx_path):
+        try:
+            os.remove(docx_path)
+            logger.info(f"Fichier docx archivé supprimé : {docx_path}")
+        except Exception as e:
+            logger.warning(f"Impossible de supprimer le fichier docx archivé {docx_path}: {e}")
+
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("DELETE FROM bulletin_editions WHERE id = ?", (edition_id,))
+        conn.commit()
+        return cursor.rowcount > 0
+
 
 
