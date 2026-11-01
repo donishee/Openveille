@@ -1506,13 +1506,13 @@ document.addEventListener("DOMContentLoaded", () => {
         if (state.keywordId && state.sourceId) {
           const kw = state.keywords.find(k => String(k.id) === String(state.keywordId));
           const src = state.sources.find(s => String(s.id) === String(state.sourceId));
-          emptyDesc.innerHTML = `Aucune dépêche trouvée pour le croisement du sujet <strong>${kw ? kw.term : ''}</strong> et du média <strong>${src ? src.name : ''}</strong> sur cette période.<br><span style="font-size:0.85rem; color:var(--text-muted);">Astuce : Cliquez sur « Tout effacer » pour voir toutes les dépêches de cette source ou de ce sujet.</span>`;
+          emptyDesc.innerHTML = `Aucune dépêche trouvée pour le croisement du sujet <strong>${kw ? escapeHtml(kw.term) : ''}</strong> et du média <strong>${src ? escapeHtml(src.name) : ''}</strong> sur cette période.<br><span style="font-size:0.85rem; color:var(--text-muted);">Astuce : Cliquez sur « Tout effacer » pour voir toutes les dépêches de cette source ou de ce sujet.</span>`;
         } else if (state.sourceId) {
           const src = state.sources.find(s => String(s.id) === String(state.sourceId));
-          emptyDesc.innerHTML = `Aucune dépêche récente trouvée pour le média <strong>${src ? src.name : ''}</strong> sur la période sélectionnée (${state.period}).`;
+          emptyDesc.innerHTML = `Aucune dépêche récente trouvée pour le média <strong>${src ? escapeHtml(src.name) : ''}</strong> sur la période sélectionnée (${escapeHtml(state.period)}).`;
         } else if (state.keywordId) {
           const kw = state.keywords.find(k => String(k.id) === String(state.keywordId));
-          emptyDesc.innerHTML = `Aucune actualité récente trouvée pour le sujet <strong>${kw ? kw.term : ''}</strong> sur la période sélectionnée (${state.period}).`;
+          emptyDesc.innerHTML = `Aucune actualité récente trouvée pour le sujet <strong>${kw ? escapeHtml(kw.term) : ''}</strong> sur la période sélectionnée (${escapeHtml(state.period)}).`;
         } else {
           emptyDesc.textContent = "Aucun article ne correspond à votre combinaison de filtres temporels et de mots-clés.";
         }
@@ -3003,7 +3003,7 @@ document.addEventListener("DOMContentLoaded", () => {
         const btn = document.createElement("button");
         const isAssigned = artTagIds.has(t.id);
         btn.className = `btn-assign-tag-item ${isAssigned ? "assigned" : ""}`;
-        btn.innerHTML = `<span style="width: 8px; height: 8px; border-radius: 50%; background: ${t.color || '#3b82f6'};"></span> #${t.name} ${isAssigned ? "✓" : ""}`;
+        btn.innerHTML = `<span style="width: 8px; height: 8px; border-radius: 50%; background: ${escapeHtml(t.color || '#3b82f6')};"></span> #${escapeHtml(t.name)} ${isAssigned ? "✓" : ""}`;
 
         btn.addEventListener("click", async () => {
           btn.disabled = true;
@@ -4147,7 +4147,7 @@ document.addEventListener("DOMContentLoaded", () => {
       tdStatus.appendChild(toggleBtn);
 
       const tdName = document.createElement("td");
-      tdName.innerHTML = `<strong>${rule.name}</strong>`;
+      tdName.innerHTML = `<strong>${escapeHtml(rule.name)}</strong>`;
 
       const tdCriteria = document.createElement("td");
       try {
@@ -5053,7 +5053,7 @@ document.addEventListener("DOMContentLoaded", () => {
             const dtStr = item.published_at ? item.published_at.slice(0, 10) : "";
             const eng = (item.engine || "google").toLowerCase();
             const engLabels = { google: "G News", bing: "Bing", yahoo: "Yahoo" };
-            metaEl.innerHTML = `<span class="preview-item-source">${item.source_name}</span> <span class="badge-engine badge-engine-${eng}">${engLabels[eng] || eng}</span> • <span class="preview-item-date">${dtStr}</span>`;
+            metaEl.innerHTML = `<span class="preview-item-source">${escapeHtml(item.source_name)}</span> <span class="badge-engine badge-engine-${escapeHtml(eng)}">${escapeHtml(engLabels[eng] || eng)}</span> • <span class="preview-item-date">${escapeHtml(dtStr)}</span>`;
 
             itemDiv.appendChild(titleEl);
             itemDiv.appendChild(metaEl);
@@ -6105,12 +6105,12 @@ document.addEventListener("DOMContentLoaded", () => {
           ? `<span class="badge-quality-ok">📸 JPEG</span>` 
           : `<span class="badge-quality-warn">☁️ Distant</span>`;
         const natoBadge = art.reliability_score 
-          ? `<span class="badge-nato-score">Cote: ${art.reliability_score}</span>` 
+          ? `<span class="badge-nato-score">Cote: ${escapeHtml(art.reliability_score)}</span>` 
           : "";
 
         metaDiv.innerHTML = `
-          <span>${art.source_name}</span> &bull; 
-          <span>${pubDate}</span> &bull; 
+          <span>${escapeHtml(art.source_name)}</span> &bull; 
+          <span>${escapeHtml(pubDate)}</span> &bull; 
           ${fulltextBadge}
           ${transBadge}
           ${mediaBadge}
@@ -6124,7 +6124,7 @@ document.addEventListener("DOMContentLoaded", () => {
         if (art.duplicate_warning_with) {
           const dupBanner = document.createElement("div");
           dupBanner.className = "duplicate-warning-banner";
-          dupBanner.innerHTML = `⚠️ Recoupement / doublon thématique détecté avec : <em>${art.duplicate_warning_with}</em>`;
+          dupBanner.innerHTML = `⚠️ Recoupement / doublon thématique détecté avec : <em>${escapeHtml(art.duplicate_warning_with)}</em>`;
           mainDiv.appendChild(dupBanner);
         }
 
@@ -6624,7 +6624,7 @@ document.addEventListener("DOMContentLoaded", () => {
       row.style.cssText = "padding: 7px 8px; border-radius: 6px; cursor: pointer; margin-bottom: 6px; background: rgba(30, 41, 59, 0.5); transition: background 0.15s;";
       row.innerHTML = `
         <div style="display: flex; justify-content: space-between; font-size: 0.82rem; font-weight: 600; color: #f1f5f9; margin-bottom: 4px;">
-          <span>${th.name}</span>
+          <span>${escapeHtml(th.name)}</span>
           <span style="color: #93c5fd;"><strong>${th.count_24h || 0}</strong> (24h) &bull; <small style="color:#64748b;">${th.articles_count || 0} tot.</small></span>
         </div>
         <div style="height: 5px; background: #1e293b; border-radius: 3px; overflow: hidden;">
@@ -6652,7 +6652,7 @@ document.addEventListener("DOMContentLoaded", () => {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.style.cssText = `background: ${ent.color || "#3b82f6"}22; border: 1px solid ${ent.color || "#3b82f6"}88; color: #f8fafc; border-radius: 999px; padding: 5px 11px; font-size: 0.78rem; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 6px;`;
-      btn.innerHTML = `<span>⚡ ${ent.name}</span><span style="background:${ent.color || "#3b82f6"}; color:#fff; border-radius:999px; padding:1px 6px; font-size:0.7rem;">${ent.count}</span>`;
+      btn.innerHTML = `<span>⚡ ${escapeHtml(ent.name)}</span><span style="background:${escapeHtml(ent.color || "#3b82f6")}; color:#fff; border-radius:999px; padding:1px 6px; font-size:0.7rem;">${escapeHtml(ent.count)}</span>`;
       btn.addEventListener("click", () => {
         sitrepModal.style.display = "none";
         const qTerm = ent.name.includes("/") ? ent.name.split("/")[0].trim() : ent.name;
@@ -6778,11 +6778,11 @@ document.addEventListener("DOMContentLoaded", () => {
       row.style.cssText = "padding: 7px 10px; border-bottom: 1px solid rgba(148, 163, 184, 0.1); cursor: pointer; display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 0.82rem;";
       row.innerHTML = `
         <div style="color: #f1f5f9;">
-          <span style="background:${al.tag_color || '#ef4444'}; color:#fff; border-radius:4px; padding:1px 6px; font-size:0.7rem; font-weight:700; margin-right:6px;">#${al.tag_name}</span>
-          <strong>${al.title_fr || al.title}</strong>
-          <span style="color:#94a3b8; font-size:0.75rem;"> — ${al.source_name || 'OSINT'}</span>
+          <span style="background:${escapeHtml(al.tag_color || '#ef4444')}; color:#fff; border-radius:4px; padding:1px 6px; font-size:0.7rem; font-weight:700; margin-right:6px;">#${escapeHtml(al.tag_name)}</span>
+          <strong>${escapeHtml(al.title_fr || al.title)}</strong>
+          <span style="color:#94a3b8; font-size:0.75rem;"> — ${escapeHtml(al.source_name || 'OSINT')}</span>
         </div>
-        <span style="color:#64748b; font-size:0.74rem; white-space:nowrap;">${al.published_relative || ""}</span>
+        <span style="color:#64748b; font-size:0.74rem; white-space:nowrap;">${escapeHtml(al.published_relative || "")}</span>
       `;
       row.addEventListener("click", () => {
         sitrepModal.style.display = "none";

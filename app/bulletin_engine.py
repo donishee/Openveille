@@ -5,6 +5,7 @@ Prend en charge :
 2. L'aperçu et l'export PDF (via vue d'impression A4 haute fidélité Jinja2)
 """
 
+import html as html_lib
 import io
 import os
 import json
@@ -68,6 +69,16 @@ def get_article_local_image_url(local_img: Optional[str]) -> Optional[str]:
     if os.path.exists(abs_path) and os.path.getsize(abs_path) > 500:
         return f"/media/{filename}"
     return None
+
+
+def safe_html_url(url: Optional[str]) -> str:
+    """Garantit qu'une URL est saine contre les injections javascript: et caractères spéciaux."""
+    if not url or not isinstance(url, str):
+        return "#"
+    clean = url.strip()
+    if clean.startswith(("http://", "https://", "/media/")):
+        return html_lib.escape(clean, quote=True)
+    return "#"
 
 
 def normalize_rubrique(name: Optional[str], keyword_term: Optional[str] = None) -> str:
@@ -497,7 +508,7 @@ def generate_sdat_bulletin_docx(
     # Regroupement par rubriques
     rubriques_dict: Dict[str, List[Dict[str, Any]]] = {rub: [] for rub in SDAT_RUBRIQUES}
     for art in articles:
-        if "sdat_rubrique" not in art or not art["sdat_rubrique"]:
+        if "sdat_rubrique" not in art or not art["sdat_rubrique"] or art["sdat_rubrique"] not in SDAT_RUBRIQUES:
             art["sdat_rubrique"] = normalize_rubrique(art.get("sdat_rubrique"), art.get("keyword_term"))
         if "display_title" not in art:
             art["display_title"] = art.get("bulletin_title_override") or art.get("title_fr") or art.get("title", "")
@@ -686,7 +697,7 @@ def render_sdat_bulletin_html(
 
     rubriques_dict: Dict[str, List[Dict[str, Any]]] = {rub: [] for rub in SDAT_RUBRIQUES}
     for art in articles:
-        if "sdat_rubrique" not in art or not art["sdat_rubrique"]:
+        if "sdat_rubrique" not in art or not art["sdat_rubrique"] or art["sdat_rubrique"] not in SDAT_RUBRIQUES:
             art["sdat_rubrique"] = normalize_rubrique(art.get("sdat_rubrique"), art.get("keyword_term"))
         if "display_title" not in art:
             art["display_title"] = art.get("bulletin_title_override") or art.get("title_fr") or art.get("title", "")
@@ -704,7 +715,7 @@ def render_sdat_bulletin_html(
     alerts_html = ""
     if alerts:
         al_items = "".join([
-            f'<li style="margin:3px 0;"><strong>[{a.get("sdat_rubrique", "SDAT")}]</strong> {a["display_title"]} <span style="color:#64748b;">({a["source_name"]}{" &bull; Cote " + a["reliability_score"] if a.get("reliability_score") else ""})</span></li>'
+            f'<li style="margin:3px 0;"><strong>[{html_lib.escape(a.get("sdat_rubrique", "SDAT"))}]</strong> {html_lib.escape(a.get("display_title") or "")} <span style="color:#64748b;">({html_lib.escape(a.get("source_name") or "")}{" &bull; Cote " + html_lib.escape(a["reliability_score"]) if a.get("reliability_score") else ""})</span></li>'
             for a in alerts
         ])
         alerts_html = f"""
@@ -726,7 +737,7 @@ def render_sdat_bulletin_html(
         🎙️ Point de Situation du Chef de Quart
       </div>
       <div style="font-size:13px;font-style:italic;color:#0f172a;line-height:1.5;">
-        "{chief_note.strip()}"
+        "{html_lib.escape(chief_note.strip())}"
       </div>
     </div>"""
 
@@ -735,18 +746,18 @@ def render_sdat_bulletin_html(
     for idx, a in enumerate(articles, 1):
         rub_short = a.get("sdat_rubrique", "").split("&")[0].strip()
         bg_tr = "#f8fafc" if idx % 2 == 0 else "#ffffff"
-        score_badge = f'<span style="background:#1e3a8a;color:#fff;font-weight:800;padding:1px 6px;border-radius:3px;font-size:10.5px;">{a["reliability_score"]}</span>' if a.get("reliability_score") else "—"
+        score_badge = f'<span style="background:#1e3a8a;color:#fff;font-weight:800;padding:1px 6px;border-radius:3px;font-size:10.5px;">{html_lib.escape(a["reliability_score"])}</span>' if a.get("reliability_score") else "—"
         p_date = (a.get("published_at") or "")[:10]
         summary_table_rows += f"""
         <tr style="background:{bg_tr};">
           <td style="padding:6px 8px;text-align:center;font-weight:700;border:1px solid #e2e8f0;font-size:11px;">{idx}</td>
-          <td style="padding:6px 8px;font-weight:700;color:#1e3a8a;border:1px solid #e2e8f0;font-size:11px;">{rub_short}</td>
-          <td style="padding:6px 8px;color:#0f172a;border:1px solid #e2e8f0;font-size:11.5px;font-weight:600;">{a['display_title']}</td>
-          <td style="padding:6px 8px;color:#475569;border:1px solid #e2e8f0;font-size:10.5px;">{a['source_name']}<br><span style="color:#94a3b8;">{p_date}</span></td>
+          <td style="padding:6px 8px;font-weight:700;color:#1e3a8a;border:1px solid #e2e8f0;font-size:11px;">{html_lib.escape(rub_short)}</td>
+          <td style="padding:6px 8px;color:#0f172a;border:1px solid #e2e8f0;font-size:11.5px;font-weight:600;">{html_lib.escape(a.get('display_title') or '')}</td>
+          <td style="padding:6px 8px;color:#475569;border:1px solid #e2e8f0;font-size:10.5px;">{html_lib.escape(a.get('source_name') or '')}<br><span style="color:#94a3b8;">{html_lib.escape(p_date)}</span></td>
           <td style="padding:6px 8px;text-align:center;border:1px solid #e2e8f0;">{score_badge}</td>
         </tr>"""
 
-    html = f"""<!DOCTYPE html>
+    out_html = f"""<!DOCTYPE html>
 <html lang="fr">
 <head>
   <meta charset="UTF-8">
@@ -978,8 +989,8 @@ def render_sdat_bulletin_html(
         if not rub_articles:
             continue
         has_content = True
-        html += f"""
-    <div class="rubrique-banner">{rub_index}. {rub_name}</div>
+        out_html += f"""
+    <div class="rubrique-banner">{rub_index}. {html_lib.escape(rub_name)}</div>
 """
         for art in rub_articles:
             st_label = SOURCE_TYPE_LABELS.get(art.get("source_type", ""), "Presse")
@@ -988,40 +999,41 @@ def render_sdat_bulletin_html(
             img_html = ""
             if density_mode != "executif":
                 if local_url:
-                    img_html = f'<div class="article-image-wrap"><img src="{local_url}" alt="Illustration"></div>'
+                    img_html = f'<div class="article-image-wrap"><img src="{safe_html_url(local_url)}" alt="Illustration"></div>'
                 elif is_valid_http_image_url(art.get("image_url")):
                     clean_url = art["image_url"].strip()
-                    img_html = f'<div class="article-image-wrap"><img src="{clean_url}" alt="Illustration"></div>'
+                    img_html = f'<div class="article-image-wrap"><img src="{safe_html_url(clean_url)}" alt="Illustration"></div>'
 
             # Recoupement multi-sources
             corrob_html = ""
             if art.get("corroborated_sources"):
                 sources_str = ", ".join(art["corroborated_sources"])
-                corrob_html = f'<div style="font-size:11px;font-weight:700;color:#166534;background:#f0fdf4;border-left:3px solid:#22c55e;padding:3px 8px;border-radius:3px;margin:4px 0 8px 0;">🔗 Recoupement multi-sources : couvert également par {sources_str}</div>'
+                corrob_html = f'<div style="font-size:11px;font-weight:700;color:#166534;background:#f0fdf4;border-left:3px solid:#22c55e;padding:3px 8px;border-radius:3px;margin:4px 0 8px 0;">🔗 Recoupement multi-sources : couvert également par {html_lib.escape(sources_str)}</div>'
 
             body_html = ""
             body = (art.get("display_content") or "").strip()
             if body:
                 paragraphs = [p.strip() for p in body.split("\n") if p.strip()]
                 limit_p = 2 if density_mode == "executif" else 6
-                body_html = "".join([f"<p>{p}</p>" for p in paragraphs[:limit_p]])
+                body_html = "".join([f"<p>{html_lib.escape(p)}</p>" for p in paragraphs[:limit_p]])
 
             analyst_note = (art.get("analyst_note") or "").strip()
             rel_score = (art.get("reliability_score") or "").strip()
             note_html = ""
             if analyst_note or rel_score:
-                score_badge = f'<span style="background:#1e3a8a;color:#fff;padding:1px 7px;border-radius:4px;font-size:10.5px;margin-left:6px;">Cotation OTAN : {rel_score}</span>' if rel_score else ""
+                score_badge = f'<span style="background:#1e3a8a;color:#fff;padding:1px 7px;border-radius:4px;font-size:10.5px;margin-left:6px;">Cotation OTAN : {html_lib.escape(rel_score)}</span>' if rel_score else ""
                 note_html = f"""
       <div style="margin-top:10px;background:#eff6ff;border-left:4px solid #1d4ed8;padding:8px 12px;border-radius:4px;font-size:12px;color:#1e293b;">
         <div style="font-weight:800;color:#1e3a8a;margin-bottom:2px;">💡 Commentaire d'Analyse SDAT {score_badge}</div>
-        <div style="font-style:italic;">{analyst_note or "Cotation opérationnelle enregistrée."}</div>
+        <div style="font-style:italic;">{html_lib.escape(analyst_note) if analyst_note else "Cotation opérationnelle enregistrée."}</div>
       </div>"""
 
-            html += f"""
+            safe_url = safe_html_url(art.get("url"))
+            out_html += f"""
     <article class="article-entry">
-      <h2 class="article-title">{art['display_title']}</h2>
+      <h2 class="article-title">{html_lib.escape(art.get('display_title') or '')}</h2>
       <div class="article-meta">
-        Source : <strong>{art['source_name']}</strong> ({st_label}) &bull; Date : {pub_date} &bull; <a href="{art['url']}" target="_blank" rel="noopener">Lien d'origine</a>
+        Source : <strong>{html_lib.escape(art.get('source_name') or '')}</strong> ({html_lib.escape(st_label)}) &bull; Date : {html_lib.escape(pub_date)} &bull; <a href="{safe_url}" target="_blank" rel="noopener noreferrer">Lien d'origine</a>
       </div>
       {corrob_html}
       {img_html}
@@ -1032,13 +1044,13 @@ def render_sdat_bulletin_html(
 """
 
     if not has_content:
-        html += """
+        out_html += """
     <p style="text-align: center; color: #64748b; padding: 40px 0;">
       Aucune dépêche n'a été marquée comme retenue pour cette édition.
     </p>
 """
 
-    html += f"""
+    out_html += f"""
     <div style="margin-top:32px;border-top:1px dashed #94a3b8;padding-top:14px;display:flex;justify-content:space-between;font-size:11px;color:#64748b;">
       <div>
         Édition souveraine OpenVeille Desk &bull; Cellule SDAT<br>
@@ -1053,7 +1065,7 @@ def render_sdat_bulletin_html(
 </body>
 </html>
 """
-    return html
+    return out_html
 
 
 def generate_bulletin_messaging_summary(
@@ -1096,7 +1108,7 @@ def generate_bulletin_messaging_summary(
     # Regroupement par rubriques
     rubriques_dict: Dict[str, List[Dict[str, Any]]] = {rub: [] for rub in SDAT_RUBRIQUES}
     for art in articles:
-        if "sdat_rubrique" not in art or not art["sdat_rubrique"]:
+        if "sdat_rubrique" not in art or not art["sdat_rubrique"] or art["sdat_rubrique"] not in SDAT_RUBRIQUES:
             art["sdat_rubrique"] = normalize_rubrique(art.get("sdat_rubrique"), art.get("keyword_term"))
         if "display_title" not in art:
             art["display_title"] = art.get("bulletin_title_override") or art.get("title_fr") or art.get("title", "")
@@ -1245,10 +1257,11 @@ def render_single_article_fiche_html(article_id: int) -> str:
     if tags:
         badges = []
         for tg in tags:
-            c = tg.get("color") or "#3b82f6"
-            txt = f"#{tg.get('name')}"
+            c = html_lib.escape(tg.get("color") or "#3b82f6", quote=True)
+            t_name = html_lib.escape(tg.get("name") or "")
+            txt = f"#{t_name}"
             if tg.get("matched_term"):
-                txt += f" (⚡ {tg.get('matched_term')})"
+                txt += f" (⚡ {html_lib.escape(tg.get('matched_term'))})"
             badges.append(f'<span style="background:{c};color:#fff;padding:2px 8px;border-radius:10px;font-size:11px;font-weight:700;margin-right:6px;">{txt}</span>')
         tags_html = " ".join(badges)
 
@@ -1257,35 +1270,43 @@ def render_single_article_fiche_html(article_id: int) -> str:
     if entities:
         badges = []
         for e in entities[:6]:
-            c = e.get("color") or "#475569"
-            badges.append(f'<span style="background:#e2e8f0;color:#0f172a;border-left:3px solid {c};padding:2px 7px;border-radius:3px;font-size:11px;font-weight:600;margin-right:4px;">{e.get("name")}</span>')
+            c = html_lib.escape(e.get("color") or "#475569", quote=True)
+            e_name = html_lib.escape(e.get("name") or "")
+            badges.append(f'<span style="background:#e2e8f0;color:#0f172a;border-left:3px solid {c};padding:2px 7px;border-radius:3px;font-size:11px;font-weight:600;margin-right:4px;">{e_name}</span>')
         ents_html = " ".join(badges)
 
     # Image
     img_html = ""
     local_url = get_article_local_image_url(art.get("local_image_path"))
     if local_url:
-        img_html = f'<div style="text-align:center;margin:14px 0;"><img src="{local_url}" style="max-height:220px;max-width:100%;border-radius:6px;border:1px solid #cbd5e1;" alt="Illustration"></div>'
+        img_html = f'<div style="text-align:center;margin:14px 0;"><img src="{safe_html_url(local_url)}" style="max-height:220px;max-width:100%;border-radius:6px;border:1px solid #cbd5e1;" alt="Illustration"></div>'
     elif is_valid_http_image_url(art.get("image_url")):
         clean_url = art["image_url"].strip()
-        img_html = f'<div style="text-align:center;margin:14px 0;"><img src="{clean_url}" style="max-height:220px;max-width:100%;border-radius:6px;border:1px solid #cbd5e1;" alt="Illustration"></div>'
+        img_html = f'<div style="text-align:center;margin:14px 0;"><img src="{safe_html_url(clean_url)}" style="max-height:220px;max-width:100%;border-radius:6px;border:1px solid #cbd5e1;" alt="Illustration"></div>'
 
     # Paragraphes du corps
     body = (art.get("display_content") or "").strip()
     body_paragraphs = ""
     if body:
         paragraphs = [p.strip() for p in body.split("\n") if p.strip()]
-        body_paragraphs = "".join([f'<p style="margin:8px 0;line-height:1.6;font-size:13.5px;text-align:justify;color:#1e293b;">{p}</p>' for p in paragraphs[:12]])
+        body_paragraphs = "".join([f'<p style="margin:8px 0;line-height:1.6;font-size:13.5px;text-align:justify;color:#1e293b;">{html_lib.escape(p)}</p>' for p in paragraphs[:12]])
     else:
         body_paragraphs = '<p style="font-style:italic;color:#64748b;">Corps complet non disponible ou en attente d\'aspiration.</p>'
 
     analyst_note = (art.get("analyst_note") or "").strip()
+    safe_url = safe_html_url(art.get("url"))
+    title_escaped = html_lib.escape(art.get("display_title") or "")
+    source_escaped = html_lib.escape(art.get("source_name") or "")
+    rubrique_escaped = html_lib.escape(rubrique)
+    engine_escaped = html_lib.escape(art.get('engine', 'google').upper())
+    pub_date_escaped = html_lib.escape(pub_date)
+    st_label_escaped = html_lib.escape(st_label)
 
     return f"""<!DOCTYPE html>
 <html lang="fr">
 <head>
   <meta charset="utf-8">
-  <title>Fiche SDAT #{art['id']:06d} — {art['display_title'][:60]}</title>
+  <title>Fiche SDAT #{art['id']:06d} — {title_escaped[:60]}</title>
   <style>
     @page {{
       size: A4;
@@ -1462,10 +1483,10 @@ def render_single_article_fiche_html(article_id: int) -> str:
     </table>
 
     <div style="font-size: 11.5px; font-weight: 800; color: #1e3a8a; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 4px;">
-      Théâtre : {rubrique}
+      Théâtre : {rubrique_escaped}
     </div>
     <h1 style="font-size: 20px; font-weight: 900; line-height: 1.3; color: #0f172a; margin: 0 0 10px 0;">
-      {art['display_title']}
+      {title_escaped}
     </h1>
 
     <div style="margin-bottom: 12px;">
@@ -1473,10 +1494,10 @@ def render_single_article_fiche_html(article_id: int) -> str:
     </div>
 
     <div class="grid-meta">
-      <div class="meta-item"><strong>Source :</strong> {art['source_name']} ({st_label})</div>
-      <div class="meta-item"><strong>Horodatage source :</strong> {pub_date}</div>
-      <div class="meta-item"><strong>Moteur d'acquisition :</strong> {art.get('engine', 'google').upper()}</div>
-      <div class="meta-item"><strong>Lien d'origine :</strong> <a href="{art['url']}" target="_blank" rel="noopener" style="color:#2563eb;text-decoration:none;">Accéder à la publication &rarr;</a></div>
+      <div class="meta-item"><strong>Source :</strong> {source_escaped} ({st_label_escaped})</div>
+      <div class="meta-item"><strong>Horodatage source :</strong> {pub_date_escaped}</div>
+      <div class="meta-item"><strong>Moteur d'acquisition :</strong> {engine_escaped}</div>
+      <div class="meta-item"><strong>Lien d'origine :</strong> <a href="{safe_url}" target="_blank" rel="noopener noreferrer" style="color:#2563eb;text-decoration:none;">Accéder à la publication &rarr;</a></div>
       <div class="meta-item" style="grid-column: span 2;"><strong>Entités clés :</strong> {ents_html or "Non spécifiées"}</div>
     </div>
 
@@ -1487,12 +1508,12 @@ def render_single_article_fiche_html(article_id: int) -> str:
             Cotation Renseignement OTAN (Standard STANAG 2022) :
           </span>
           <span style="display:inline-block;background:#1e3a8a;color:#fff;font-weight:900;font-size:13px;padding:2px 8px;border-radius:4px;margin-left:6px;">
-            {score or "NON COTÉ"}
+            {html_lib.escape(score) if score else "NON COTÉ"}
           </span>
         </div>
       </div>
       <div style="font-size:11.5px;color:#334155;margin-top:4px;">
-        {score_desc or "Aucune cotation d'indice n'a encore été attribuée à cette source."}
+        {html_lib.escape(score_desc) if score_desc else "Aucune cotation d'indice n'a encore été attribuée à cette source."}
       </div>
     </div>
 
@@ -1501,7 +1522,7 @@ def render_single_article_fiche_html(article_id: int) -> str:
         📝 Évaluation Analytique &amp; Synthèse de l'Officier de Veille
       </div>
       <div style="font-size:13.5px;color:#1c1917;line-height:1.5;">
-        {analyst_note or "<em>Aucune observation particulière consignée par l'analyste.</em>"}
+        {html_lib.escape(analyst_note) if analyst_note else "<em>Aucune observation particulière consignée par l'analyste.</em>"}
       </div>
     </div>
 

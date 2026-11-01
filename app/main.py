@@ -174,10 +174,14 @@ app = FastAPI(
     lifespan=lifespan
 )
 
-# Sécurité & CORS : autorise les requêtes réseau privé Tailscale
+# Sécurité & CORS : autorise uniquement Localhost, réseau privé Tailscale et sous-réseaux locaux
+CORS_ORIGIN_REGEX = r"^https?://(localhost|127\.0\.0\.1|100\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3})(:\d+)?$"
+extra_cors_origins = [o.strip() for o in os.environ.get("ALLOWED_ORIGINS", "").split(",") if o.strip()]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=extra_cors_origins if extra_cors_origins else [],
+    allow_origin_regex=CORS_ORIGIN_REGEX,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["*"],
