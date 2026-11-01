@@ -552,6 +552,26 @@
             <textarea id="readerAnalystNoteInput" rows="2" placeholder="Saisissez votre commentaire opérationnel (ex: Impact sécuritaire sur le corridor RN1, à croiser avec...)..." style="width: 100%; box-sizing: border-box; background: rgba(15, 23, 42, 0.75); color: #f1f5f9; border: 1px solid #334155; border-radius: 6px; padding: 8px 10px; font-size: 0.84rem; font-family: inherit; resize: vertical;"></textarea>
           </div>
 
+          <!-- Encart Recoupement Multi-Sources (Story Clustering) -->
+          <div id="readerPaneCorroborationBox" class="reader-corroboration-box" style="display: none;">
+            <div class="reader-corroboration-header" id="readerCorrobHeader">
+              <div class="reader-corrob-header-left">
+                <span class="corrob-badge-icon">🔗</span>
+                <span class="corrob-header-title">Recoupement Multi-Sources</span>
+                <span class="corrob-counter-pill" id="readerCorrobCount">0 médias</span>
+              </div>
+              <button type="button" class="btn-toggle-corrob" id="btnToggleCorrobList" title="Déplier / Réduire">
+                <span id="corrobToggleIcon">▼</span>
+              </button>
+            </div>
+            <div class="reader-corroboration-desc" id="readerCorrobDesc">
+              Cette information a également été couverte par d'autres rédactions :
+            </div>
+            <div class="reader-corroboration-list" id="readerCorrobList">
+              <!-- Injecté dynamiquement par JS -->
+            </div>
+          </div>
+
           <!-- Texte complet nettoyé -->
           <div class="reader-article-body-text" id="readerPaneBodyText">
             <!-- Paragraphes injectés par JS -->

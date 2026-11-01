@@ -1756,15 +1756,29 @@ async def get_articles(
         for idx_a, it_a in enumerate(items):
             toks_a = item_token_sets[idx_a]
             corroborated_sources = {it_a.get("source_name") or "Presse"}
+            corroborated_articles = []
             if len(toks_a) >= 2:
                 for idx_b, it_b in enumerate(items):
                     if idx_a == idx_b:
                         continue
                     toks_b = item_token_sets[idx_b]
                     if len(toks_a.intersection(toks_b)) >= 3:
-                        corroborated_sources.add(it_b.get("source_name") or "Presse")
+                        s_name = it_b.get("source_name") or "Presse"
+                        corroborated_sources.add(s_name)
+                        corroborated_articles.append({
+                            "id": it_b["id"],
+                            "title": it_b.get("title_fr") or it_b.get("title"),
+                            "source_name": s_name,
+                            "published_at": it_b.get("published_at"),
+                            "published_relative": it_b.get("published_relative") or format_relative_date(it_b.get("published_at", "")),
+                            "url": it_b.get("url"),
+                            "engine": it_b.get("engine", "google"),
+                            "is_read": it_b.get("is_read", 0),
+                            "is_bookmarked": it_b.get("is_bookmarked", 0)
+                        })
             it_a["corroborated_count"] = len(corroborated_sources)
             it_a["corroborated_sources"] = sorted(list(corroborated_sources))
+            it_a["corroborated_articles"] = corroborated_articles
 
         if corroborated_only:
             items = [it for it in items if it.get("corroborated_count", 1) >= 2]
@@ -1819,6 +1833,47 @@ async def get_article_detail(article_id: int):
             ORDER BY t.name ASC
         """, (article_id,)).fetchall()
         article["tags"] = [dict(t) for t in tags_rows]
+
+        # Recherche des articles recoupés (Story Clustering multi-sources dans la fenêtre +- 48h)
+        _stop_cluster = {"dans", "pour", "avec", "plus", "sont", "cette", "après", "contre", "entre", "vers", "from", "with", "that", "this", "have", "over", "after", "into", "their", "about"}
+        title_for_tokens = (article.get("title_fr") or article.get("title") or "").lower()
+        lead_tokens = {w for w in re.findall(r"[a-z\u00c0-\u017f]{4,}", title_for_tokens) if w not in _stop_cluster}
+
+        corroborated_list = []
+        corroborated_sources_set = {article.get("source_name") or "Presse"}
+        if len(lead_tokens) >= 2:
+            art_pub = article.get("published_at") or datetime.now(timezone.utc).isoformat()
+            cand_rows = conn.execute("""
+                SELECT id, title, title_fr, source_name, published_at, url, engine, is_read, is_bookmarked
+                FROM articles
+                WHERE id != ?
+                  AND published_at >= datetime(?, '-48 hours')
+                  AND published_at <= datetime(?, '+48 hours')
+                ORDER BY published_at DESC
+                LIMIT 300
+            """, (article_id, art_pub, art_pub)).fetchall()
+
+            for c_row in cand_rows:
+                c_title = (c_row["title_fr"] or c_row["title"] or "").lower()
+                c_toks = {w for w in re.findall(r"[a-z\u00c0-\u017f]{4,}", c_title) if w not in _stop_cluster}
+                if len(lead_tokens.intersection(c_toks)) >= 3:
+                    s_name = c_row["source_name"] or "Presse"
+                    corroborated_sources_set.add(s_name)
+                    corroborated_list.append({
+                        "id": c_row["id"],
+                        "title": c_row["title_fr"] or c_row["title"],
+                        "source_name": s_name,
+                        "published_at": c_row["published_at"],
+                        "published_relative": format_relative_date(c_row["published_at"] or ""),
+                        "url": c_row["url"],
+                        "engine": c_row["engine"] or "google",
+                        "is_read": c_row["is_read"],
+                        "is_bookmarked": c_row["is_bookmarked"]
+                    })
+
+        article["corroborated_count"] = len(corroborated_sources_set)
+        article["corroborated_sources"] = sorted(list(corroborated_sources_set))
+        article["corroborated_articles"] = corroborated_list
 
         return article
     finally:
@@ -2290,7 +2345,7 @@ async def get_geopolitical_sitrep(hours: int = Query(24, ge=1, le=168)):
         # 1. Articles de la fenêtre temporelle
         rows = conn.execute(
             """
-            SELECT a.id, a.title, a.title_fr, a.source_name, a.published_at, a.engine,
+            SELECT a.id, a.title, a.title_fr, a.source_name, a.url, a.published_at, a.engine,
                    a.keyword_id, a.keyword_term, a.source_id, a.is_read, a.is_bookmarked,
                    a.detected_entities_json, a.analyst_note, a.reliability_score
             FROM articles a
@@ -2371,6 +2426,20 @@ async def get_geopolitical_sitrep(hours: int = Query(24, ge=1, le=168)):
                     "sources": sorted(list(sources_set)),
                     "keyword_term": it_a.get("keyword_term") or "Régional",
                     "article_ids": [m["id"] for m in members],
+                    "articles": [
+                        {
+                            "id": m["id"],
+                            "title": m.get("title_fr") or m.get("title"),
+                            "source_name": m.get("source_name") or "Presse",
+                            "published_at": m.get("published_at"),
+                            "published_relative": format_relative_date(m.get("published_at", "")),
+                            "url": m.get("url"),
+                            "engine": m.get("engine", "google"),
+                            "is_read": m.get("is_read", 0),
+                            "is_bookmarked": m.get("is_bookmarked", 0)
+                        }
+                        for m in members
+                    ],
                 })
 
         story_clusters.sort(key=lambda c: (c["sources_count"], c["articles_count"]), reverse=True)

@@ -1654,10 +1654,14 @@ document.addEventListener("DOMContentLoaded", () => {
     // Badge de recoupement multi-sources (Story Clustering)
     if (art.corroborated_count && art.corroborated_count >= 2) {
       const clusterBadge = document.createElement("span");
-      clusterBadge.className = "badge-sanctuarized";
-      clusterBadge.style.cssText = "background: rgba(16, 185, 129, 0.9); color: #fff; font-weight: 700; margin-left: 4px;";
+      clusterBadge.className = "badge-sanctuarized badge-cluster-interactive";
+      clusterBadge.style.cssText = "background: rgba(16, 185, 129, 0.9); color: #fff; font-weight: 700; margin-left: 4px; cursor: pointer;";
       clusterBadge.textContent = `🔗 ${art.corroborated_count} sources`;
-      clusterBadge.title = `Information recoupée par ${art.corroborated_count} sources distinctes`;
+      clusterBadge.title = `Information recoupée par ${art.corroborated_count} sources distinctes. Cliquer pour voir les dépêches associées.`;
+      clusterBadge.addEventListener("click", (e) => {
+        e.stopPropagation();
+        openReaderPane(art.id, { scrollToCorrob: true });
+      });
       badgeOverlay.appendChild(clusterBadge);
     }
 
@@ -2478,7 +2482,7 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   // Ouverture instantanée et ergonomique de la dépêche dans le volet latéral (3e colonne)
-  async function openReaderPane(articleId) {
+  async function openReaderPane(articleId, options = {}) {
     try {
       stopTextToSpeech();
       const resp = await fetch(`/api/articles/${articleId}`);
@@ -2639,6 +2643,76 @@ document.addEventListener("DOMContentLoaded", () => {
         readerAnalystNoteBox.style.display = hasNote ? "block" : "none";
       }
 
+      // Rendu de l'encart Recoupement Multi-Sources (Story Clustering)
+      const corrobBox = document.getElementById("readerPaneCorroborationBox");
+      const corrobList = document.getElementById("readerCorrobList");
+      const corrobCount = document.getElementById("readerCorrobCount");
+      const corrobDesc = document.getElementById("readerCorrobDesc");
+
+      if (corrobBox && corrobList) {
+        corrobList.replaceChildren();
+        const corrobArts = art.corroborated_articles || [];
+        const hasCluster = corrobArts.length > 0;
+
+        if (hasCluster) {
+          corrobBox.style.display = "block";
+          const distinctSources = new Set(corrobArts.map(c => c.source_name || "Presse"));
+          distinctSources.add(art.source_name || "Presse");
+          const totalMedias = distinctSources.size;
+          const totalDepeches = corrobArts.length + 1;
+
+          if (corrobCount) {
+            corrobCount.textContent = `${totalDepeches} dépêches • ${totalMedias} médias`;
+          }
+          if (corrobDesc) {
+            corrobDesc.textContent = `Ce sujet d'actualité a été recoupé et couvert par ${totalMedias} rédactions distinctes :`;
+          }
+
+          corrobArts.forEach(cArt => {
+            const item = document.createElement("div");
+            item.className = "corrob-source-item";
+            const cCleanUrl = getCleanArticleUrl(cArt.url);
+
+            item.innerHTML = `
+              <div class="corrob-source-info">
+                <div class="corrob-source-top">
+                  <span class="corrob-source-name">📰 ${escapeHtml(cArt.source_name || "Presse")}</span>
+                  <span class="corrob-source-time">🕒 ${escapeHtml(cArt.published_relative || "")}</span>
+                </div>
+                <div class="corrob-source-title" title="${escapeHtml(cArt.title || '')}">
+                  ${escapeHtml(cArt.title || '')}
+                </div>
+              </div>
+              <div class="corrob-source-actions">
+                <button type="button" class="btn-corrob-action btn-corrob-read" title="Lire cette version dans le volet">
+                  📖 Lire
+                </button>
+                <a href="${escapeHtml(cCleanUrl)}" target="_blank" rel="noopener noreferrer" class="btn-corrob-action btn-corrob-ext" title="Ouvrir le site officiel">
+                  ↗ Lien
+                </a>
+              </div>
+            `;
+
+            const readBtn = item.querySelector(".btn-corrob-read");
+            if (readBtn) {
+              readBtn.addEventListener("click", () => {
+                openReaderPane(cArt.id);
+              });
+            }
+
+            corrobList.appendChild(item);
+          });
+        } else {
+          corrobBox.style.display = "none";
+        }
+      }
+
+      if (options.scrollToCorrob && corrobBox && corrobBox.style.display !== "none") {
+        setTimeout(() => {
+          corrobBox.scrollIntoView({ behavior: "smooth", block: "center" });
+        }, 120);
+      }
+
       // Extraction automatique plein texte en tâche de fond si dépêche Google News tronquée (< 220 caractères)
       const currentBodyLen = (art.content_clean || "").trim().length;
       if (currentBodyLen < 220 && art.url && art.url.includes("news.google.com")) {
@@ -2746,6 +2820,24 @@ document.addEventListener("DOMContentLoaded", () => {
       toggleTextToSpeech();
     });
   }
+
+  // Accordéon de l'encart Recoupement Multi-Sources
+  const readerCorrobHeader = document.getElementById("readerCorrobHeader");
+  const btnToggleCorrobList = document.getElementById("btnToggleCorrobList");
+  function toggleCorrobAccordion() {
+    const list = document.getElementById("readerCorrobList");
+    const icon = document.getElementById("corrobToggleIcon");
+    if (list) {
+      const isHidden = list.style.display === "none";
+      list.style.display = isHidden ? "flex" : "none";
+      if (icon) icon.textContent = isHidden ? "▼" : "▲";
+    }
+  }
+  if (readerCorrobHeader) readerCorrobHeader.addEventListener("click", toggleCorrobAccordion);
+  if (btnToggleCorrobList) btnToggleCorrobList.addEventListener("click", (e) => {
+    e.stopPropagation();
+    toggleCorrobAccordion();
+  });
 
   async function copyFlashIntelNote(art) {
     if (!art) return;
@@ -6578,27 +6670,101 @@ document.addEventListener("DOMContentLoaded", () => {
     // 3. Sujets Majeurs Corroborés (Story Clusters >= 2 sources)
     const clBox = document.createElement("div");
     clBox.style.cssText = "background: rgba(15, 23, 42, 0.55); border: 1px solid rgba(148, 163, 184, 0.16); border-radius: 8px; padding: 14px; margin-bottom: 16px;";
-    clBox.innerHTML = `<div style="font-size: 0.86rem; font-weight: 700; color: #10b981; margin-bottom: 10px;">🔗 Événements Majeurs Corroborés (Recoupement Multi-Agences)</div>`;
+    clBox.innerHTML = `<div style="font-size: 0.86rem; font-weight: 700; color: #10b981; margin-bottom: 10px;">🔗 Événements Majeurs Corroborés (Recoupement Multi-Agences — Cliquer pour déplier)</div>`;
     if (clusters.length === 0) {
       clBox.innerHTML += `<div style="color: #64748b; font-size: 0.82rem;">Aucun cluster multi-sources sur cette fenêtre.</div>`;
     } else {
-      clusters.forEach(c => {
-        const item = document.createElement("div");
-        item.style.cssText = "padding: 9px 12px; border-radius: 6px; background: rgba(30, 41, 59, 0.55); border-left: 3px solid #10b981; margin-bottom: 8px; cursor: pointer; display: flex; justify-content: space-between; align-items: center; gap: 12px;";
-        item.innerHTML = `
-          <div>
-            <div style="font-size: 0.85rem; font-weight: 700; color: #f8fafc;">${c.title}</div>
-            <div style="font-size: 0.75rem; color: #94a3b8; margin-top: 3px;">
-              📡 <strong>${c.sources_count} sources :</strong> ${(c.sources || []).join(" · ")} &bull; 🕒 ${c.published_relative || ""}
+      clusters.forEach((c) => {
+        const clusterCard = document.createElement("div");
+        clusterCard.className = "sitrep-cluster-card";
+
+        const header = document.createElement("div");
+        header.className = "sitrep-cluster-header";
+        header.innerHTML = `
+          <div style="flex: 1; min-width: 0;">
+            <div style="font-size: 0.86rem; font-weight: 700; color: #f8fafc; line-height: 1.35;">${escapeHtml(c.title)}</div>
+            <div style="font-size: 0.75rem; color: #94a3b8; margin-top: 4px;">
+              📡 <strong>${c.sources_count} sources :</strong> ${escapeHtml((c.sources || []).join(" · "))} &bull; 🕒 ${escapeHtml(c.published_relative || "")}
             </div>
           </div>
-          <span style="background: rgba(16, 185, 129, 0.2); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.4); border-radius: 999px; padding: 3px 10px; font-size: 0.75rem; font-weight: 700; white-space: nowrap;">🔗 ${c.sources_count} médias</span>
+          <div style="display: flex; align-items: center; gap: 8px; flex-shrink: 0;">
+            <span style="background: rgba(16, 185, 129, 0.2); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.4); border-radius: 999px; padding: 3px 10px; font-size: 0.75rem; font-weight: 700; white-space: nowrap;">🔗 ${c.sources_count} médias</span>
+            <span class="sitrep-cluster-chevron" style="color: #64748b; font-size: 0.8rem; transition: transform 0.2s ease;">▼</span>
+          </div>
         `;
-        item.addEventListener("click", () => {
-          sitrepModal.style.display = "none";
-          openReaderPane(c.lead_id);
+
+        const body = document.createElement("div");
+        body.className = "sitrep-cluster-body";
+        body.style.display = "none"; // initialement replié
+
+        const arts = c.articles || [];
+        if (arts.length === 0) {
+          body.innerHTML = `
+            <div style="display: flex; justify-content: space-between; align-items: center; padding: 6px 8px;">
+              <span style="font-size: 0.78rem; color: #94a3b8; font-style: italic;">Consulter l'article leader du sujet :</span>
+              <button type="button" class="btn-corrob-action btn-corrob-read" style="padding: 4px 10px;">📖 Ouvrir dans le volet</button>
+            </div>
+          `;
+          const openBtn = body.querySelector(".btn-corrob-read");
+          if (openBtn) {
+            openBtn.addEventListener("click", () => {
+              sitrepModal.style.display = "none";
+              openReaderPane(c.lead_id, { scrollToCorrob: true });
+            });
+          }
+        } else {
+          arts.forEach(mArt => {
+            const row = document.createElement("div");
+            row.style.cssText = "display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 6px 10px; background: rgba(30, 41, 59, 0.7); border-radius: 5px; border: 1px solid rgba(255,255,255,0.06);";
+            const mCleanUrl = getCleanArticleUrl(mArt.url);
+
+            row.innerHTML = `
+              <div style="flex: 1; min-width: 0;">
+                <div style="font-size: 0.74rem; font-weight: 700; color: #60a5fa; margin-bottom: 2px;">
+                  📰 ${escapeHtml(mArt.source_name || "Presse")} 
+                  <span style="font-weight: 400; color: #64748b; margin-left: 6px;">🕒 ${escapeHtml(mArt.published_relative || "")}</span>
+                </div>
+                <div style="font-size: 0.81rem; font-weight: 600; color: #f1f5f9; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="${escapeHtml(mArt.title)}">
+                  ${escapeHtml(mArt.title)}
+                </div>
+              </div>
+              <div style="display: flex; gap: 6px; flex-shrink: 0;">
+                <button type="button" class="btn-corrob-action btn-corrob-read" title="Lire cette dépêche dans le lecteur">
+                  📖 Volet
+                </button>
+                <a href="${escapeHtml(mCleanUrl)}" target="_blank" rel="noopener noreferrer" class="btn-corrob-action btn-corrob-ext" title="Ouvrir sur le site officiel">
+                  ↗ Lien
+                </a>
+              </div>
+            `;
+
+            const readBtn = row.querySelector(".btn-corrob-read");
+            if (readBtn) {
+              readBtn.addEventListener("click", (e) => {
+                e.stopPropagation();
+                sitrepModal.style.display = "none";
+                openReaderPane(mArt.id, { scrollToCorrob: true });
+              });
+            }
+
+            body.appendChild(row);
+          });
+        }
+
+        // Action au clic sur l'en-tête : basculer l'accordéon
+        header.addEventListener("click", () => {
+          const isCollapsed = body.style.display === "none";
+          body.style.display = isCollapsed ? "flex" : "none";
+          const chev = header.querySelector(".sitrep-cluster-chevron");
+          if (chev) {
+            chev.textContent = isCollapsed ? "▲" : "▼";
+            chev.style.color = isCollapsed ? "#34d399" : "#64748b";
+          }
         });
-        clBox.appendChild(item);
+
+        clusterCard.appendChild(header);
+        clusterCard.appendChild(body);
+        clBox.appendChild(clusterCard);
       });
     }
     sitrepModalBody.appendChild(clBox);
