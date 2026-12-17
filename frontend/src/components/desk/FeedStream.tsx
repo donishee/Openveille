@@ -94,7 +94,11 @@ export function FeedStream() {
   const pendingTranslateIds = useMemo(
     () =>
       articles
-        .filter((a) => (!a.translation_status || a.translation_status === "none") && !a.title_fr)
+        .filter(
+          (a) =>
+            (!a.translation_status || a.translation_status === "none" || a.translation_status === "failed") &&
+            !a.title_fr
+        )
         .map((a) => a.id),
     [articles]
   );
@@ -108,12 +112,12 @@ export function FeedStream() {
     },
   });
 
-  // Auto-traduction transparente des dépêches étrangères visibles (comme en V5, par lots de 20)
+  // Auto-traduction transparente des aperçus (titre + chapô) visibles par lots de 12 (anti-429)
   useEffect(() => {
     if (!autoTranslateEnabled || batchTranslateMut.isPending) return;
     const toTranslate = pendingTranslateIds
       .filter((id) => !attemptedAutoIdsRef.current.has(id))
-      .slice(0, 20);
+      .slice(0, 12);
     if (toTranslate.length === 0) return;
 
     toTranslate.forEach((id) => attemptedAutoIdsRef.current.add(id));
@@ -121,7 +125,7 @@ export function FeedStream() {
   }, [autoTranslateEnabled, pendingTranslateIds, batchTranslateMut.isPending]);
 
   const singleTranslateMut = useMutation({
-    mutationFn: (id: number) => api.translateArticle(id, false),
+    mutationFn: (id: number) => api.translateArticle(id, true),
     onMutate: (id) => {
       setTranslatingIds((prev) => new Set(prev).add(id));
     },
@@ -131,6 +135,8 @@ export function FeedStream() {
       queryClient.invalidateQueries({ queryKey: ["article", id] });
       if (res.status === "french_native") {
         pushToast("Dépêche déjà en français natif.", "info");
+      } else if (res.status === "failed") {
+        pushToast("Traduction temporairement indisponible pour cette dépêche.", "warning");
       } else {
         pushToast("Dépêche traduite en français (VF).", "success");
       }
@@ -458,7 +464,9 @@ export function FeedStream() {
               {articles.map((art) => {
                 const isSelected = selectedArticleId === art.id;
                 const isNativeFr = art.translation_status === "french_native";
-                const hasTranslation = Boolean(art.title_fr) && art.translation_status === "completed";
+                const hasTranslation =
+                  Boolean(art.title_fr) &&
+                  (art.translation_status === "completed" || art.translation_status === "title_only");
                 const showOrig = Boolean(showOriginalByArticle[art.id]);
                 const showingFrench = hasTranslation && !showOrig;
                 const title = showingFrench ? art.title_fr || art.title : art.title;

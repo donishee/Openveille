@@ -110,7 +110,7 @@ export function TopHeader({ searchInputRef }: { searchInputRef: React.RefObject<
             </span>
             <span className="leading-tight">
               <span className="block text-sm font-extrabold tracking-wide text-slate-100">
-                OPENVEILLE <span className="text-sky-400">V6.1</span>
+                OPENVEILLE <span className="text-sky-400">V6.4</span>
               </span>
               <span className="block text-[10px] font-medium uppercase tracking-wider text-slate-400">
                 Desk SDAT • OSINT

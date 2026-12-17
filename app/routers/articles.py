@@ -493,15 +493,28 @@ async def mark_all_read(
 
 
 @router.post("/articles/translate-batch")
-async def translate_batch(payload: TranslateBatchPayload) -> Dict[str, Any]:
-    sem = asyncio.Semaphore(3)
+async def translate_batch(
+    payload: TranslateBatchPayload,
+    title_only: bool = Query(default=True),
+) -> Dict[str, Any]:
+    """
+    Traduit un lot d'aperçus visibles sur le Desk (titre + chapô 300 car. par défaut, `title_only=True`).
+    Évite de saturer le moteur de traduction en traduisant 20 corps complets en parallèle.
+    """
+    sem = asyncio.Semaphore(2)
 
     async def _one(aid: int) -> Dict[str, Any]:
         async with sem:
-            return await asyncio.to_thread(translate_article_to_french, aid, False)
+            return await asyncio.to_thread(translate_article_to_french, aid, False, title_only)
 
     results = await asyncio.gather(*(_one(aid) for aid in payload.article_ids), return_exceptions=True)
-    translated = [r for r in results if isinstance(r, dict) and not r.get("error")]
+    translated = [
+        r
+        for r in results
+        if isinstance(r, dict)
+        and not r.get("error")
+        and r.get("status") in ("completed", "title_only", "french_native")
+    ]
     return {"count": len(translated), "items": translated}
 
 

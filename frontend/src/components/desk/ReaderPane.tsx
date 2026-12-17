@@ -161,11 +161,11 @@ export function ReaderPane() {
       setNatoScore(article.reliability_score || "");
       queryClient.invalidateQueries({ queryKey: ["stats"] });
       queryClient.invalidateQueries({ queryKey: ["folders"] });
-      // Auto-traduction à la volée si la dépêche ouverte n'est pas encore traduite
+      // Auto-traduction à la volée : complète le corps intégral (Passe 2) si non traduit, en échec ou en mode aperçu (title_only)
       if (
         autoTranslateEnabled &&
-        (!article.translation_status || article.translation_status === "none") &&
-        !article.title_fr &&
+        article.translation_status !== "completed" &&
+        article.translation_status !== "french_native" &&
         !translateMut.isPending
       ) {
         translateMut.mutate(false);
@@ -385,7 +385,7 @@ export function ReaderPane() {
       if (action === "toggle-lang") {
         if (!article?.title_fr && article?.translation_status !== "french_native") {
           translateMut.mutate(false);
-        } else if (article?.translation_status === "completed") {
+        } else if (article?.translation_status === "completed" || article?.translation_status === "title_only") {
           toggleArticleOriginal(selectedArticleId);
         }
       } else if (action === "extract-fulltext") {
@@ -476,7 +476,7 @@ export function ReaderPane() {
               <Languages className="h-3.5 w-3.5" aria-hidden="true" />
               <span>FR natif</span>
             </span>
-          ) : article?.translation_status === "completed" && article.title_fr ? (
+          ) : (article?.translation_status === "completed" || article?.translation_status === "title_only") && article.title_fr ? (
             <div className="inline-flex items-center gap-0.5">
               <button
                 type="button"
@@ -628,7 +628,7 @@ export function ReaderPane() {
             <h2 className="text-lg font-extrabold text-white leading-snug mb-3">{displayTitle}</h2>
 
             {/* Bannière d'état de traduction FR / VO */}
-            {article.translation_status === "completed" && article.title_fr && (
+            {(article.translation_status === "completed" || article.translation_status === "title_only") && article.title_fr && (
               <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-500/25 bg-emerald-950/20 px-3 py-1.5 text-[11px]">
                 <span className="inline-flex items-center gap-1.5 text-emerald-200">
                   <Languages className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />

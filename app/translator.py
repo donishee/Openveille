@@ -404,6 +404,34 @@ def _translate_single_chunk(text: str, src_lang: str) -> Tuple[str, bool]:
 
     rate_limited = False
 
+    # Tier 0 : Google Translate clients5 (quota indépendant de translate.googleapis.com, POST propre EN/AR/SO/AM -> FR)
+    try:
+        c5_url = f"https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl={src_lang}&tl=fr"
+        with httpx.Client(timeout=8.0, verify=True) as client:
+            resp = client.post(
+                c5_url,
+                data={"q": clean[:2500]},
+                headers={"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36"},
+            )
+        if resp.status_code == 200:
+            data = resp.json()
+            res = ""
+            if isinstance(data, list) and data:
+                first = data[0]
+                if isinstance(first, str):
+                    res = first.strip()
+                elif isinstance(first, list) and first and isinstance(first[0], str):
+                    res = first[0].strip()
+            if res and res.casefold() != clean.casefold():
+                with _CB_LOCK:
+                    _LEGACY_CONSECUTIVE_FAILURES = 0
+                _cache_put(clean, src_lang, "unofficial_legacy", res)
+                return res, True
+        elif resp.status_code in (403, 429):
+            rate_limited = True
+    except Exception as exc:
+        logger.debug(f"Tier 0 clients5 POST échoué ({src_lang}->fr): {exc}")
+
     # Tier 1 : Google Translate GTX en POST (évite HTTP 414 sur arabe/amharique UTF-8)
     try:
         from curl_cffi import requests as cffi_requests
@@ -711,7 +739,9 @@ def auto_translate_pending_batch(limit: Optional[int] = None) -> int:
         return 0
 
     batch_limit = int(limit if limit is not None else cfg.get("batch_size", 10))
-    use_two_speed = bool(cfg["two_speed"] and cfg["provider"] in ("local_nllb", "ollama"))
+    # Activer la stratégie 2 vitesses (titre + aperçu 300 car. en Passe 1, corps complet à l'ouverture)
+    # sur TOUS les moteurs (y compris legacy) afin d'éviter la saturation 429 et traduire les cartes 5x plus vite !
+    use_two_speed = bool(cfg["two_speed"])
 
     with get_db_connection() as conn:
         rows = conn.execute(
