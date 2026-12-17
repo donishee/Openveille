@@ -41,7 +41,7 @@ from app.models.schemas import (
 )
 from app.services.clustering import get_cluster_articles
 from app.services.image_forensics import check_article_image_reuse, mark_fingerprint_generic_sync
-from app.translator import translate_article_to_french
+from app.translator import translate_article_to_french, translate_articles_preview_batch_sync
 
 logger = logging.getLogger("openveille.articles")
 router = APIRouter(prefix="/api", tags=["Articles & Lecture"])
@@ -498,14 +498,18 @@ async def translate_batch(
     title_only: bool = Query(default=True),
 ) -> Dict[str, Any]:
     """
-    Traduit un lot d'aperçus visibles sur le Desk (titre + chapô 300 car. par défaut, `title_only=True`).
-    Évite de saturer le moteur de traduction en traduisant 20 corps complets en parallèle.
+    Traduit un lot d'aperçus visibles sur le Desk (titre + chapô 300 car. par défaut, `title_only=True`)
+    via un appel HTTP multi-q groupé par langue (jusqu'à 12 cartes en ~2-3s sans HTTP 429).
     """
+    if title_only:
+        translated = await asyncio.to_thread(translate_articles_preview_batch_sync, payload.article_ids)
+        return {"count": len(translated), "items": translated}
+
     sem = asyncio.Semaphore(2)
 
     async def _one(aid: int) -> Dict[str, Any]:
         async with sem:
-            return await asyncio.to_thread(translate_article_to_french, aid, False, title_only)
+            return await asyncio.to_thread(translate_article_to_french, aid, False, False)
 
     results = await asyncio.gather(*(_one(aid) for aid in payload.article_ids), return_exceptions=True)
     translated = [

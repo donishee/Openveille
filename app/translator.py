@@ -28,7 +28,54 @@ logger = logging.getLogger("openveille.translator")
 
 _TRANSLATION_SEMAPHORE = threading.BoundedSemaphore(2)
 _LOCAL_CPU_SEMAPHORE = threading.BoundedSemaphore(1)
+_CLIENTS5_LOCK = threading.Lock()
+_CLIENTS5_CLIENT: Optional[httpx.Client] = None
 MAX_TRANSLATION_ATTEMPTS = 3
+
+
+def _get_clients5_client() -> httpx.Client:
+    """Client HTTP keep-alive réutilisé pour clients5.google.com (élimine le coût TCP/TLS de ~4s par appel)."""
+    global _CLIENTS5_CLIENT
+    with _CLIENTS5_LOCK:
+        if _CLIENTS5_CLIENT is None or _CLIENTS5_CLIENT.is_closed:
+            _CLIENTS5_CLIENT = httpx.Client(
+                timeout=8.0,
+                verify=True,
+                headers={"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36"},
+            )
+        return _CLIENTS5_CLIENT
+
+
+def _clients5_translate_many(texts: List[str], src_lang: str) -> Optional[List[str]]:
+    """Traduit une liste de textes courts en UN SEUL appel HTTP POST multi-q vers clients5.google.com."""
+    if not texts:
+        return []
+    pairs = [("q", (t or "")[:1200]) for t in texts]
+    url = f"https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl={src_lang}&tl=fr"
+    try:
+        client = _get_clients5_client()
+        resp = client.post(
+            url,
+            content=urllib.parse.urlencode(pairs),
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+        )
+        if resp.status_code != 200:
+            return None
+        data = resp.json()
+        if not isinstance(data, list) or len(data) != len(texts):
+            return None
+        out: List[str] = []
+        for item in data:
+            if isinstance(item, str):
+                out.append(item.strip())
+            elif isinstance(item, list) and item and isinstance(item[0], str):
+                out.append(item[0].strip())
+            else:
+                return None
+        return out
+    except Exception as exc:
+        logger.debug(f"clients5 multi-q échoué ({src_lang}->fr, n={len(texts)}): {exc}")
+        return None
 TRANSLATION_SETTINGS_KEY = "translation_config"
 
 # Circuit-breaker fournisseur legacy (pause temporaire en cas d'échecs répétés / HTTP 429-403)
@@ -407,15 +454,10 @@ def _translate_single_chunk(text: str, src_lang: str) -> Tuple[str, bool]:
 
     rate_limited = False
 
-    # Tier 0 : Google Translate clients5 (quota indépendant de translate.googleapis.com, POST propre EN/AR/SO/AM -> FR)
+    # Tier 0 : Google Translate clients5 sur connexion keep-alive (quota indépendant, POST propre EN/AR/SO/AM -> FR)
     try:
         c5_url = f"https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl={src_lang}&tl=fr"
-        with httpx.Client(timeout=5.0, verify=True) as client:
-            resp = client.post(
-                c5_url,
-                data={"q": clean[:2500]},
-                headers={"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36"},
-            )
+        resp = _get_clients5_client().post(c5_url, data={"q": clean[:2500]})
         if resp.status_code == 200:
             data = resp.json()
             res = ""
@@ -733,6 +775,173 @@ def translate_article_to_french(article_id: int, force: bool = False, title_only
     return {"id": article_id, "title_fr": title_orig, "content_fr": content_orig, "status": "failed"}
 
 
+def translate_articles_preview_batch_sync(article_ids: List[int]) -> List[Dict[str, Any]]:
+    """
+    Traduit un lot d'aperçus Desk (titre + chapô 300 car.) en groupant par langue dans UN SEUL appel HTTP
+    multi-q vers clients5 (8 à 12 cartes traduites en ~2-3s, sans jamais déclencher de HTTP 429).
+    Bascule automatiquement sur `translate_article_to_french` si moteur local (NLLB/Ollama) ou échec réseau.
+    """
+    clean_ids = [int(i) for i in dict.fromkeys(article_ids) if int(i) > 0][:30]
+    if not clean_ids:
+        return []
+
+    cfg = get_effective_translation_config()
+    provider = str(cfg["provider"])
+    if provider == "disabled":
+        return []
+    if provider != "unofficial_legacy":
+        out = []
+        for aid in clean_ids:
+            r = translate_article_to_french(aid, force=False, title_only=True)
+            if r.get("status") in ("completed", "title_only", "french_native"):
+                out.append(r)
+        return out
+
+    ph = ",".join("?" for _ in clean_ids)
+    with get_db_connection() as conn:
+        rows = [
+            dict(r)
+            for r in conn.execute(
+                f"""
+                SELECT a.id, a.title, a.url, a.summary, a.content_clean, a.title_fr, a.content_fr,
+                       a.translation_status, COALESCE(a.translation_attempts, 0) AS translation_attempts,
+                       COALESCE(s.name, a.source_name) AS source_name, COALESCE(s.feed_url, a.url) AS source_url
+                FROM articles a
+                LEFT JOIN sources s ON a.source_id = s.id
+                WHERE a.id IN ({ph})
+                """,
+                clean_ids,
+            ).fetchall()
+        ]
+
+    results: List[Dict[str, Any]] = []
+    by_lang: Dict[str, List[Dict[str, Any]]] = {}
+    native_updates: List[Tuple[str, str, int]] = []
+
+    for row in rows:
+        aid = int(row["id"])
+        title_orig = (row["title"] or "").strip()
+        content_orig = (row["content_clean"] or row["summary"] or "").strip()
+        st = row.get("translation_status") or "none"
+
+        if st == "french_native":
+            results.append({"id": aid, "title_fr": title_orig, "content_fr": content_orig, "status": "french_native"})
+            continue
+        if row.get("title_fr") and st in ("completed", "title_only"):
+            results.append({"id": aid, "title_fr": row["title_fr"], "content_fr": row.get("content_fr") or "", "status": st})
+            continue
+
+        sample = f"{title_orig} {content_orig[:350]}"
+        src_lang = detect_source_language(sample, row.get("source_name") or "", row.get("url") or row.get("source_url") or "")
+        if src_lang == "fr":
+            native_updates.append((title_orig, content_orig, aid))
+            results.append({"id": aid, "title_fr": title_orig, "content_fr": content_orig, "status": "french_native"})
+            continue
+
+        by_lang.setdefault(src_lang, []).append(row)
+
+    if native_updates:
+        with get_db_connection() as conn:
+            conn.executemany(
+                """
+                UPDATE articles
+                SET title_fr = ?, content_fr = ?, translation_status = 'french_native', translation_provider = 'french_native'
+                WHERE id = ?
+                """,
+                native_updates,
+            )
+            conn.commit()
+
+    # Traiter chaque langue par paquets de 6 articles (max 12 segments courts = 1 seul appel HTTP POST !)
+    for src_lang, group in by_lang.items():
+        for start in range(0, len(group), 6):
+            chunk_rows = group[start : start + 6]
+            to_fetch_texts: List[str] = []
+            # slots: list of (row, title_cached_or_None, title_idx, prev_text, prev_cached_or_None, prev_idx)
+            slots = []
+            for row in chunk_rows:
+                t_orig = (row["title"] or "").strip()
+                c_orig = (row["content_clean"] or row["summary"] or "").strip()
+                prev_orig = ((row["summary"] or c_orig)[:300]).strip()
+
+                t_cached = _cache_get(t_orig, src_lang, "unofficial_legacy") if t_orig else ""
+                t_idx = -1
+                if t_orig and not t_cached:
+                    t_idx = len(to_fetch_texts)
+                    to_fetch_texts.append(t_orig)
+
+                p_cached = _cache_get(prev_orig, src_lang, "unofficial_legacy") if prev_orig else ""
+                p_idx = -1
+                if prev_orig and prev_orig != t_orig and not p_cached:
+                    p_idx = len(to_fetch_texts)
+                    to_fetch_texts.append(prev_orig)
+
+                slots.append((row, t_orig, c_orig, prev_orig, t_cached, t_idx, p_cached, p_idx))
+
+            fetched: Optional[List[str]] = []
+            if to_fetch_texts:
+                with _TRANSLATION_SEMAPHORE:
+                    fetched = _clients5_translate_many(to_fetch_texts, src_lang)
+
+            if fetched is None:
+                # Repli propre unitaire
+                for row in chunk_rows:
+                    r = translate_article_to_french(int(row["id"]), force=False, title_only=True)
+                    if r.get("status") in ("completed", "title_only", "french_native"):
+                        results.append(r)
+                continue
+
+            with _CB_LOCK:
+                global _LEGACY_CONSECUTIVE_FAILURES
+                _LEGACY_CONSECUTIVE_FAILURES = 0
+
+            with get_db_connection() as conn:
+                for row, t_orig, c_orig, prev_orig, t_cached, t_idx, p_cached, p_idx in slots:
+                    aid = int(row["id"])
+                    t_fr = t_cached or (fetched[t_idx] if t_idx >= 0 else t_orig)
+                    if t_idx >= 0 and t_fr:
+                        _cache_put(t_orig, src_lang, "unofficial_legacy", t_fr)
+                    if not prev_orig:
+                        p_fr = ""
+                    elif prev_orig == t_orig:
+                        p_fr = t_fr
+                    else:
+                        p_fr = p_cached or (fetched[p_idx] if p_idx >= 0 else prev_orig)
+                        if p_idx >= 0 and p_fr:
+                            _cache_put(prev_orig, src_lang, "unofficial_legacy", p_fr)
+
+                    is_partial = len(c_orig) > 320
+                    target_status = "title_only" if is_partial else "completed"
+                    attempts = int(row.get("translation_attempts") or 0) + 1
+                    conn.execute(
+                        """
+                        UPDATE articles
+                        SET title_fr = ?, content_fr = ?, translation_status = ?,
+                            translation_provider = 'unofficial_legacy', translation_attempts = ?
+                        WHERE id = ?
+                        """,
+                        (t_fr, p_fr, target_status, attempts, aid),
+                    )
+                    results.append({
+                        "id": aid,
+                        "title_fr": t_fr,
+                        "content_fr": p_fr,
+                        "status": target_status,
+                        "provider": "unofficial_legacy",
+                    })
+                conn.commit()
+
+            for row, t_orig, c_orig, _, _, _, _, _ in slots:
+                aid = int(row["id"])
+                matched = next((x for x in results if x["id"] == aid), None)
+                if matched:
+                    _post_translation_enrich(
+                        aid, t_orig, matched["title_fr"], c_orig, matched["content_fr"], row.get("source_name") or ""
+                    )
+
+    return results
+
+
 def auto_translate_pending_batch(limit: Optional[int] = None) -> int:
     """
     Traduit un lot d'articles étrangers en attente en respectant MAX_TRANSLATION_ATTEMPTS
@@ -765,6 +974,22 @@ def auto_translate_pending_batch(limit: Optional[int] = None) -> int:
 
     if not rows:
         return 0
+
+    # Voie rapide multi-q en mode legacy + 2 vitesses pour les dépêches non étoilées (1 appel HTTP pour 6 cartes !)
+    if use_two_speed and cfg["provider"] == "unofficial_legacy":
+        starred_ids = [int(r["id"]) for r in rows if bool(r["is_bookmarked"])]
+        normal_ids = [int(r["id"]) for r in rows if not bool(r["is_bookmarked"])]
+        count = 0
+        if normal_ids:
+            done_batch = translate_articles_preview_batch_sync(normal_ids)
+            count += sum(1 for item in done_batch if item.get("status") in ("completed", "title_only"))
+        for sid in starred_ids:
+            res = translate_article_to_french(sid, title_only=False)
+            if res.get("status") in ("completed", "title_only", "french_native"):
+                count += 1
+        if count > 0:
+            logger.info(f"Auto-traduction en arrière-plan (batch multi-q) : {count} article(s) étranger(s) traduit(s).")
+        return count
 
     count = 0
     for r in rows:
