@@ -22,6 +22,7 @@ export function RulesAndAlertsView() {
   const [cType, setCType] = useState<"telegram" | "email" | "webhook">("telegram");
   const [cTrigPrio, setCTrigPrio] = useState(true);
   const [cTrigDigest, setCTrigDigest] = useState(true);
+  const [cTrigSitrep, setCTrigSitrep] = useState(true);
   const [tgToken, setTgToken] = useState("");
   const [tgChat, setTgChat] = useState("");
   const [smtpHost, setSmtpHost] = useState("");
@@ -117,6 +118,7 @@ export function RulesAndAlertsView() {
         is_active: true,
         trigger_priority: cTrigPrio,
         trigger_digest: cTrigDigest,
+        trigger_sitrep: cTrigSitrep,
       });
     },
     onSuccess: () => {
@@ -351,7 +353,16 @@ export function RulesAndAlertsView() {
                       onChange={(e) => setCTrigDigest(e.target.checked)}
                       className="accent-sky-500"
                     />
-                    Recevoir le Digest / Bulletin matinal
+                    Recevoir le Digest / Revue SDAT
+                  </label>
+                  <label className="flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={cTrigSitrep}
+                      onChange={(e) => setCTrigSitrep(e.target.checked)}
+                      className="accent-emerald-500"
+                    />
+                    Recevoir le SITREP automatique 07h EAT (avec carte PNG)
                   </label>
                 </div>
 

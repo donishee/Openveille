@@ -43,6 +43,7 @@ from app.routers import (
     bulletin,
     intelligence,
     keywords_theaters,
+    reports,
     sources,
     system,
     tags_rules,
@@ -52,6 +53,7 @@ from app.services.clustering import rebuild_recent_clusters
 from app.services.geo_engine import backfill_geolocations
 from app.services.notifier import broadcast_bulletin_digest
 from app.services.page_monitor import run_all_page_monitors
+from app.services.sitrep_scheduler import scheduled_morning_sitrep_check
 from app.translator import auto_translate_pending_batch
 
 logging.basicConfig(
@@ -210,6 +212,14 @@ async def lifespan(app: FastAPI):
             **job_defaults,
         )
         scheduler.add_job(
+            scheduled_morning_sitrep_check,
+            "cron",
+            minute=0,
+            id="morning_sitrep_job",
+            replace_existing=True,
+            **job_defaults,
+        )
+        scheduler.add_job(
             run_all_page_monitors,
             "interval",
             minutes=60,
@@ -218,7 +228,7 @@ async def lifespan(app: FastAPI):
             **job_defaults,
         )
         scheduler.start()
-        logger.info("Ordonnanceur APScheduler OpenVeille V6.2 démarré (10 tâches async vérifiées).")
+        logger.info("Ordonnanceur APScheduler OpenVeille V6.3 démarré (11 tâches async vérifiées).")
         _track_task(asyncio.to_thread(backfill_geolocations, 1500))
 
         # Amorçage initial uniquement si la base est vide
@@ -260,7 +270,7 @@ def create_app() -> FastAPI:
         allow_headers=["Content-Type", "Accept", "X-Requested-With", "X-SDAT-Analyst", "X-SDAT-Role"],
     )
 
-    # 3. Enregistrement des 9 routeurs modulaires (V6 + Suite Renseignement V6.1)
+    # 3. Enregistrement des 10 routeurs modulaires (V6 + V6.1 + V6.2 + V6.3)
     application.include_router(system.router)
     application.include_router(keywords_theaters.router)
     application.include_router(sources.router)
@@ -270,6 +280,7 @@ def create_app() -> FastAPI:
     application.include_router(bulletin.router)
     application.include_router(ai_notifications.router)
     application.include_router(v61_suite.router)
+    application.include_router(reports.router)
 
     # 4. Montage médias locaux sanctuarisés
     os.makedirs(settings.media_dir, exist_ok=True)
@@ -281,6 +292,30 @@ def create_app() -> FastAPI:
         assets_dir = FRONTEND_DIST_DIR / "assets"
         if assets_dir.is_dir():
             application.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
+
+        @application.get("/manifest.webmanifest", include_in_schema=False)
+        async def serve_pwa_manifest():
+            mf = FRONTEND_DIST_DIR / "manifest.webmanifest"
+            if mf.is_file():
+                return FileResponse(
+                    str(mf),
+                    media_type="application/manifest+json",
+                    headers={"Cache-Control": "no-cache"},
+                )
+            from fastapi import HTTPException
+            raise HTTPException(status_code=404, detail="Manifest introuvable")
+
+        @application.get("/sw.js", include_in_schema=False)
+        async def serve_pwa_sw():
+            sw = FRONTEND_DIST_DIR / "sw.js"
+            if sw.is_file():
+                return FileResponse(
+                    str(sw),
+                    media_type="application/javascript",
+                    headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"},
+                )
+            from fastapi import HTTPException
+            raise HTTPException(status_code=404, detail="Service worker introuvable")
 
         @application.get("/", include_in_schema=False)
         async def serve_spa_root():

@@ -24,11 +24,12 @@ import { api } from "../../api/client";
 import { useDeskStore } from "../../stores/useDeskStore";
 import { formatRelativeTime, sanitizeHexColor } from "../../utils/safe";
 import { ArchiveRagPanel, PropagationPanel } from "./PropagationAndRagPanels";
+import { MonthlyReportPanel, MorningSitrepPanel } from "./MorningSitrepAndMonthlyPanels";
 
 const SERIES_COLORS = ["#38bdf8", "#f59e0b", "#10b981", "#ec4899", "#ef4444", "#a855f7"];
 
 export function SitrepView() {
-  const [subTab, setSubTab] = useState<"overview" | "propagation" | "rag">("overview");
+  const [subTab, setSubTab] = useState<"overview" | "morning" | "monthly" | "propagation" | "rag">("overview");
   const [hours, setHours] = useState(24);
   const [openCluster, setOpenCluster] = useState<string | null>(null);
   const [aiBrief, setAiBrief] = useState<{
@@ -134,10 +135,12 @@ export function SitrepView() {
         </div>
       </div>
 
-      {/* Sous-onglets SITREP V6.1 */}
+      {/* Sous-onglets SITREP V6.3 */}
       <div role="tablist" className="flex flex-wrap gap-1.5 border-b border-slate-800 pb-3">
         {[
           { id: "overview" as const, label: "Vue d'ensemble & Signaux faibles" },
+          { id: "morning" as const, label: "SITREP Matinal 07h EAT" },
+          { id: "monthly" as const, label: "Rapport Mensuel (Word / Excel)" },
           { id: "propagation" as const, label: "Patient Zéro & Propagande" },
           { id: "rag" as const, label: "Interroger mes Archives (RAG)" },
         ].map((t) => (
@@ -158,7 +161,11 @@ export function SitrepView() {
         ))}
       </div>
 
-      {subTab === "propagation" ? (
+      {subTab === "morning" ? (
+        <MorningSitrepPanel />
+      ) : subTab === "monthly" ? (
+        <MonthlyReportPanel />
+      ) : subTab === "propagation" ? (
         <PropagationPanel hours={hours} />
       ) : subTab === "rag" ? (
         <ArchiveRagPanel />

@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <title>SITREP Matinal SDAT — {{ ref_code }}</title>
+  <style>
+    @page { size: A4; margin: 14mm; }
+    body { font-family: "Segoe UI", system-ui, -apple-system, sans-serif; color: #0f172a; background: #f8fafc; margin: 0; padding: 20px; font-size: 12px; line-height: 1.45; }
+    .sheet { max-width: 820px; margin: 0 auto; background: #fff; padding: 24px 28px; border: 1px solid #cbd5e1; border-radius: 8px; }
+    .hdr { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 3px solid #1e3a8a; padding-bottom: 12px; margin-bottom: 16px; }
+    .hdr h1 { margin: 0; font-size: 18px; color: #1e3a8a; letter-spacing: 0.4px; }
+    .hdr .sub { font-size: 11px; color: #475569; margin-top: 3px; }
+    .badge { display: inline-block; background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; padding: 3px 8px; border-radius: 4px; font-weight: 700; font-size: 10.5px; }
+    .kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 16px; }
+    .kpi { border: 1px solid #e2e8f0; background: #f8fafc; padding: 10px; border-radius: 6px; }
+    .kpi .lbl { font-size: 10px; color: #64748b; text-transform: uppercase; }
+    .kpi .val { font-size: 18px; font-weight: 800; color: #0f172a; margin-top: 2px; }
+    h2 { font-size: 13px; color: #1e3a8a; text-transform: uppercase; border-bottom: 1px solid #e2e8f0; padding-bottom: 4px; margin: 18px 0 8px; }
+    .exec-box { background: #f1f5f9; border-left: 4px solid #1d4ed8; padding: 10px 14px; border-radius: 4px; white-space: pre-line; }
+    .map-wrap { text-align: center; margin: 10px 0; }
+    table { width: 100%; border-collapse: collapse; font-size: 11.5px; margin-top: 6px; }
+    th, td { border: 1px solid #e2e8f0; padding: 6px 8px; text-align: left; }
+    th { background: #f1f5f9; color: #334155; font-weight: 700; }
+    .alert-pill { display: inline-block; background: #fee2e2; color: #b91c1c; padding: 1px 6px; border-radius: 4px; font-weight: 700; font-size: 10px; }
+    .footer { margin-top: 20px; padding-top: 8px; border-top: 1px solid #cbd5e1; font-size: 10px; color: #64748b; display: flex; justify-content: space-between; }
+    @media print { body { background: #fff; padding: 0; } .sheet { border: none; padding: 0; } }
+  </style>
+</head>
+<body>
+  <div class="sheet">
+    <div class="hdr">
+      <div>
+        <h1>SITREP MATINAL AUTOMATIQUE — SDAT</h1>
+        <div class="sub">Cellule de Veille Numérique &amp; Stratégique • Police Nationale de Djibouti</div>
+        <div class="sub">Date opérationnelle : <strong>{{ sitrep_date_eat }}</strong> ({{ generated_eat }}) • Fenêtre {{ period_hours }}h</div>
+      </div>
+      <div style="text-align:right">
+        <span class="badge">{{ ref_code }}</span>
+        <div class="sub" style="margin-top:4px">Complémentaire à la Revue de Presse SDAT</div>
+      </div>
+    </div>
+
+    <div class="kpis">
+      <div class="kpi"><div class="lbl">Dépêches ({{ period_hours }}h)</div><div class="val">{{ kpis.total_period }}</div></div>
+      <div class="kpi"><div class="lbl">Alertes prioritaires</div><div class="val" style="color:#dc2626">{{ kpis.priority_alerts_count }}</div></div>
+      <div class="kpi"><div class="lbl">Clusters corroborés</div><div class="val">{{ kpis.clusters_count }}</div></div>
+      <div class="kpi"><div class="lbl">Signaux faibles</div><div class="val" style="color:#d97706">{{ kpis.weak_signals_count }}</div></div>
+    </div>
+
+    <h2>1. Synthèse exécutive</h2>
+    <div class="exec-box">{{ executive_summary }}</div>
+
+    <h2>2. Carte tactique {{ period_hours }}h (Corne de l'Afrique &amp; Mer Rouge)</h2>
+    <div class="map-wrap">{{ map_svg | safe }}</div>
+
+    <h2>3. Signaux faibles &amp; Pics de cibles surveillées</h2>
+    {% if weak_signals or target_spikes %}
+      <table>
+        <thead><tr><th>Type</th><th>Théâtre / Cible</th><th>Volume 24h</th><th>Accélération</th></tr></thead>
+        <tbody>
+          {% for sp in target_spikes %}
+            <tr>
+              <td><span class="alert-pill">PIC CIBLE</span></td>
+              <td><strong>{{ sp.canonical_name }}</strong> ({{ sp.category }})</td>
+              <td>{{ sp.mentions_24h }} mentions ({{ sp.distinct_sources }} sources)</td>
+              <td>×{{ sp.velocity_ratio }} (moy. {{ sp.avg_daily_14d }}/j)</td>
+            </tr>
+          {% endfor %}
+          {% for ws in weak_signals %}
+            <tr>
+              <td><span class="alert-pill">SIGNAL FAIBLE</span></td>
+              <td><strong>{{ ws.theater }}</strong></td>
+              <td>{{ ws.volume_24h }} dépêches</td>
+              <td>×{{ ws.acceleration_ratio }} (moy. {{ ws.avg_daily }}/j)</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    {% else %}
+      <p>Aucun signal faible critique ni pic de cible majeur détecté sur la fenêtre {{ period_hours }}h.</p>
+    {% endif %}
+
+    <h2>4. Pression par théâtre &amp; Événements corroborés</h2>
+    <table>
+      <thead><tr><th>Théâtre</th><th>24h</th><th>48h</th><th>Total actif</th></tr></thead>
+      <tbody>
+        {% for th in theaters_pressure %}
+          <tr><td><strong>{{ th.name }}</strong></td><td>{{ th.count_24h }}</td><td>{{ th.count_48h }}</td><td>{{ th.articles_count }}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+
+    {% if top_clusters %}
+      <h2>5. Principaux événements corroborés multi-sources</h2>
+      <table>
+        <thead><tr><th>Événement</th><th>Sources</th><th>Dépêches</th></tr></thead>
+        <tbody>
+          {% for cl in top_clusters %}
+            <tr><td>{{ cl.title }}</td><td>{{ cl.sources_count }}</td><td>{{ cl.articles_count }}</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    {% endif %}
+
+    <h2>6. Bilan Santé des sources</h2>
+    <p>
+      Sources totales : <strong>{{ sources_health.total }}</strong> •
+      Saines : <strong>{{ sources_health.healthy }}</strong> •
+      Auto-Heal : <strong>{{ sources_health.auto_healed }}</strong> •
+      En panne / coupe-circuit : <strong style="color:#dc2626">{{ sources_health.failing_count }}</strong> •
+      Silencieuses (&gt;7j) : <strong>{{ sources_health.silent }}</strong>
+    </p>
+
+    <div class="footer">
+      <span>OpenVeille SDAT — Document interne de veille stratégique</span>
+      <span>Réf. {{ ref_code }}</span>
+    </div>
+  </div>
+</body>
+</html>

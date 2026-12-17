@@ -16,12 +16,15 @@ import type {
   EntityGraphResponse,
   EntityWatchRuleItem,
   FolderItem,
+  MonthlyReportPreview,
+  MorningSitrepSettings,
   NotificationChannel,
   PageMonitorEvent,
   PageMonitorItem,
   PropagationAnalysisResponse,
   RuleItem,
   SavedViewItem,
+  SitrepArchiveItem,
   SitrepData,
   SourceHealthEvent,
   SourceItem,
@@ -463,6 +466,29 @@ export const api = {
   getPageMonitorEvents: (id: number) => apiFetch<PageMonitorEvent[]>(`/api/monitors/${id}/events`),
   togglePageMonitor: (id: number) => apiFetch<{ id: number; is_active: boolean }>(`/api/monitors/${id}/toggle`, { method: "PATCH" }),
   deletePageMonitor: (id: number) => apiFetch<{ message: string }>(`/api/monitors/${id}`, { method: "DELETE" }),
+
+  // === V6.3 SITREP MATINAL 07H EAT & RAPPORTS MENSUELS WORD/EXCEL ===
+  getMorningSitrepSettings: () => apiFetch<MorningSitrepSettings>("/api/sitrep/morning/settings"),
+  updateMorningSitrepSettings: (payload: MorningSitrepSettings) =>
+    apiFetch<{ updated: boolean; settings: MorningSitrepSettings }>("/api/sitrep/morning/settings", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  generateMorningSitrepNow: (periodHours = 24, dispatch = true) =>
+    apiFetch<{
+      skipped: boolean;
+      id: number;
+      ref_code: string;
+      sitrep_date_eat: string;
+      sent_channels_count: number;
+      errors?: string[];
+    }>(`/api/sitrep/morning/generate-now${buildQuery({ force: true, dispatch, period_hours: periodHours })}`, {
+      method: "POST",
+    }),
+  getMorningSitrepArchives: (limit = 30) =>
+    apiFetch<SitrepArchiveItem[]>(`/api/sitrep/morning/archives?limit=${limit}`),
+  getMonthlyReportPreview: (month?: string) =>
+    apiFetch<MonthlyReportPreview>(`/api/reports/monthly/preview${buildQuery({ month })}`),
 
   getWhoami: () =>
     apiFetch<{

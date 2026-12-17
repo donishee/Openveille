@@ -58,9 +58,9 @@ L'inspection directe du code, des tests et de la base locale (en lecture seule `
 | **T2.1** | Phase 2 | ⭐⭐⭐ | Traduction souveraine locale sur CPU (NLLB-200 CTranslate2 `int8` + option Ollama) | T0.5, T1.3 | 2–3 j | `[x]` |
 | **T2.2** | Phase 2 | ⭐⭐⭐ | Alertes de surveillance par cible sur Telegram (pics de mentions / vélocité fiable) | T1.3 | 1,5–2 j | `[x]` |
 | **T2.3** | Phase 2 | ⭐⭐⭐ | Page « Santé des sources » (mortes, bloquées, silencieuses, réparées Auto-Heal) | T1.3 | 1,5–2 j | `[x]` |
-| **T3.1** | Phase 3 | ⭐⭐ | SITREP automatique du matin à 07h00 EAT (synthèse + carte tactique PNG + signaux faibles) | T2.2, T2.3 | 2 j | `[ ]` |
-| **T3.2** | Phase 3 | ⭐⭐ | Rapport mensuel d'activité (Word `.docx` + Excel `.xlsx`, compteurs exacts anti-purge) | T2.2, T2.3 | 2–2,5 j | `[ ]` |
-| **T3.3** | Phase 3 | ⭐⭐ | Application mobile installable (PWA via Tailscale HTTPS `tailscale serve`) | T0.4, T1.3 | 1,5 j | `[ ]` |
+| **T3.1** | Phase 3 | ⭐⭐ | SITREP automatique du matin à 07h00 EAT (synthèse + carte tactique PNG + signaux faibles) | T2.2, T2.3 | 2 j | `[x]` |
+| **T3.2** | Phase 3 | ⭐⭐ | Rapport mensuel d'activité (Word `.docx` + Excel `.xlsx`, compteurs exacts anti-purge) | T2.2, T2.3 | 2–2,5 j | `[x]` |
+| **T3.3** | Phase 3 | ⭐⭐ | Application mobile installable (PWA & lecteur plein écran mobile) | T0.4, T1.3 | 1,5 j | `[x]` |
 | **T4.1** | Phase 4 | ⭐ | Détection d'images recyclées (dHash 64-bit Pillow + archive 180 j + anti-logos) | T1.3 | 1,5 j | `[ ]` |
 | **T4.2** | Phase 4 | ⭐ | Transcription radio/TV locale (`faster-whisper` CPU `int8`, limites linguistiques explicites) | T2.1 | 2,5–3 j | `[ ]` |
 

@@ -453,6 +453,7 @@ export interface NotificationChannel {
   is_active: number;
   trigger_priority: number;
   trigger_digest: number;
+  trigger_sitrep?: number;
   last_sent_at?: string | null;
   last_error?: string | null;
 }
@@ -682,4 +683,53 @@ export interface TranslationStatusResponse {
     http_base_url: string;
     loaded_in_memory: boolean;
   };
+}
+
+export interface MorningSitrepSettings {
+  enabled: boolean;
+  hour_eat: number;
+  period_hours: number;
+}
+
+export interface SitrepArchiveItem {
+  id: number;
+  ref_code: string;
+  sitrep_date_eat: string;
+  period_hours: number;
+  sent_channels_count: number;
+  created_at: string;
+  summary: {
+    executive_summary?: string;
+    hotspots_count?: number;
+    kpis?: Record<string, number>;
+  };
+}
+
+export interface MonthlyReportPreview {
+  month: string;
+  prev_month: string;
+  kpis: {
+    total: number;
+    priority: number;
+    translated: number;
+    nato_graded: number;
+    validated: number;
+    rejected: number;
+    prev_month_total: number;
+    delta_pct: number | null;
+    bulletins_count: number;
+    sitreps_count: number;
+    cases_active_count: number;
+    notifications_sent: number;
+    audit_events_count: number;
+    source_auto_healed_events: number;
+    source_error_events: number;
+  };
+  daily_series: Array<{ date: string; total: number; priority: number; translated: number }>;
+  theaters: Array<{ name: string; total: number; priority: number }>;
+  sources: Array<{ name: string; total: number; priority: number; reliability_grade: string }>;
+  entities: Array<{ name: string; total: number }>;
+  bulletins: Array<{ id: number; ref_code: string; edition: string; edition_date: string; articles_count: number }>;
+  sitreps: Array<{ id: number; ref_code: string; sitrep_date_eat: string; period_hours: number; sent_channels_count: number }>;
+  cases: Array<{ id: number; code_ref: string; title: string; theater: string; status: string; articles_count: number; notes_count: number }>;
 }

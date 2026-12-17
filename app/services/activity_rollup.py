@@ -276,3 +276,295 @@ def get_exact_daily_series(dimension: str, days: int = 14) -> List[Dict[str, Any
         {"date": d, "key": k, "total": cnt}
         for (d, k), cnt in sorted(by_date_key.items())
     ]
+
+
+def _previous_month_str(month: str) -> str:
+    year, m = int(month[:4]), int(month[5:7])
+    if m == 1:
+        return f"{year - 1:04d}-12"
+    return f"{year:04d}-{m - 1:02d}"
+
+
+def _month_bounds(month: str) -> Tuple[str, str]:
+    year, m = int(month[:4]), int(month[5:7])
+    start = f"{year:04d}-{m:02d}-01"
+    if m == 12:
+        end = f"{year + 1:04d}-01-01"
+    else:
+        end = f"{year:04d}-{m + 1:02d}-01"
+    return start, end
+
+
+def _compute_single_month_global_total(conn: sqlite3.Connection, month: str) -> int:
+    m_prefix = f"{month}-%"
+    purged_row = conn.execute(
+        "SELECT COALESCE(SUM(purged_total), 0) FROM daily_activity_metrics WHERE dimension = 'global' AND metric_date LIKE ?",
+        (m_prefix,),
+    ).fetchone()
+    live_row = conn.execute(
+        """
+        SELECT COUNT(*) FROM articles
+        WHERE CASE WHEN published_at != '' THEN substr(published_at, 1, 7) ELSE substr(created_at, 1, 7) END = ?
+        """,
+        (month,),
+    ).fetchone()
+    return int(purged_row[0] or 0) + int(live_row[0] or 0)
+
+
+def get_monthly_activity_summary(month: Optional[str] = None) -> Dict[str, Any]:
+    """
+    Agrège l'activité mensuelle EXACTE SDAT (`purged_delta` dans `daily_activity_metrics` + `articles` vivants)
+    avec zéro perte post-purge 48h et zéro double-comptage (T3.2).
+    """
+    if not month or len(month) != 7 or month[4] != "-":
+        month = datetime.now(timezone.utc).strftime("%Y-%m")
+    prev_month = _previous_month_str(month)
+    m_prefix = f"{month}-%"
+    start_date, end_date = _month_bounds(month)
+
+    totals = {"total": 0, "priority": 0, "translated": 0, "nato_graded": 0, "validated": 0, "rejected": 0}
+    daily_map: Dict[str, Dict[str, int]] = defaultdict(lambda: {"total": 0, "priority": 0, "translated": 0})
+    theaters_map: Dict[str, Dict[str, int]] = defaultdict(lambda: {"total": 0, "priority": 0})
+    sources_map: Dict[str, Dict[str, int]] = defaultdict(lambda: {"total": 0, "priority": 0})
+    entities_map: Dict[str, int] = defaultdict(int)
+    engines_map: Dict[str, int] = defaultdict(int)
+    languages_map: Dict[str, int] = defaultdict(int)
+
+    with get_db_connection() as conn:
+        # 1. Compteurs purgés (delta atomique enregistré une seule fois à la purge)
+        purged_rows = conn.execute(
+            """
+            SELECT metric_date, dimension, dimension_key,
+                   purged_total, purged_priority, purged_translated,
+                   purged_nato_graded, purged_validated, purged_rejected
+            FROM daily_activity_metrics
+            WHERE metric_date LIKE ?
+            """,
+            (m_prefix,),
+        ).fetchall()
+
+        for r in purged_rows:
+            dim = r["dimension"]
+            key = r["dimension_key"]
+            d = r["metric_date"]
+            pt = int(r["purged_total"] or 0)
+            pp = int(r["purged_priority"] or 0)
+            ptr = int(r["purged_translated"] or 0)
+            pn = int(r["purged_nato_graded"] or 0)
+            pv = int(r["purged_validated"] or 0)
+            pr = int(r["purged_rejected"] or 0)
+
+            if dim == "global":
+                totals["total"] += pt
+                totals["priority"] += pp
+                totals["translated"] += ptr
+                totals["nato_graded"] += pn
+                totals["validated"] += pv
+                totals["rejected"] += pr
+                daily_map[d]["total"] += pt
+                daily_map[d]["priority"] += pp
+                daily_map[d]["translated"] += ptr
+            elif dim == "theater":
+                theaters_map[key]["total"] += pt
+                theaters_map[key]["priority"] += pp
+            elif dim == "source":
+                sources_map[key]["total"] += pt
+                sources_map[key]["priority"] += pp
+            elif dim == "entity":
+                entities_map[key] += pt
+            elif dim == "engine":
+                engines_map[key] += pt
+            elif dim == "language":
+                languages_map[key] += pt
+
+        # 2. Articles encore vivants dans le mois (strictement disjoints des articles purgés)
+        prio_ids = {
+            int(r[0])
+            for r in conn.execute(
+                """
+                SELECT DISTINCT at.article_id
+                FROM article_tags at
+                JOIN tags t ON at.tag_id = t.id
+                WHERE lower(t.name) IN ('prioritaire', 'sécurité & défense', 'sécurité maritime', 'alerte')
+                """
+            ).fetchall()
+        }
+
+        live_rows = conn.execute(
+            """
+            SELECT id, published_at, created_at, keyword_term, source_name, engine,
+                   translation_status, reliability_score, workflow_status, detected_entities_json
+            FROM articles
+            WHERE CASE WHEN published_at != '' THEN substr(published_at, 1, 7) ELSE substr(created_at, 1, 7) END = ?
+            """,
+            (month,),
+        ).fetchall()
+
+        for r in live_rows:
+            aid = int(r["id"])
+            dkey = _article_date_key(r["published_at"], r["created_at"])
+            is_prio = 1 if aid in prio_ids else 0
+            tr_st = (r["translation_status"] or "none").strip().lower()
+            is_tr = 1 if tr_st in ("completed", "title_only") else 0
+            is_nato = 1 if (r["reliability_score"] or "").strip() else 0
+            wf = (r["workflow_status"] or "raw").strip().lower()
+
+            totals["total"] += 1
+            totals["priority"] += is_prio
+            totals["translated"] += is_tr
+            totals["nato_graded"] += is_nato
+            if wf == "validated":
+                totals["validated"] += 1
+            elif wf == "rejected":
+                totals["rejected"] += 1
+
+            daily_map[dkey]["total"] += 1
+            daily_map[dkey]["priority"] += is_prio
+            daily_map[dkey]["translated"] += is_tr
+
+            th = (r["keyword_term"] or "Général").strip()
+            theaters_map[th]["total"] += 1
+            theaters_map[th]["priority"] += is_prio
+
+            src = (r["source_name"] or "Source inconnue").strip()
+            sources_map[src]["total"] += 1
+            sources_map[src]["priority"] += is_prio
+
+            engines_map[(r["engine"] or "google").strip()] += 1
+            languages_map[tr_st] += 1
+
+            if r["detected_entities_json"]:
+                try:
+                    ents = json.loads(r["detected_entities_json"])
+                    for cname in {
+                        (e.get("name") or "").strip()
+                        for e in ents
+                        if isinstance(e, dict) and (e.get("name") or "").strip()
+                    }:
+                        entities_map[cname] += 1
+                except Exception:
+                    pass
+
+        # 3. Mois précédent (M vs M-1)
+        prev_total = _compute_single_month_global_total(conn, prev_month)
+        delta_pct = (
+            round(((totals["total"] - prev_total) / prev_total) * 100.0, 1)
+            if prev_total > 0
+            else None
+        )
+
+        # 4. Fiabilité OTAN & santé des sources
+        source_grades = {
+            r["name"]: (r["reliability_grade"] or "—")
+            for r in conn.execute("SELECT name, reliability_grade FROM sources").fetchall()
+        }
+        health_events_row = conn.execute(
+            """
+            SELECT
+                SUM(CASE WHEN status = 'auto_healed' THEN 1 ELSE 0 END) AS auto_healed_events,
+                SUM(CASE WHEN status IN ('blocked', 'circuit_open', 'degraded') THEN 1 ELSE 0 END) AS error_events
+            FROM source_health_events
+            WHERE substr(created_at, 1, 7) = ?
+            """,
+            (month,),
+        ).fetchone()
+
+        # 5. Production éditoriale & dossiers traités
+        bulletins = [
+            dict(r)
+            for r in conn.execute(
+                """
+                SELECT id, ref_code, edition, edition_date, articles_count, created_at
+                FROM bulletin_editions
+                WHERE substr(edition_date, 1, 7) = ? OR substr(created_at, 1, 7) = ?
+                ORDER BY created_at DESC
+                """,
+                (month, month),
+            ).fetchall()
+        ]
+        sitreps = [
+            dict(r)
+            for r in conn.execute(
+                """
+                SELECT id, ref_code, sitrep_date_eat, period_hours, sent_channels_count, created_at
+                FROM sitrep_editions
+                WHERE substr(sitrep_date_eat, 1, 7) = ?
+                ORDER BY sitrep_date_eat DESC
+                """,
+                (month,),
+            ).fetchall()
+        ]
+        cases = [
+            dict(r)
+            for r in conn.execute(
+                """
+                SELECT c.id, c.code_ref, c.title, c.theater, c.priority, c.status, c.created_at, c.updated_at,
+                       (SELECT COUNT(*) FROM case_articles ca WHERE ca.case_id = c.id) AS articles_count,
+                       (SELECT COUNT(*) FROM case_notes cn WHERE cn.case_id = c.id) AS notes_count
+                FROM case_files c
+                WHERE substr(c.created_at, 1, 7) <= ?
+                  AND (c.status != 'closed' OR substr(c.updated_at, 1, 7) = ?)
+                ORDER BY c.updated_at DESC
+                """,
+                (month, month),
+            ).fetchall()
+        ]
+        notifs_sent = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM notification_log WHERE status = 'sent' AND substr(sent_at, 1, 7) = ?",
+                (month,),
+            ).fetchone()[0]
+            or 0
+        )
+        audit_count = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM audit_log WHERE substr(created_at, 1, 7) = ?",
+                (month,),
+            ).fetchone()[0]
+            or 0
+        )
+
+    daily_series = [
+        {"date": d, **vals} for d, vals in sorted(daily_map.items()) if start_date <= d < end_date
+    ]
+    theaters_list = sorted(
+        [{"name": k, **v} for k, v in theaters_map.items()],
+        key=lambda x: (-x["total"], x["name"]),
+    )[:15]
+    sources_list = sorted(
+        [
+            {"name": k, **v, "reliability_grade": source_grades.get(k, "—")}
+            for k, v in sources_map.items()
+        ],
+        key=lambda x: (-x["total"], x["name"]),
+    )[:15]
+    entities_list = sorted(
+        [{"name": k, "total": v} for k, v in entities_map.items()],
+        key=lambda x: (-x["total"], x["name"]),
+    )[:15]
+
+    return {
+        "month": month,
+        "prev_month": prev_month,
+        "kpis": {
+            **totals,
+            "prev_month_total": prev_total,
+            "delta_pct": delta_pct,
+            "bulletins_count": len(bulletins),
+            "sitreps_count": len(sitreps),
+            "cases_active_count": len(cases),
+            "notifications_sent": notifs_sent,
+            "audit_events_count": audit_count,
+            "source_auto_healed_events": int(health_events_row["auto_healed_events"] or 0) if health_events_row else 0,
+            "source_error_events": int(health_events_row["error_events"] or 0) if health_events_row else 0,
+        },
+        "daily_series": daily_series,
+        "theaters": theaters_list,
+        "sources": sources_list,
+        "entities": entities_list,
+        "engines": dict(sorted(engines_map.items(), key=lambda kv: -kv[1])),
+        "languages": dict(sorted(languages_map.items(), key=lambda kv: -kv[1])),
+        "bulletins": bulletins,
+        "sitreps": sitreps,
+        "cases": cases,
+    }

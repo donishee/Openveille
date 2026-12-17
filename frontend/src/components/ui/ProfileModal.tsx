@@ -235,6 +235,30 @@ export function ProfileModal({ open, onClose }: { open: boolean; onClose: () => 
             </p>
           </div>
         )}
+
+        <div className="pt-2 border-t border-slate-800 flex items-center justify-between gap-2">
+          <span className="text-[10px] text-slate-400">Hygiène navigateur / PWA (aucune donnée sensible cachée)</span>
+          <button
+            type="button"
+            onClick={async () => {
+              try {
+                if ("caches" in window) {
+                  const keys = await window.caches.keys();
+                  await Promise.all(keys.map((k) => window.caches.delete(k)));
+                }
+                if (navigator.serviceWorker?.controller) {
+                  navigator.serviceWorker.controller.postMessage({ type: "CLEAR_OPENVEILLE_CACHE" });
+                }
+                pushToast("Cache local du navigateur vidé.", "info");
+              } catch {
+                pushToast("Aucun cache local à nettoyer.", "info");
+              }
+            }}
+            className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-slate-300 hover:bg-slate-800"
+          >
+            Vider le cache local
+          </button>
+        </div>
       </div>
     </ModalDialog>
   );

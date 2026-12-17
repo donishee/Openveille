@@ -145,6 +145,33 @@ async def send_telegram_message(bot_token: str, chat_id: str, html_text: str) ->
         return False, f"Erreur Telegram : {exc}"
 
 
+async def send_telegram_photo(
+    bot_token: str,
+    chat_id: str,
+    photo_bytes: bytes,
+    caption_html: str = "",
+    filename: str = "carte_tactique_sdat.png",
+) -> Tuple[bool, str]:
+    """Envoie une image PNG (carte tactique SITREP) via Telegram Bot API sendPhoto."""
+    if not bot_token or not chat_id:
+        return False, "Configuration Telegram incomplète (bot_token ou chat_id manquant)."
+    api_url = f"https://api.telegram.org/bot{bot_token}/sendPhoto"
+    data = {
+        "chat_id": str(chat_id),
+        "caption": (caption_html or "")[:1024],
+        "parse_mode": "HTML",
+    }
+    files = {"photo": (filename, photo_bytes, "image/png")}
+    try:
+        async with httpx.AsyncClient(timeout=20.0, verify=True) as client:
+            resp = await client.post(api_url, data=data, files=files)
+            if resp.status_code == 200:
+                return True, "Carte PNG Telegram envoyée."
+            return False, f"Telegram sendPhoto HTTP {resp.status_code}: {resp.text[:200]}"
+    except Exception as exc:
+        return False, f"Erreur Telegram sendPhoto : {exc}"
+
+
 def _send_smtp_sync(
     *,
     smtp_host: str,
@@ -159,6 +186,8 @@ def _send_smtp_sync(
     use_tls: bool = True,
     attachment_bytes: Optional[bytes] = None,
     attachment_filename: Optional[str] = None,
+    image_bytes: Optional[bytes] = None,
+    image_filename: Optional[str] = None,
 ) -> Tuple[bool, str]:
     if not smtp_host or not recipients:
         return False, "Configuration SMTP incomplète (hôte ou destinataires manquants)."
@@ -176,6 +205,13 @@ def _send_smtp_sync(
             maintype="application",
             subtype="vnd.openxmlformats-officedocument.wordprocessingml.document",
             filename=attachment_filename,
+        )
+    if image_bytes and image_filename:
+        msg.add_attachment(
+            image_bytes,
+            maintype="image",
+            subtype="png",
+            filename=image_filename,
         )
 
     try:
@@ -205,6 +241,8 @@ async def send_email_notification(
     text_body: str,
     attachment_bytes: Optional[bytes] = None,
     attachment_filename: Optional[str] = None,
+    image_bytes: Optional[bytes] = None,
+    image_filename: Optional[str] = None,
 ) -> Tuple[bool, str]:
     settings = get_settings()
     host = cfg.get("smtp_host") or settings.smtp_host
@@ -233,6 +271,8 @@ async def send_email_notification(
         use_tls=use_tls,
         attachment_bytes=attachment_bytes,
         attachment_filename=attachment_filename,
+        image_bytes=image_bytes,
+        image_filename=image_filename,
     )
 
 
@@ -269,6 +309,9 @@ async def dispatch_channel(
     telegram_html: Optional[str] = None,
     attachment_bytes: Optional[bytes] = None,
     attachment_filename: Optional[str] = None,
+    image_bytes: Optional[bytes] = None,
+    image_filename: Optional[str] = None,
+    image_caption_html: Optional[str] = None,
 ) -> Tuple[bool, str]:
     ctype = (channel.get("channel_type") or "").lower()
     try:
@@ -280,6 +323,16 @@ async def dispatch_channel(
         settings = get_settings()
         token = cfg.get("bot_token") or settings.telegram_bot_token
         chat_id = cfg.get("chat_id") or settings.telegram_chat_id
+        if image_bytes:
+            ok_img, info_img = await send_telegram_photo(
+                token,
+                chat_id,
+                image_bytes,
+                caption_html=image_caption_html or f"🗺️ <b>{html.escape(subject)}</b>",
+                filename=image_filename or "carte_tactique_sdat.png",
+            )
+            if not ok_img:
+                return False, info_img
         return await send_telegram_message(token, chat_id, telegram_html if telegram_html is not None else html_body)
     elif ctype == "email":
         return await send_email_notification(
@@ -289,6 +342,8 @@ async def dispatch_channel(
             text_body=text_body,
             attachment_bytes=attachment_bytes,
             attachment_filename=attachment_filename,
+            image_bytes=image_bytes,
+            image_filename=image_filename,
         )
     elif ctype == "webhook":
         url = cfg.get("url") or cfg.get("webhook_url") or ""

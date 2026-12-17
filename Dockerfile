@@ -24,10 +24,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     MEDIA_DIR=/data/media \
     BULLETINS_DIR=/data/bulletins
 
-# Dépendances système minimales (curl pour healthcheck, sqlite3 pour backups à chaud)
+# Dépendances système minimales (curl healthcheck, sqlite3 backups à chaud, DejaVu TrueType pour PNG accents FR)
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     sqlite3 \
+    fonts-dejavu-core \
     && rm -rf /var/lib/apt/lists/*
 
 # Création de l'utilisateur non-privilégié openveille (UID/GID 1000)

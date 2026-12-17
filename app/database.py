@@ -20,7 +20,7 @@ from app.core.security import normalize_nato_score, sanitize_hex_color
 
 logger = logging.getLogger("openveille.db")
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 # Aliases de rétrocompatibilité évalués au chargement (les fonctions lisent get_settings() à chaud)
 _initial_settings = get_settings()
@@ -574,6 +574,21 @@ def _create_base_schema(cursor: sqlite3.Cursor) -> None:
         );
     """)
 
+    # V6.3 (T3.1) : Archives des SITREP matinaux automatiques (idempotence par sitrep_date_eat)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS sitrep_editions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ref_code TEXT NOT NULL UNIQUE,
+            sitrep_date_eat TEXT NOT NULL UNIQUE,
+            period_hours INTEGER DEFAULT 24,
+            summary_json TEXT NOT NULL,
+            map_png_path TEXT NULL,
+            html_snapshot TEXT NOT NULL,
+            sent_channels_count INTEGER DEFAULT 0,
+            created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now'))
+        );
+    """)
+
 
 def _ensure_columns_for_legacy_dbs(cursor: sqlite3.Cursor) -> None:
     """Ajoute les colonnes introduites au fil des versions V1..V6 si la base est pré-existante."""
@@ -653,6 +668,10 @@ def _ensure_columns_for_legacy_dbs(cursor: sqlite3.Cursor) -> None:
         ("description", "TEXT DEFAULT ''"),
     ])
 
+    _add_missing("notification_channels", [
+        ("trigger_sitrep", "INTEGER DEFAULT 0"),
+    ])
+
 
 def _ensure_indexes(cursor: sqlite3.Cursor) -> None:
     """Crée les index optimisés V6 et supprime les index redondants avec UNIQUE/PK."""
@@ -700,6 +719,7 @@ def _ensure_indexes(cursor: sqlite3.Cursor) -> None:
         "CREATE INDEX IF NOT EXISTS idx_source_health_events_src ON source_health_events(source_id, created_at DESC);",
         "CREATE INDEX IF NOT EXISTS idx_daily_metrics_dim_date ON daily_activity_metrics(dimension, metric_date DESC);",
         "CREATE INDEX IF NOT EXISTS idx_translation_cache_created ON translation_cache(created_at);",
+        "CREATE INDEX IF NOT EXISTS idx_sitrep_editions_date ON sitrep_editions(sitrep_date_eat DESC);",
     ]
     for ddl in indexes:
         cursor.execute(ddl)

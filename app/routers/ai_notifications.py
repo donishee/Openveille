@@ -133,8 +133,10 @@ async def create_channel_route(payload: NotificationChannelCreate) -> Dict[str, 
         cur = conn.cursor()
         cur.execute(
             """
-            INSERT INTO notification_channels (name, channel_type, config_json, is_active, trigger_priority, trigger_digest)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT INTO notification_channels (
+                name, channel_type, config_json, is_active, trigger_priority, trigger_digest, trigger_sitrep
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 payload.name.strip(),
@@ -143,6 +145,7 @@ async def create_channel_route(payload: NotificationChannelCreate) -> Dict[str, 
                 1 if payload.is_active else 0,
                 1 if payload.trigger_priority else 0,
                 1 if payload.trigger_digest else 0,
+                1 if payload.trigger_sitrep else 0,
             ),
         )
         cid = cur.lastrowid
@@ -172,6 +175,9 @@ async def update_channel_route(channel_id: int, payload: NotificationChannelUpda
     if payload.trigger_digest is not None:
         updates.append("trigger_digest = ?")
         params.append(1 if payload.trigger_digest else 0)
+    if payload.trigger_sitrep is not None:
+        updates.append("trigger_sitrep = ?")
+        params.append(1 if payload.trigger_sitrep else 0)
     if payload.config is not None:
         merged = dict(cur_cfg)
         for k, v in payload.config.items():

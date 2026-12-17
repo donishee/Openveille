@@ -302,7 +302,7 @@ def get_tactical_map_data(
             FROM articles a
             WHERE a.published_at >= ?
             ORDER BY a.published_at DESC
-            LIMIT 600
+            LIMIT 2000
             """,
             (cutoff,),
         ).fetchall()

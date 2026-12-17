@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { BookOpen, Globe2, Newspaper, Radar, Rss } from "lucide-react";
 import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query";
 import { BulletinAtelierView } from "./components/bulletin/BulletinAtelierView";
 import { CasesView } from "./components/cases/CasesView";
@@ -79,6 +80,13 @@ function OpenVeilleShell() {
         selectArticle(id);
       }
     }
+    const rawSection = params.get("section");
+    if (
+      rawSection &&
+      ["desk", "map", "cases", "sitrep", "entities", "bulletin", "sources", "rules", "ai"].includes(rawSection)
+    ) {
+      setActiveSection(rawSection as typeof activeSection);
+    }
     const rawEntity = params.get("entity");
     if (rawEntity && rawEntity.trim()) {
       openEntityDossier(rawEntity.trim());
@@ -126,6 +134,37 @@ function OpenVeilleShell() {
       <EntityDossierModal />
       <ShortcutsModal />
       <ToastRegion />
+
+      {/* Barre de navigation tactile compacte mobile (< md) */}
+      <nav
+        aria-label="Navigation mobile"
+        className="md:hidden shrink-0 border-t border-slate-800 bg-slate-950/95 px-2 pt-1.5 pb-[max(0.45rem,env(safe-area-inset-bottom))] grid grid-cols-5 gap-1"
+      >
+        {(
+          [
+            { id: "desk", label: "Desk", Icon: Newspaper },
+            { id: "map", label: "Carte", Icon: Globe2 },
+            { id: "sitrep", label: "SITREP", Icon: Radar },
+            { id: "bulletin", label: "Revue", Icon: BookOpen },
+            { id: "sources", label: "Sources", Icon: Rss },
+          ] as const
+        ).map(({ id, label, Icon }) => {
+          const active = activeSection === id;
+          return (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setActiveSection(id)}
+              className={`flex flex-col items-center justify-center rounded-lg py-1.5 text-[10px] font-semibold ${
+                active ? "bg-sky-500/20 text-sky-300" : "text-slate-400 hover:text-white"
+              }`}
+            >
+              <Icon className="h-4 w-4 mb-0.5" aria-hidden="true" />
+              <span>{label}</span>
+            </button>
+          );
+        })}
+      </nav>
     </div>
   );
 }

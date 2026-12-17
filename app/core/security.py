@@ -622,6 +622,8 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
                 "font-src 'self' https://fonts.gstatic.com data:; "
                 "script-src 'self' 'unsafe-inline'; "
                 "connect-src 'self'; "
+                "worker-src 'self'; "
+                "manifest-src 'self'; "
                 "frame-ancestors 'self'; "
                 "base-uri 'self'; "
                 "form-action 'self';",

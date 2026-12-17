@@ -332,6 +332,7 @@ class NotificationChannelCreate(BaseModel):
     is_active: bool = True
     trigger_priority: bool = True
     trigger_digest: bool = False
+    trigger_sitrep: bool = False
 
 
 class NotificationChannelUpdate(BaseModel):
@@ -340,6 +341,13 @@ class NotificationChannelUpdate(BaseModel):
     is_active: Optional[bool] = None
     trigger_priority: Optional[bool] = None
     trigger_digest: Optional[bool] = None
+    trigger_sitrep: Optional[bool] = None
+
+
+class MorningSitrepSettingsPayload(BaseModel):
+    enabled: bool = False
+    hour_eat: int = Field(default=7, ge=0, le=23)
+    period_hours: int = Field(default=24, ge=6, le=72)
 
 
 class DigestSettingsPayload(BaseModel):

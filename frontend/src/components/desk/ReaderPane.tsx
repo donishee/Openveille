@@ -354,7 +354,7 @@ export function ReaderPane() {
 
   const containerClass = readerFullscreen
     ? "fixed inset-0 z-50 bg-slate-950 flex flex-col"
-    : "w-full lg:w-[46%] xl:w-[44%] shrink-0 border-l border-slate-800 bg-slate-950/95 flex flex-col overflow-hidden";
+    : "fixed inset-0 z-40 lg:static lg:z-auto w-full lg:w-[46%] xl:w-[44%] shrink-0 border-l border-slate-800 bg-slate-950 flex flex-col overflow-hidden";
 
   return (
     <aside aria-label="Volet de lecture détaillé" className={containerClass}>
