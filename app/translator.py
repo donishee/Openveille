@@ -895,12 +895,13 @@ def translate_articles_preview_batch_sync(article_ids: List[int]) -> List[Dict[s
                 global _LEGACY_CONSECUTIVE_FAILURES
                 _LEGACY_CONSECUTIVE_FAILURES = 0
 
+            cache_writes: List[Tuple[str, str]] = []
             with get_db_connection() as conn:
                 for row, t_orig, c_orig, prev_orig, t_cached, t_idx, p_cached, p_idx in slots:
                     aid = int(row["id"])
                     t_fr = t_cached or (fetched[t_idx] if t_idx >= 0 else t_orig)
                     if t_idx >= 0 and t_fr:
-                        _cache_put(t_orig, src_lang, "unofficial_legacy", t_fr)
+                        cache_writes.append((t_orig, t_fr))
                     if not prev_orig:
                         p_fr = ""
                     elif prev_orig == t_orig:
@@ -908,7 +909,7 @@ def translate_articles_preview_batch_sync(article_ids: List[int]) -> List[Dict[s
                     else:
                         p_fr = p_cached or (fetched[p_idx] if p_idx >= 0 else prev_orig)
                         if p_idx >= 0 and p_fr:
-                            _cache_put(prev_orig, src_lang, "unofficial_legacy", p_fr)
+                            cache_writes.append((prev_orig, p_fr))
 
                     is_partial = len(c_orig) > 320
                     target_status = "title_only" if is_partial else "completed"
@@ -929,6 +930,14 @@ def translate_articles_preview_batch_sync(article_ids: List[int]) -> List[Dict[s
                         "status": target_status,
                         "provider": "unofficial_legacy",
                     })
+                for src_txt, tr_txt in cache_writes:
+                    conn.execute(
+                        """
+                        INSERT OR REPLACE INTO translation_cache (source_hash, src_lang, provider, translated_text, created_at)
+                        VALUES (?, ?, 'unofficial_legacy', ?, ?)
+                        """,
+                        (_cache_key(src_txt, src_lang, "unofficial_legacy"), src_lang, tr_txt, utc_now_iso()),
+                    )
                 conn.commit()
 
             for row, t_orig, c_orig, _, _, _, _, _ in slots:
