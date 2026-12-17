@@ -3,38 +3,48 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+    image: openveille:v6
     container_name: openveille-desk
     restart: unless-stopped
-    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8080"]
+    # Par défaut écoute locale (ou sur l'interface Tailscale via OPENVEILLE_BIND_HOST)
     ports:
-      # Écoute locale sécurisée par défaut sur le poste
-      - "127.0.0.1:8080:8080"
+      - "${OPENVEILLE_BIND_HOST:-127.0.0.1}:8080:8080"
     volumes:
-      # Montages relatifs universels (compatibles Windows, macOS et Linux)
-      - ./app:/app/app
-      - ./data:/root/veille/data
-      - ./backups:/root/veille/backups
+      - ./data:/data
+      - ./backups:/backups
+    env_file:
+      - path: .env
+        required: false
     environment:
-      - DATABASE_PATH=/root/veille/data/veille.db
-      - BACKUP_DIR=/root/veille/backups
+      - OPENVEILLE_DOCKER=1
+      - DATABASE_PATH=/data/veille.db
+      - BACKUP_DIR=/backups
+      - MEDIA_DIR=/data/media
+      - BULLETINS_DIR=/data/bulletins
       - PYTHONUNBUFFERED=1
+    security_opt:
+      - no-new-privileges:true
     logging:
       driver: "json-file"
       options:
         max-size: "10m"
         max-file: "3"
 
-  rss-bridge:
-    image: rssbridge/rss-bridge:latest
-    container_name: openveille-rss-bridge
+  # Optionnel : Moteur IA local 100 % souverain (activer via : docker compose --profile ollama up -d)
+  ollama:
+    image: ollama/ollama:latest
+    container_name: openveille-ollama
+    profiles: ["ollama"]
     restart: unless-stopped
     ports:
-      - "127.0.0.1:3000:80"
-    environment:
-      - RSSBRIDGE_DEBUG=0
+      - "127.0.0.1:11434:11434"
+    volumes:
+      - ollama_data:/root/.ollama
     logging:
       driver: "json-file"
       options:
-        max-size: "5m"
+        max-size: "10m"
         max-file: "2"
 
+volumes:
+  ollama_data:

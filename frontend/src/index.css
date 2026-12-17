@@ -1,0 +1,84 @@
+@import "tailwindcss";
+@import "leaflet/dist/leaflet.css";
+
+.leaflet-container {
+  background: #070d1a !important;
+  font-family: inherit;
+}
+.leaflet-popup-content-wrapper,
+.leaflet-popup-tip {
+  background: #0f172a !important;
+  color: #f1f5f9 !important;
+  border: 1px solid #334155;
+}
+
+:root {
+  color-scheme: dark;
+  --ov-bg: #080d1a;
+  --ov-panel: #0f172a;
+  --ov-card: #131d33;
+  --ov-border: #1e293b;
+  --ov-accent: #38bdf8;
+}
+
+/* Contraste WCAG AA et anneau de focus clavier visible partout */
+:where(a:any-link, button, input, select, textarea, [tabindex="0"]):focus-visible {
+  outline: 2px solid var(--ov-accent);
+  outline-offset: 2px;
+}
+
+/* Règles Modern Web Guidance pour <dialog> natif (top-layer, anti-scroll chaîne) */
+dialog.ov-dialog {
+  padding: 0;
+  border: 1px solid #334155;
+  border-radius: 14px;
+  background: #0f172a;
+  color: #f1f5f9;
+  box-shadow: 0 25px 60px rgba(0, 0, 0, 0.65);
+  max-height: calc(100dvh - 32px);
+  max-width: calc(100vw - 24px);
+  margin: auto;
+  overflow: hidden;
+}
+
+dialog.ov-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+dialog.ov-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.ov-dialog::backdrop {
+  background-color: rgba(2, 6, 23, 0.78);
+  backdrop-filter: blur(4px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+/* Scrollbars discrètes */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #334155;
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #475569;
+}
+
+/* Conteneur toast en top-layer popover si supporté */
+.ov-toast-layer[popover] {
+  inset: auto 16px 16px auto;
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  overflow: visible;
+}

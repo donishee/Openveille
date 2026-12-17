@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <title>{{ case.code_ref }} — {{ case.title }}</title>
+  <style>
+    @page { size: A4; margin: 16mm; }
+    * { box-sizing: border-box; }
+    body { font-family: "Segoe UI", -apple-system, Arial, sans-serif; color: #0f172a; background: #f1f5f9; margin: 0; padding: 20px; }
+    .toolbar { max-width: 210mm; margin: 0 auto 14px auto; display: flex; justify-content: flex-end; gap: 10px; }
+    .btn { background: #0f294a; color: #fff; border: none; padding: 8px 14px; border-radius: 6px; font-weight: 700; font-size: 12px; cursor: pointer; text-decoration: none; }
+    .btn.secondary { background: #0369a1; }
+    .sheet { max-width: 210mm; margin: 0 auto; background: #fff; padding: 20mm 16mm; box-shadow: 0 8px 30px rgba(15, 23, 42, .12); }
+    .header { border-bottom: 3px solid #0f294a; padding-bottom: 12px; margin-bottom: 18px; display: flex; justify-content: space-between; align-items: flex-end; }
+    .org { font-size: 10px; letter-spacing: 1px; text-transform: uppercase; color: #475569; font-weight: 700; }
+    .ref { font-size: 12px; font-weight: 800; color: #0f294a; background: #e0f2fe; padding: 4px 10px; border-radius: 4px; }
+    h1 { margin: 6px 0 0 0; font-size: 20px; color: #0f294a; }
+    .meta-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 6px; padding: 10px; margin-bottom: 18px; font-size: 11px; }
+    .meta-grid strong { display: block; color: #475569; font-size: 9px; text-transform: uppercase; }
+    h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .6px; color: #0f294a; border-left: 4px solid #0284c7; padding-left: 8px; margin: 20px 0 10px 0; }
+    .summary-box { background: #f8fafc; border-left: 3px solid #0f294a; padding: 10px 14px; font-size: 12px; line-height: 1.6; white-space: pre-line; }
+    .note { border: 1px solid #e2e8f0; border-radius: 6px; padding: 8px 12px; margin-bottom: 8px; font-size: 11.5px; }
+    .note-meta { font-size: 10px; color: #64748b; margin-bottom: 4px; font-weight: 700; }
+    .art { border-bottom: 1px solid #e2e8f0; padding: 10px 0; page-break-inside: avoid; }
+    .art-title { font-size: 13px; font-weight: 700; color: #0f172a; margin: 0 0 4px 0; }
+    .art-meta { font-size: 10.5px; color: #475569; margin-bottom: 5px; }
+    .badge { display: inline-block; padding: 1px 6px; border-radius: 4px; background: #dbeafe; color: #1e3a8a; font-weight: 700; font-size: 10px; margin-left: 6px; }
+    .art-body { font-size: 11.5px; line-height: 1.55; color: #1e293b; text-align: justify; margin: 0; }
+    .comment { background: #fffbeb; border-left: 3px solid #f59e0b; padding: 6px 10px; margin-top: 6px; font-size: 11px; color: #78350f; }
+    .footer { margin-top: 24px; border-top: 1px solid #cbd5e1; padding-top: 8px; font-size: 9.5px; color: #64748b; display: flex; justify-content: space-between; }
+    @media print { body { background: #fff; padding: 0; } .toolbar { display: none; } .sheet { box-shadow: none; padding: 0; } }
+  </style>
+</head>
+<body>
+  <div class="toolbar">
+    <a class="btn secondary" href="/api/cases/{{ case.id }}/export/docx">Télécharger Word (.docx)</a>
+    <button class="btn" onclick="window.print()">Imprimer / PDF A4</button>
+  </div>
+
+  <div class="sheet">
+    <div class="header">
+      <div>
+        <div class="org">Police Nationale de Djibouti • SDAT — Dossier d'Enquête &amp; Suivi Stratégique</div>
+        <h1>{{ case.title }}</h1>
+      </div>
+      <div class="ref">{{ case.code_ref }}</div>
+    </div>
+
+    <div class="meta-grid">
+      <div><strong>Théâtre</strong>{{ case.theater }}</div>
+      <div><strong>Statut</strong>{{ status_label }}</div>
+      <div><strong>Priorité</strong>{{ priority_label }}</div>
+      <div><strong>Analyste Référent</strong>{{ case.lead_analyst or 'Cellule SDAT' }}</div>
+    </div>
+
+    {% if case.summary %}
+    <h2>I. Synthèse du Dossier</h2>
+    <div class="summary-box">{{ case.summary }}</div>
+    {% endif %}
+
+    {% if notes %}
+    <h2>II. Chronologie &amp; Notes d'Enquête ({{ notes|length }})</h2>
+    {% for n in notes %}
+    <div class="note">
+      <div class="note-meta">{{ n.created_display }} — {{ n.author }}</div>
+      <div>{{ n.content }}</div>
+    </div>
+    {% endfor %}
+    {% endif %}
+
+    <h2>III. Pièces &amp; Dépêches Rattachées ({{ articles|length }})</h2>
+    {% for a in articles %}
+    <div class="art">
+      <div class="art-title">{{ loop.index }}. {{ a.display_title }}</div>
+      <div class="art-meta">
+        <strong>{{ a.source_name }}</strong> • {{ a.published_display }}
+        {% if a.reliability_score %}<span class="badge">OTAN {{ a.reliability_score }}</span>{% endif %}
+        {% if a.workflow_status == 'validated' %}<span class="badge" style="background:#dcfce7;color:#166534;">Validé SDAT</span>{% endif %}
+      </div>
+      <p class="art-body">{{ a.excerpt }}</p>
+      {% if a.analyst_comment or a.analyst_note %}
+      <div class="comment"><strong>Note SDAT :</strong> {{ a.analyst_comment or a.analyst_note }}</div>
+      {% endif %}
+      {% if a.safe_url != '#' %}
+      <div style="font-size:10px;color:#0369a1;margin-top:4px;word-break:break-all;">Source : {{ a.safe_url }}</div>
+      {% endif %}
+    </div>
+    {% endfor %}
+
+    <div class="footer">
+      <span>OpenVeille V6.1 — Document interne SDAT (généré le {{ generated_at }})</span>
+      <span>{{ case.code_ref }} • {{ articles|length }} pièce(s)</span>
+    </div>
+  </div>
+</body>
+</html>

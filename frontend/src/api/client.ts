@@ -1,0 +1,428 @@
+import type {
+  AiStatusResponse,
+  ArchiveRagResponse,
+  ArticleDetail,
+  ArticlesPageResponse,
+  AuditLogItem,
+  BulletinArchiveItem,
+  BulletinArticle,
+  BulletinCompareResponse,
+  BulletinQualityCheck,
+  CaseDetail,
+  CaseSummary,
+  DeskStats,
+  EntityDirectoryItem,
+  EntityDossier,
+  EntityGraphResponse,
+  FolderItem,
+  NotificationChannel,
+  PageMonitorEvent,
+  PageMonitorItem,
+  PropagationAnalysisResponse,
+  RuleItem,
+  SavedViewItem,
+  SitrepData,
+  SourceItem,
+  TacticalMapResponse,
+  TagItem,
+} from "../types/api";
+import { useDeskStore } from "../stores/useDeskStore";
+
+export class ApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+  }
+}
+
+export async function apiFetch<T>(
+  path: string,
+  options: RequestInit & { signal?: AbortSignal } = {}
+): Promise<T> {
+  const isFormData = options.body instanceof FormData;
+  const { analystName, analystRole } = useDeskStore.getState();
+  const headers: Record<string, string> = {
+    Accept: "application/json",
+    "X-SDAT-Analyst": encodeURIComponent(analystName || "Analyste SDAT"),
+    "X-SDAT-Role": analystRole || "analyst",
+    ...(isFormData ? {} : { "Content-Type": "application/json" }),
+    ...(options.headers as Record<string, string> | undefined),
+  };
+
+  const resp = await fetch(path, { ...options, headers });
+  if (!resp.ok) {
+    let detail = `Erreur HTTP ${resp.status}`;
+    try {
+      const errJson = await resp.json();
+      if (errJson?.detail) {
+        detail = typeof errJson.detail === "string" ? errJson.detail : JSON.stringify(errJson.detail);
+      }
+    } catch {
+      // ignore non-json error body
+    }
+    throw new ApiError(resp.status, detail);
+  }
+  const ct = resp.headers.get("content-type") || "";
+  if (ct.includes("application/json")) {
+    return (await resp.json()) as T;
+  }
+  return (await resp.text()) as unknown as T;
+}
+
+export function buildQuery(params: Record<string, string | number | boolean | null | undefined>): string {
+  const qs = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    if (v === null || v === undefined || v === "" || v === false) continue;
+    qs.set(k, String(v));
+  }
+  const s = qs.toString();
+  return s ? `?${s}` : "";
+}
+
+export const api = {
+  // Système
+  getStats: (signal?: AbortSignal) => apiFetch<DeskStats>("/api/stats", { signal }),
+  triggerSync: () => apiFetch<{ message: string; status: string }>("/api/sync", { method: "POST" }),
+  triggerBackup: () => apiFetch<{ message: string; backup_file: string }>("/api/backup", { method: "POST" }),
+
+  // Articles
+  getArticles: (params: Record<string, string | number | boolean | null | undefined>, signal?: AbortSignal) =>
+    apiFetch<ArticlesPageResponse>(`/api/articles${buildQuery(params)}`, { signal }),
+  getArticle: (id: number, markRead = false, signal?: AbortSignal) =>
+    apiFetch<ArticleDetail>(`/api/articles/${id}?mark_read=${markRead}`, { signal }),
+  setArticleRead: (id: number, is_read: boolean) =>
+    apiFetch<{ id: number; is_read: boolean }>(`/api/articles/${id}/read`, {
+      method: "PATCH",
+      body: JSON.stringify({ is_read }),
+    }),
+  toggleBookmark: (id: number) =>
+    apiFetch<{ id: number; is_bookmarked: boolean; message: string }>(`/api/articles/${id}/bookmark`, {
+      method: "POST",
+    }),
+  markAllRead: (params: { keyword_id?: number | null; folder_id?: number | null; source_id?: number | null }) =>
+    apiFetch<{ updated_count: number; message: string }>(`/api/articles/mark-all-read${buildQuery(params)}`, {
+      method: "POST",
+    }),
+  translateArticle: (id: number, force = false) =>
+    apiFetch<{ id: number; title_fr: string; content_fr: string; status: string }>(
+      `/api/articles/${id}/translate?force=${force}`,
+      { method: "POST" }
+    ),
+  translateBatch: (article_ids: number[]) =>
+    apiFetch<{
+      count: number;
+      items: Array<{ id: number; title_fr: string; content_fr: string; status: string }>;
+    }>("/api/articles/translate-batch", {
+      method: "POST",
+      body: JSON.stringify({ article_ids }),
+    }),
+  extractFulltext: (id: number) =>
+    apiFetch<{ id: number; enriched: boolean; content_clean: string; title_fr?: string; content_fr?: string }>(
+      `/api/articles/${id}/extract-fulltext`,
+      { method: "POST" }
+    ),
+  updateNote: (id: number, payload: { analyst_note?: string; reliability_score?: string }) =>
+    apiFetch<{ id: number; updated: boolean }>(`/api/articles/${id}/note`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  updateBulletinMeta: (id: number, payload: Record<string, unknown>) =>
+    apiFetch<{ id: number; updated: boolean }>(`/api/articles/${id}/bulletin-meta`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+
+  // Théâtres / Dossiers / Tags / Vues
+  getFolders: (signal?: AbortSignal) => apiFetch<FolderItem[]>("/api/folders", { signal }),
+  createFolder: (payload: { name: string; icon?: string; keywords?: string[]; source_url?: string }) =>
+    apiFetch<FolderItem>("/api/folders", { method: "POST", body: JSON.stringify(payload) }),
+  deleteFolder: (id: number) => apiFetch<{ message: string }>(`/api/folders/${id}`, { method: "DELETE" }),
+  addFolderKeyword: (folderId: number, payload: { term: string; color?: string }) =>
+    apiFetch<{ id: number; term: string }>(`/api/folders/${folderId}/keywords`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  removeFolderKeyword: (folderId: number, kwId: number) =>
+    apiFetch<{ message: string }>(`/api/folders/${folderId}/keywords/${kwId}`, { method: "DELETE" }),
+
+  getTags: (signal?: AbortSignal) => apiFetch<TagItem[]>("/api/tags", { signal }),
+  createTag: (payload: { name: string; color: string }) =>
+    apiFetch<TagItem>("/api/tags", { method: "POST", body: JSON.stringify(payload) }),
+  deleteTag: (id: number) => apiFetch<{ message: string }>(`/api/tags/${id}`, { method: "DELETE" }),
+  addArticleTag: (articleId: number, tag_id: number) =>
+    apiFetch(`/api/articles/${articleId}/tags`, { method: "POST", body: JSON.stringify({ tag_id }) }),
+  removeArticleTag: (articleId: number, tagId: number) =>
+    apiFetch(`/api/articles/${articleId}/tags/${tagId}`, { method: "DELETE" }),
+
+  getSavedViews: (signal?: AbortSignal) => apiFetch<SavedViewItem[]>("/api/saved-views", { signal }),
+  createSavedView: (payload: { name: string; icon: string; filters_json: string }) =>
+    apiFetch<SavedViewItem>("/api/saved-views", { method: "POST", body: JSON.stringify(payload) }),
+  deleteSavedView: (id: number) => apiFetch(`/api/saved-views/${id}`, { method: "DELETE" }),
+
+  // Sources, Web Feeds, Telegram, Catalogue, OPML
+  getSources: (signal?: AbortSignal) => apiFetch<SourceItem[]>("/api/sources", { signal }),
+  discoverFeed: (url: string) =>
+    apiFetch<{
+      success: boolean;
+      site_url: string;
+      site_title?: string;
+      favicon_url?: string;
+      web_feed_available?: boolean;
+      message?: string;
+      discovered_feeds?: Array<{
+        name: string;
+        feed_url: string;
+        type: string;
+        entries_count: number;
+        sample_articles: Array<{ title: string; link: string }>;
+      }>;
+    }>("/api/sources/discover", { method: "POST", body: JSON.stringify({ url }) }),
+  previewWebFeed: (url: string, css_selector?: string) =>
+    apiFetch<{
+      success: boolean;
+      url: string;
+      site_title?: string;
+      count: number;
+      error?: string | null;
+      items: Array<{ title: string; link: string; summary: string }>;
+    }>("/api/sources/web-feed/preview", { method: "POST", body: JSON.stringify({ url, css_selector }) }),
+  createSource: (payload: Record<string, unknown>) =>
+    apiFetch<{ id: number; message: string }>("/api/sources", { method: "POST", body: JSON.stringify(payload) }),
+  toggleSource: (id: number) => apiFetch(`/api/sources/${id}/toggle`, { method: "PATCH" }),
+  syncSource: (id: number) => apiFetch<{ message: string }>(`/api/sources/${id}/sync`, { method: "POST" }),
+  moveSourceFolder: (id: number, folder_id: number | null) =>
+    apiFetch(`/api/sources/${id}/folder`, { method: "PATCH", body: JSON.stringify({ folder_id }) }),
+  deleteSource: (id: number, deleteArticles = false, keepStarred = true) =>
+    apiFetch<{ message: string; deleted_articles: number }>(
+      `/api/sources/${id}?delete_articles=${deleteArticles}&keep_starred=${keepStarred}`,
+      { method: "DELETE" }
+    ),
+  addTelegramChannel: (payload: { handle: string; name?: string; folder_id?: number | null }) =>
+    apiFetch<{ id: number; name: string }>("/api/sources/telegram/add", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  getCatalog: () =>
+    apiFetch<
+      Array<{
+        name: string;
+        category: string;
+        region: string;
+        color: string;
+        feed_url: string;
+        site_url: string;
+        description: string;
+        is_installed: boolean;
+      }>
+    >("/api/sources/catalog"),
+  installCatalog: (feed_urls: string[]) =>
+    apiFetch<{ installed_count: number }>("/api/sources/catalog/install", {
+      method: "POST",
+      body: JSON.stringify({ feed_urls }),
+    }),
+  importOpml: (file: File) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    return apiFetch<{ imported_count: number; total_found: number; message: string }>("/api/sources/opml-import", {
+      method: "POST",
+      body: fd,
+    });
+  },
+
+  // Règles SDAT
+  getRules: () => apiFetch<RuleItem[]>("/api/rules"),
+  createRule: (payload: { name: string; conditions_json: string; actions_json: string }) =>
+    apiFetch<RuleItem>("/api/rules", { method: "POST", body: JSON.stringify(payload) }),
+  toggleRule: (id: number) => apiFetch(`/api/rules/${id}/toggle`, { method: "PATCH" }),
+  deleteRule: (id: number) => apiFetch(`/api/rules/${id}`, { method: "DELETE" }),
+
+  // Intelligence : SITREP, Clusters, Entités & Fiches Cibles
+  getSitrep: (hours = 24, signal?: AbortSignal) => apiFetch<SitrepData>(`/api/sitrep?hours=${hours}`, { signal }),
+  rebuildClusters: () =>
+    apiFetch<{ clusters_created: number; articles_clustered: number }>("/api/clusters/rebuild", { method: "POST" }),
+  getEntitiesDirectory: (days = 14) => apiFetch<EntityDirectoryItem[]>(`/api/entities/directory?days=${days}`),
+  getEntityDossier: (name: string, days = 14) =>
+    apiFetch<EntityDossier>(`/api/entities/${encodeURIComponent(name)}/dossier?days=${days}`),
+  getEntityAliases: () =>
+    apiFetch<Array<{ id: number; canonical_name: string; alias: string; category: string; color: string; entity_role: string }>>(
+      "/api/entities/aliases"
+    ),
+  createEntityAlias: (payload: { canonical_name: string; alias: string; category: string; color: string; entity_role?: string }) =>
+    apiFetch("/api/entities/aliases", { method: "POST", body: JSON.stringify(payload) }),
+  deleteEntityAlias: (id: number) => apiFetch(`/api/entities/aliases/${id}`, { method: "DELETE" }),
+  reindexEntities: () => apiFetch<{ reindexed_count: number; message: string }>("/api/entities/reindex", { method: "POST" }),
+
+  // Revue de Presse SDAT V6
+  getBulletinStarred: (period = "all", validatedOnly = false) =>
+    apiFetch<{
+      count: number;
+      rubriques: string[];
+      draft: { edition: string; period_filter: string; density_mode: string; chief_note: string };
+      quality: BulletinQualityCheck;
+      items: BulletinArticle[];
+    }>(`/api/bulletin/starred${buildQuery({ period, validated_only: validatedOnly })}`),
+  saveBulletinDraft: (payload: { edition: string; period_filter: string; density_mode: string; chief_note: string }) =>
+    apiFetch("/api/bulletin/draft-meta", { method: "POST", body: JSON.stringify(payload) }),
+  reorderBulletin: (ordered_ids: number[]) =>
+    apiFetch("/api/bulletin/reorder", { method: "POST", body: JSON.stringify({ ordered_ids }) }),
+  prepareAllBulletin: (period = "all") =>
+    apiFetch<{ message: string; fulltext_enriched: number; translated: number; media_sanctuarized: number }>(
+      `/api/bulletin/prepare-all?period=${period}`,
+      { method: "POST" }
+    ),
+  getMessagingSummary: (edition: string, period: string) =>
+    apiFetch<{ summary: string }>(`/api/bulletin/messaging-summary${buildQuery({ edition, period })}`),
+  archiveBulletin: (payload: {
+    edition: string;
+    period_filter: string;
+    density_mode: string;
+    chief_note: string;
+    unstar_after: boolean;
+  }) => apiFetch<BulletinArchiveItem>("/api/bulletin/archive", { method: "POST", body: JSON.stringify(payload) }),
+  getBulletinArchives: () => apiFetch<BulletinArchiveItem[]>("/api/bulletin/archives"),
+  deleteBulletinArchive: (id: number) => apiFetch(`/api/bulletin/archives/${id}`, { method: "DELETE" }),
+  compareArchives: (left_id: number, right_id: number) =>
+    apiFetch<BulletinCompareResponse>(`/api/bulletin/archives/compare?left_id=${left_id}&right_id=${right_id}`),
+
+  // IA Hybride
+  getAiStatus: () => apiFetch<AiStatusResponse>("/api/ai/status"),
+  updateAiSettings: (payload: Record<string, unknown>) =>
+    apiFetch<{ updated: boolean; status: AiStatusResponse }>("/api/ai/settings", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  analyzeArticleAi: (articleId: number) =>
+    apiFetch<{
+      article_id: number;
+      summary_bullets: string[];
+      strategic_stakes: string;
+      ai_summary: string;
+      suggested_rubrique: string;
+      suggested_nato_score: string;
+      sentiment_score: number;
+      emergent_entities: string[];
+    }>(`/api/ai/analyze-article/${articleId}`, { method: "POST" }),
+  draftChiefNoteAi: (edition: string, period_filter: string) =>
+    apiFetch<{ chief_note: string; key_watchpoints: string[] }>("/api/ai/draft-chief-note", {
+      method: "POST",
+      body: JSON.stringify({ edition, period_filter }),
+    }),
+  generateSitrepBriefAi: (hours = 24) =>
+    apiFetch<{ executive_summary: string; theater_highlights: string[]; weak_signals_assessment: string }>(
+      `/api/ai/sitrep-brief?hours=${hours}`,
+      { method: "POST" }
+    ),
+
+  // Notifications & Diffusion Proactive
+  getNotificationChannels: () => apiFetch<NotificationChannel[]>("/api/notifications/channels"),
+  createNotificationChannel: (payload: Record<string, unknown>) =>
+    apiFetch("/api/notifications/channels", { method: "POST", body: JSON.stringify(payload) }),
+  deleteNotificationChannel: (id: number) =>
+    apiFetch(`/api/notifications/channels/${id}`, { method: "DELETE" }),
+  testNotificationChannel: (id: number) =>
+    apiFetch<{ success: boolean; detail: string }>(`/api/notifications/channels/${id}/test`, { method: "POST" }),
+  getDigestSettings: () =>
+    apiFetch<{ enabled: boolean; hour_eat: number; edition: string; period_filter: string; include_docx: boolean }>(
+      "/api/notifications/digest-settings"
+    ),
+  updateDigestSettings: (payload: Record<string, unknown>) =>
+    apiFetch("/api/notifications/digest-settings", { method: "PUT", body: JSON.stringify(payload) }),
+  sendDigestNow: (edition: string, period: string) =>
+    apiFetch<{ channels_targeted: number; sent: number; errors: string[] }>(
+      `/api/notifications/digest/send${buildQuery({ edition, period })}`,
+      { method: "POST" }
+    ),
+  getNotificationLogs: () =>
+    apiFetch<
+      Array<{
+        id: number;
+        channel_name?: string;
+        channel_type?: string;
+        event_type: string;
+        status: string;
+        error_msg?: string;
+        sent_at: string;
+      }>
+    >("/api/notifications/logs"),
+
+  // === V6.1 SUITE RENSEIGNEMENT SDAT ===
+  getGeoMap: (hours = 48, country?: string, urgentOnly = false, signal?: AbortSignal) =>
+    apiFetch<TacticalMapResponse>(`/api/geo/map${buildQuery({ hours, country, urgent_only: urgentOnly })}`, { signal }),
+  backfillGeo: () => apiFetch<{ updated: number; message: string }>("/api/geo/backfill", { method: "POST" }),
+
+  getCases: (status?: string) => apiFetch<CaseSummary[]>(`/api/cases${buildQuery({ status })}`),
+  createCase: (payload: { title: string; theater?: string; priority?: string; summary?: string; lead_analyst?: string }) =>
+    apiFetch<CaseDetail>("/api/cases", { method: "POST", body: JSON.stringify(payload) }),
+  getCaseDetail: (id: number) => apiFetch<CaseDetail>(`/api/cases/${id}`),
+  updateCase: (id: number, payload: Record<string, unknown>) =>
+    apiFetch<CaseDetail>(`/api/cases/${id}`, { method: "PATCH", body: JSON.stringify(payload) }),
+  deleteCase: (id: number) => apiFetch<{ message: string }>(`/api/cases/${id}`, { method: "DELETE" }),
+  attachArticleToCase: (caseId: number, article_id: number, analyst_comment = "") =>
+    apiFetch<{ attached: boolean }>(`/api/cases/${caseId}/articles`, {
+      method: "POST",
+      body: JSON.stringify({ article_id, analyst_comment }),
+    }),
+  detachArticleFromCase: (caseId: number, articleId: number) =>
+    apiFetch<{ message: string }>(`/api/cases/${caseId}/articles/${articleId}`, { method: "DELETE" }),
+  addCaseNote: (caseId: number, content: string) =>
+    apiFetch(`/api/cases/${caseId}/notes`, { method: "POST", body: JSON.stringify({ content }) }),
+  deleteCaseNote: (caseId: number, noteId: number) =>
+    apiFetch(`/api/cases/${caseId}/notes/${noteId}`, { method: "DELETE" }),
+  generateCaseAiSummary: (caseId: number) =>
+    apiFetch<{ case_id: number; mode: string; summary: string; watchpoints: string[] }>(`/api/cases/${caseId}/ai-summary`, {
+      method: "POST",
+    }),
+
+  getEntityGraph: (days = 14, minWeight = 1) =>
+    apiFetch<EntityGraphResponse>(`/api/intelligence/graph${buildQuery({ days, min_weight: minWeight })}`),
+  getPropagationAnalysis: (hours = 72) =>
+    apiFetch<PropagationAnalysisResponse>(`/api/intelligence/propagation${buildQuery({ hours })}`),
+  queryArchiveRag: (question: string, days = 30) =>
+    apiFetch<ArchiveRagResponse>("/api/intelligence/rag", {
+      method: "POST",
+      body: JSON.stringify({ question, days, max_sources: 8 }),
+    }),
+
+  previewYouTubeChannel: (channel: string) =>
+    apiFetch<{
+      success: boolean;
+      channel_id: string;
+      channel_name: string;
+      feed_url: string;
+      count: number;
+      items: Array<{ video_id: string; title: string; link: string; published: string; thumbnail: string }>;
+      error?: string | null;
+    }>("/api/sources/youtube/preview", { method: "POST", body: JSON.stringify({ channel }) }),
+  addYouTubeChannel: (payload: { channel: string; name?: string; category?: string; folder_id?: number | null }) =>
+    apiFetch<{ id: number; name: string; message: string }>("/api/sources/youtube/add", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  getPageMonitors: () => apiFetch<PageMonitorItem[]>("/api/monitors"),
+  createPageMonitor: (payload: { name: string; url: string; css_selector?: string; category?: string; monitor_type?: string }) =>
+    apiFetch<{ id: number; message: string }>("/api/monitors", { method: "POST", body: JSON.stringify(payload) }),
+  checkPageMonitor: (id: number) =>
+    apiFetch<{ ok: boolean; changed?: boolean; pdfs_found?: number; ingested_articles?: number; diff_summary?: string; error?: string }>(
+      `/api/monitors/${id}/check`,
+      { method: "POST" }
+    ),
+  getPageMonitorEvents: (id: number) => apiFetch<PageMonitorEvent[]>(`/api/monitors/${id}/events`),
+  togglePageMonitor: (id: number) => apiFetch<{ id: number; is_active: boolean }>(`/api/monitors/${id}/toggle`, { method: "PATCH" }),
+  deletePageMonitor: (id: number) => apiFetch<{ message: string }>(`/api/monitors/${id}`, { method: "DELETE" }),
+
+  getWhoami: () => apiFetch<{ actor: string; role: string; via_tailscale: boolean }>("/api/actor/whoami"),
+  updateArticleWorkflow: (articleId: number, workflow_status: "raw" | "proposed" | "validated" | "rejected", comment = "") =>
+    apiFetch<{ id: number; workflow_status: string; actor: string }>(`/api/articles/${articleId}/workflow`, {
+      method: "PATCH",
+      body: JSON.stringify({ workflow_status, also_bookmark: true, comment }),
+    }),
+  updateSourceReliability: (sourceId: number, reliability_grade: string) =>
+    apiFetch<{ id: number; reliability_grade: string }>(`/api/sources/${sourceId}/reliability`, {
+      method: "PATCH",
+      body: JSON.stringify({ reliability_grade }),
+    }),
+  getAuditLogs: (limit = 80) => apiFetch<AuditLogItem[]>(`/api/audit-logs?limit=${limit}`),
+};

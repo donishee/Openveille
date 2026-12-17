@@ -1,84 +1,59 @@
 """
-Module d'ingénierie des flux RSS pour OpenVeille Desk.
-Fournit :
-1. Découverte automatique universelle de flux (RSS Auto-Discovery) inspirée de Miniflux & FreshRSS
+Module d'ingénierie des flux RSS & OPML 2.0 pour OpenVeille V6 :
+1. Auto-discovery universel sécurisé (`safe_fetch` anti-SSRF, TLS actif, suggestion Web Feed si site sans RSS)
 2. Extraction de métadonnées et favicons haute fidélité
-3. Parser et Générateur de listes OPML 2.0 (compatible Inoreader, Feedly)
-4. Catalogue officiel des sources stratégiques de la Corne de l'Afrique & Mer Rouge
+3. Import OPML sécurisé (`defusedxml`) et Export OPML 2.0 garanti sans crash (`ElementTree.Element` avec échappement XML strict)
+4. Catalogue officiel curaté des sources Corne de l'Afrique, Mer Rouge, Yémen, Érythrée & OSINT (sans UKMTO)
 """
 
+import asyncio
 import logging
 import re
 import urllib.parse
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Tuple
 
 import feedparser
-import httpx
 from bs4 import BeautifulSoup
+from defusedxml import ElementTree as DefusedET
+
+from app.core.security import PayloadTooLargeError, SSRFError, safe_fetch, sanitize_safe_href
 
 logger = logging.getLogger("openveille.feed_engine")
 
-USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36 OpenVeille/1.2"
-
-# Catalogue d'élite régional et géopolitique pré-qualifié
-CURATED_SOURCES_CATALOG = [
-    # --- PÔLE DJIBOUTI (Presse Nationale & Officielle) ---
+# Catalogue d'élite régional et géopolitique pré-qualifié (sans UKMTO)
+CURATED_SOURCES_CATALOG: List[Dict[str, Any]] = [
+    # --- PÔLE DJIBOUTI ---
     {
         "name": "La Nation Djibouti",
         "category": "Presse Nationale",
         "region": "Djibouti",
         "color": "#2563eb",
+        "source_type": "officiel",
         "feed_url": "https://www.lanation.dj/feed/",
         "site_url": "https://www.lanation.dj",
-        "description": "Quotidien national officiel de la République de Djibouti."
+        "description": "Quotidien national officiel de la République de Djibouti.",
     },
     {
         "name": "Agence Djiboutienne d'Information (ADI)",
         "category": "Presse Nationale",
         "region": "Djibouti",
         "color": "#1d4ed8",
+        "source_type": "officiel",
         "feed_url": "https://www.adi.dj/rss",
         "site_url": "https://www.adi.dj",
-        "description": "Agence de presse gouvernementale officielle de la République de Djibouti (dépêches d'État, décrets, diplomatie)."
+        "description": "Agence de presse gouvernementale officielle de la République de Djibouti.",
     },
     {
         "name": "RTD (Radio Télévision de Djibouti)",
         "category": "Presse Nationale",
         "region": "Djibouti",
         "color": "#3b82f6",
+        "source_type": "officiel",
         "feed_url": "https://www.rtd.dj/feed/",
         "site_url": "https://www.rtd.dj",
-        "description": "Média audiovisuel public national de la République de Djibouti."
-    },
-    # --- PÔLE SOMALIE & SOMALILAND ---
-    {
-        "name": "Garowe Online",
-        "category": "Presse Régionale",
-        "region": "Somalie",
-        "color": "#10b981",
-        "feed_url": "https://garoweonline.com/en/feed",
-        "site_url": "https://garoweonline.com",
-        "description": "Portail d'actualité somalienne et du Puntland, analyses politiques et sécuritaires."
-    },
-    {
-        "name": "Somaliland Chronicle",
-        "category": "Presse Régionale",
-        "region": "Somaliland",
-        "color": "#ec4899",
-        "feed_url": "https://somalilandchronicle.com/feed/",
-        "site_url": "https://somalilandchronicle.com",
-        "description": "Journalisme d'investigation et actualités diplomatiques et portuaires du Somaliland (Berbera)."
-    },
-    {
-        "name": "Borkena",
-        "category": "Presse Régionale",
-        "region": "Éthiopie",
-        "color": "#d97706",
-        "feed_url": "https://borkena.com/feed/",
-        "site_url": "https://borkena.com",
-        "description": "Actualités politiques et de sécurité sur l'Éthiopie et la diaspora."
+        "description": "Média audiovisuel public national de la République de Djibouti.",
     },
     # --- PÔLE ÉTHIOPIE ---
     {
@@ -88,7 +63,7 @@ CURATED_SOURCES_CATALOG = [
         "color": "#f59e0b",
         "feed_url": "https://addisstandard.com/feed/",
         "site_url": "https://addisstandard.com",
-        "description": "Média de référence indépendant couvrant la politique, les conflits et l'économie en Éthiopie."
+        "description": "Média indépendant couvrant la politique, les conflits et l'économie en Éthiopie.",
     },
     {
         "name": "The Reporter Ethiopia (English)",
@@ -97,7 +72,7 @@ CURATED_SOURCES_CATALOG = [
         "color": "#f59e0b",
         "feed_url": "https://www.thereporterethiopia.com/feed/",
         "site_url": "https://www.thereporterethiopia.com/",
-        "description": "Hebdomadaire indépendant éthiopien de premier plan en langue anglaise."
+        "description": "Hebdomadaire indépendant éthiopien en anglais.",
     },
     {
         "name": "The Reporter Ethiopia (Amharic)",
@@ -106,7 +81,16 @@ CURATED_SOURCES_CATALOG = [
         "color": "#f59e0b",
         "feed_url": "https://ethiopianreporter.com/feed/",
         "site_url": "https://ethiopianreporter.com/",
-        "description": "Édition amharique du journal de référence The Reporter Ethiopia."
+        "description": "Édition amharique de The Reporter Ethiopia.",
+    },
+    {
+        "name": "Borkena",
+        "category": "Presse Régionale",
+        "region": "Éthiopie",
+        "color": "#d97706",
+        "feed_url": "https://borkena.com/feed/",
+        "site_url": "https://borkena.com",
+        "description": "Actualités politiques et sécuritaires sur l'Éthiopie.",
     },
     {
         "name": "Capital Ethiopia",
@@ -115,7 +99,7 @@ CURATED_SOURCES_CATALOG = [
         "color": "#d97706",
         "feed_url": "https://www.capitalethiopia.com/feed/",
         "site_url": "https://www.capitalethiopia.com/",
-        "description": "Journal économique, financier et politique de référence à Addis-Abeba."
+        "description": "Journal économique, financier et politique à Addis-Abeba.",
     },
     {
         "name": "Addis Fortune",
@@ -124,7 +108,7 @@ CURATED_SOURCES_CATALOG = [
         "color": "#b45309",
         "feed_url": "https://addisfortune.news/feed/",
         "site_url": "https://addisfortune.news/",
-        "description": "Premier hebdomadaire économique et d'affaires en Éthiopie."
+        "description": "Hebdomadaire économique et d'affaires en Éthiopie.",
     },
     {
         "name": "Ethiopia Insight",
@@ -133,7 +117,120 @@ CURATED_SOURCES_CATALOG = [
         "color": "#78350f",
         "feed_url": "https://www.ethiopia-insight.com/feed/",
         "site_url": "https://www.ethiopia-insight.com/",
-        "description": "Plateforme indépendante d'analyses approfondies sur la politique et les conflits éthiopiens."
+        "description": "Analyses approfondies sur la politique et les conflits éthiopiens.",
+    },
+    # --- PÔLE ÉRYTHRÉE ---
+    {
+        "name": "Shabait (Eritrea Ministry of Information)",
+        "category": "Presse Régionale",
+        "region": "Érythrée",
+        "color": "#06b6d4",
+        "source_type": "officiel",
+        "feed_url": "https://shabait.com/feed/",
+        "site_url": "https://shabait.com/",
+        "description": "Portail officiel du Ministère de l'Information de l'Érythrée (Asmara).",
+    },
+    {
+        "name": "Awate (Eritrean News & Analysis)",
+        "category": "Presse Régionale",
+        "region": "Érythrée",
+        "color": "#0891b2",
+        "feed_url": "https://awate.com/feed/",
+        "site_url": "https://awate.com/",
+        "description": "Média indépendant d'analyse politique et diplomatique sur l'Érythrée.",
+    },
+    # --- PÔLE SOMALIE & SOMALILAND ---
+    {
+        "name": "SONNA (English)",
+        "category": "Presse Régionale",
+        "region": "Somalie",
+        "color": "#10b981",
+        "source_type": "officiel",
+        "feed_url": "https://sonna.so/en/feed/",
+        "site_url": "https://sonna.so/en/",
+        "description": "Agence nationale de presse somalienne (Mogadiscio) en anglais.",
+    },
+    {
+        "name": "SONNA (Somali)",
+        "category": "Presse Régionale",
+        "region": "Somalie",
+        "color": "#10b981",
+        "source_type": "officiel",
+        "feed_url": "https://sonna.so/so/feed/",
+        "site_url": "https://sonna.so/so/",
+        "description": "Agence nationale de presse somalienne en somali.",
+    },
+    {
+        "name": "Garowe Online (English)",
+        "category": "Presse Régionale",
+        "region": "Somalie",
+        "color": "#10b981",
+        "feed_url": "https://garoweonline.com/en/feed",
+        "site_url": "https://garoweonline.com",
+        "description": "Actualité somalienne et du Puntland, analyses politiques et sécuritaires.",
+    },
+    {
+        "name": "Garowe Online (Somali)",
+        "category": "Presse Régionale",
+        "region": "Somalie",
+        "color": "#059669",
+        "feed_url": "https://garoweonline.com/so/rss/feeds",
+        "site_url": "https://garoweonline.com/so/",
+        "description": "Édition en langue somalie de Garowe Online.",
+    },
+    {
+        "name": "Somaliland Chronicle",
+        "category": "Presse Régionale",
+        "region": "Somaliland",
+        "color": "#ec4899",
+        "feed_url": "https://somalilandchronicle.com/feed/",
+        "site_url": "https://somalilandchronicle.com",
+        "description": "Actualités diplomatiques, sécuritaires et portuaires du Somaliland (Berbera).",
+    },
+    {
+        "name": "Horseed Media",
+        "category": "Presse Régionale",
+        "region": "Somalie",
+        "color": "#047857",
+        "feed_url": "https://horseedmedia.net/feed/",
+        "site_url": "https://horseedmedia.net/",
+        "description": "Réseau d'information indépendant somalien (Puntland, Bosaso).",
+    },
+    {
+        "name": "Dawan Africa",
+        "category": "Presse Régionale",
+        "region": "Somalie",
+        "color": "#065f46",
+        "feed_url": "https://dawan.africa/feed/",
+        "site_url": "https://dawan.africa/",
+        "description": "Média francophone sur la Corne de l'Afrique et la Somalie.",
+    },
+    {
+        "name": "The Eastleigh Voice",
+        "category": "Presse Régionale",
+        "region": "Somalie",
+        "color": "#10b981",
+        "feed_url": "https://news.google.com/rss/search?q=site:eastleighvoice.co.ke+OR+%22Eastleigh+Voice%22&hl=en-KE&gl=KE&ceid=KE:en",
+        "site_url": "https://eastleighvoice.co.ke/",
+        "description": "Actualités de la communauté somalienne d'Afrique de l'Est.",
+    },
+    {
+        "name": "Radio Dalsan",
+        "category": "Presse Régionale",
+        "region": "Somalie",
+        "color": "#34d399",
+        "feed_url": "https://www.radiodalsan.com/feed/",
+        "site_url": "https://www.radiodalsan.com/",
+        "description": "Dépêches en direct depuis Mogadiscio.",
+    },
+    {
+        "name": "The Somali Digest",
+        "category": "Presse Régionale",
+        "region": "Somalie",
+        "color": "#059669",
+        "feed_url": "https://thesomalidigest.com/feed/",
+        "site_url": "https://thesomalidigest.com/",
+        "description": "Analyses politiques, sécurité et géopolitique de la Somalie.",
     },
     # --- PÔLE YÉMEN & MER ROUGE ---
     {
@@ -143,7 +240,7 @@ CURATED_SOURCES_CATALOG = [
         "color": "#ef4444",
         "feed_url": "https://www.saba.ye/fr/rss.xml",
         "site_url": "https://www.saba.ye/fr/",
-        "description": "Agence de presse yéménite officielle (Sanaa) en langue française."
+        "description": "Agence de presse yéménite (Sanaa) en français.",
     },
     {
         "name": "Saba Net Sanaa (EN)",
@@ -152,7 +249,7 @@ CURATED_SOURCES_CATALOG = [
         "color": "#ef4444",
         "feed_url": "https://www.saba.ye/en/rss.xml",
         "site_url": "https://www.saba.ye/en/",
-        "description": "Agence de presse yéménite officielle (Sanaa) en langue anglaise."
+        "description": "Agence de presse yéménite (Sanaa) en anglais.",
     },
     {
         "name": "South24 Center for News and Studies",
@@ -161,7 +258,7 @@ CURATED_SOURCES_CATALOG = [
         "color": "#dc2626",
         "feed_url": "https://south24.net/news/rss.php",
         "site_url": "https://south24.net/",
-        "description": "Centre d'analyse stratégique et d'information indépendant basé à Aden (Sud-Yémen)."
+        "description": "Centre d'analyse stratégique basé à Aden (Sud-Yémen).",
     },
     {
         "name": "Sana'a Center for Strategic Studies",
@@ -170,7 +267,7 @@ CURATED_SOURCES_CATALOG = [
         "color": "#b91c1c",
         "feed_url": "https://sanaacenter.org/feed",
         "site_url": "https://sanaacenter.org/",
-        "description": "Think tank international indépendant de premier rang sur le Yémen et la mer Rouge."
+        "description": "Think tank indépendant de référence sur le Yémen et la mer Rouge.",
     },
     {
         "name": "Al-Masirah News",
@@ -179,7 +276,7 @@ CURATED_SOURCES_CATALOG = [
         "color": "#991b1b",
         "feed_url": "https://www.almasirah.net/rss/",
         "site_url": "https://www.almasirah.net/",
-        "description": "Chaîne d'information du mouvement Ansar Allah (Houthis)."
+        "description": "Média du mouvement Ansar Allah (Houthis).",
     },
     {
         "name": "Al-Mashhad Al-Yemeni",
@@ -188,7 +285,7 @@ CURATED_SOURCES_CATALOG = [
         "color": "#ef4444",
         "feed_url": "https://almashhad-alyemeni.com/feed",
         "site_url": "https://almashhad-alyemeni.com/",
-        "description": "Grand portail d'actualité continue sur les évolutions politiques et militaires au Yémen."
+        "description": "Portail d'actualité continue politique et militaire au Yémen.",
     },
     {
         "name": "Mareb Press",
@@ -197,172 +294,71 @@ CURATED_SOURCES_CATALOG = [
         "color": "#f87171",
         "feed_url": "https://marebpress.net/rss.php",
         "site_url": "https://marebpress.net/",
-        "description": "Journal d'investigation et d'actualités sur le gouvernorat stratégique de Marib et le Yémen."
+        "description": "Actualités sur le gouvernorat de Marib et le Yémen.",
     },
-    # --- PÔLE SOMALIE & CORNE ---
-    {
-        "name": "SONNA (English)",
-        "category": "Presse Régionale",
-        "region": "Somalie",
-        "color": "#10b981",
-        "feed_url": "https://sonna.so/en/feed/",
-        "site_url": "https://sonna.so/en/",
-        "description": "Agence nationale de presse somalienne officielle (Mogadiscio) en langue anglaise."
-    },
-    {
-        "name": "SONNA (Somali)",
-        "category": "Presse Régionale",
-        "region": "Somalie",
-        "color": "#10b981",
-        "feed_url": "https://sonna.so/so/feed/",
-        "site_url": "https://sonna.so/so/",
-        "description": "Agence nationale de presse somalienne officielle en langue somalie."
-    },
-    {
-        "name": "Garowe Online (Somali)",
-        "category": "Presse Régionale",
-        "region": "Somalie",
-        "color": "#059669",
-        "feed_url": "https://garoweonline.com/so/rss/feeds",
-        "site_url": "https://garoweonline.com/so/",
-        "description": "Édition en langue somalie du média d'actualité Garowe Online (Puntland)."
-    },
-    {
-        "name": "Horseed Media",
-        "category": "Presse Régionale",
-        "region": "Somalie",
-        "color": "#047857",
-        "feed_url": "https://horseedmedia.net/feed/",
-        "site_url": "https://horseedmedia.net/",
-        "description": "Réseau d'information indépendant somalien (Puntland, Bosaso)."
-    },
-    {
-        "name": "Dawan Africa",
-        "category": "Presse Régionale",
-        "region": "Somalie",
-        "color": "#065f46",
-        "feed_url": "https://dawan.africa/feed/",
-        "site_url": "https://dawan.africa/",
-        "description": "Média francophone d'information et d'analyses sur la Corne de l'Afrique et la Somalie."
-    },
-    {
-        "name": "The Eastleigh Voice",
-        "category": "Presse Régionale",
-        "region": "Somalie",
-        "color": "#10b981",
-        "feed_url": "https://news.google.com/rss/search?q=site:eastleighvoice.co.ke+OR+\"Eastleigh+Voice\"&hl=en-KE&gl=KE&ceid=KE:en",
-        "site_url": "https://eastleighvoice.co.ke/",
-        "description": "Voix de la communauté somalienne d'Afrique de l'Est et du hub économique d'Eastleigh."
-    },
-    {
-        "name": "Radio Dalsan",
-        "category": "Presse Régionale",
-        "region": "Somalie",
-        "color": "#34d399",
-        "feed_url": "https://www.radiodalsan.com/feed/",
-        "site_url": "https://www.radiodalsan.com/",
-        "description": "Radio d'information et dépêches en direct depuis Mogadiscio."
-    },
-    {
-        "name": "The Somali Digest",
-        "category": "Presse Régionale",
-        "region": "Somalie",
-        "color": "#059669",
-        "feed_url": "https://thesomalidigest.com/feed/",
-        "site_url": "https://thesomalidigest.com/",
-        "description": "Analyses politiques, sécurité et géopolitique de la Somalie et de la région."
-    },
-    # --- PÔLE TERRORISME & SÉCURITÉ ---
+    # --- PÔLE TERRORISME & CONTRE-TERRORISME ---
     {
         "name": "FDD's Long War Journal",
-        "category": "Sécurité Maritime",
-        "region": "Global",
+        "category": "Sécurité & Menaces",
+        "region": "Terrorisme",
         "color": "#dc2626",
         "feed_url": "https://www.longwarjournal.org/feed",
         "site_url": "https://www.longwarjournal.org/",
-        "description": "Suivi des mouvements djihadistes mondiaux, Al-Shabaab, Al-Qaïda dans la péninsule arabique (AQPA)."
+        "description": "Suivi des mouvements djihadistes (Al-Shabaab, AQPA, État islamique).",
     },
     {
         "name": "The Soufan Center (IntelBrief)",
-        "category": "Sécurité Maritime",
-        "region": "Global",
+        "category": "Sécurité & Menaces",
+        "region": "Terrorisme",
         "color": "#b91c1c",
         "feed_url": "https://thesoufancenter.org/feed/",
         "site_url": "https://thesoufancenter.org/",
-        "description": "Briefings quotidiens de renseignement et d'analyse géopolitique et antiterroriste."
+        "description": "Briefings quotidiens de renseignement géopolitique et antiterroriste.",
     },
     {
         "name": "Militant Wire",
-        "category": "Sécurité Maritime",
-        "region": "Global",
+        "category": "Sécurité & Menaces",
+        "region": "Terrorisme",
         "color": "#991b1b",
         "feed_url": "https://www.militantwire.com/feed",
         "site_url": "https://www.militantwire.com/",
-        "description": "Analyses OSINT et suivi des groupes armés, milices et organisations non-étatiques."
+        "description": "Analyses OSINT et suivi des groupes armés non-étatiques.",
     },
     {
         "name": "CTC Sentinel (West Point)",
-        "category": "Sécurité Maritime",
-        "region": "Global",
+        "category": "Sécurité & Menaces",
+        "region": "Terrorisme",
         "color": "#7f1d1d",
         "feed_url": "https://ctc.westpoint.edu/feed/",
         "site_url": "https://ctc.westpoint.edu/",
-        "description": "Publication mensuelle de référence du Combating Terrorism Center de West Point."
+        "description": "Publication mensuelle du Combating Terrorism Center de West Point.",
     },
     {
         "name": "Centre d'Analyse du Terrorisme (CAT)",
-        "category": "Sécurité Maritime",
-        "region": "Global",
+        "category": "Sécurité & Menaces",
+        "region": "Terrorisme",
         "color": "#dc2626",
         "feed_url": "https://cat-int.org/feed/",
         "site_url": "https://cat-int.org/",
-        "description": "Think tank indépendant français d'analyse et de recherche sur la menace terroriste."
+        "description": "Think tank français d'analyse de la menace terroriste.",
     },
     {
         "name": "Counter Extremism Project (CEP)",
-        "category": "Sécurité Maritime",
-        "region": "Global",
+        "category": "Sécurité & Menaces",
+        "region": "Terrorisme",
         "color": "#b91c1c",
         "feed_url": "https://www.counterextremism.com/rss.xml",
         "site_url": "https://www.counterextremism.com/",
-        "description": "Organisation politique internationale de lutte contre les réseaux extrémistes."
+        "description": "Suivi international des réseaux extrémistes.",
     },
     {
         "name": "International Centre for Counter-Terrorism (ICCT)",
-        "category": "Sécurité Maritime",
-        "region": "Global",
+        "category": "Sécurité & Menaces",
+        "region": "Terrorisme",
         "color": "#991b1b",
         "feed_url": "https://icct.nl/feed/",
         "site_url": "https://icct.nl/",
-        "description": "Centre d'expertise international basé à La Haye sur la lutte antiterroriste."
-    },
-    {
-        "name": "European Eye on Radicalization",
-        "category": "Sécurité Maritime",
-        "region": "Global",
-        "color": "#ef4444",
-        "feed_url": "https://eeradicalization.com/feed/",
-        "site_url": "https://eeradicalization.com/",
-        "description": "Analyses européennes indépendantes sur les dynamiques de radicalisation et de sécurité."
-    },
-    # --- PÔLE ÉRYTHRÉE (Presse Officielle & Indépendante) ---
-    {
-        "name": "Shabait (Eritrea Ministry of Information)",
-        "category": "Presse Régionale",
-        "region": "Érythrée",
-        "color": "#06b6d4",
-        "feed_url": "https://shabait.com/feed/",
-        "site_url": "https://shabait.com/",
-        "description": "Portail officiel du Ministère de l'Information de l'État d'Érythrée (Asmara)."
-    },
-    {
-        "name": "Awate (Eritrean News & Analysis)",
-        "category": "Presse Régionale",
-        "region": "Érythrée",
-        "color": "#0891b2",
-        "feed_url": "https://awate.com/feed/",
-        "site_url": "https://awate.com/",
-        "description": "Média indépendant d'analyse politique et diplomatique sur l'Érythrée et la mer Rouge."
+        "description": "Centre d'expertise sur la lutte antiterroriste (La Haye).",
     },
     # --- PÔLE TELEGRAM OSINT & TERRAIN ---
     {
@@ -373,27 +369,27 @@ CURATED_SOURCES_CATALOG = [
         "source_type": "osint_terrain",
         "feed_url": "https://t.me/s/TikvahEthiopia",
         "site_url": "https://t.me/s/TikvahEthiopia",
-        "description": "Principal canal Telegram d'information rapide en Éthiopie (Addis-Abeba)."
+        "description": "Principal canal Telegram d'information rapide en Éthiopie.",
     },
     {
         "name": "Telegram OSINT — AnsarAllah Media Center (Yémen)",
-        "category": "Sécurité Maritime",
+        "category": "Sécurité & Menaces",
         "region": "Yémen",
         "color": "#dc2626",
         "source_type": "osint_terrain",
         "feed_url": "https://t.me/s/AnsarAllahMC",
         "site_url": "https://t.me/s/AnsarAllahMC",
-        "description": "Canal Telegram de déclarations et opérations en Mer Rouge / Yémen."
+        "description": "Canal Telegram de déclarations et opérations au Yémen / Mer Rouge.",
     },
     {
         "name": "Telegram OSINT — Militant Wire",
         "category": "Sécurité & Menaces",
-        "region": "Global",
+        "region": "Terrorisme",
         "color": "#dc2626",
         "source_type": "osint_terrain",
         "feed_url": "https://t.me/s/MilitantWire",
         "site_url": "https://t.me/s/MilitantWire",
-        "description": "Canal Telegram OSINT de suivi des groupes armés et menaces asymétriques."
+        "description": "Canal Telegram OSINT de suivi des groupes armés.",
     },
     {
         "name": "Telegram OSINT — Garowe Online Live",
@@ -403,210 +399,224 @@ CURATED_SOURCES_CATALOG = [
         "source_type": "osint_terrain",
         "feed_url": "https://t.me/s/garoweonline",
         "site_url": "https://t.me/s/garoweonline",
-        "description": "Flux Telegram direct d'alertes sécuritaires et politiques Somalie / Puntland."
+        "description": "Flux Telegram direct d'alertes sécuritaires Somalie / Puntland.",
     },
     {
         "name": "Telegram OSINT — Middle East & Red Sea Spectator",
-        "category": "Sécurité Maritime",
+        "category": "Sécurité & Menaces",
         "region": "Yémen",
         "color": "#ef4444",
         "source_type": "osint_terrain",
         "feed_url": "https://t.me/s/Middle_East_Spectator",
         "site_url": "https://t.me/s/Middle_East_Spectator",
-        "description": "Suivi OSINT temps réel des opérations en Mer Rouge, Yémen et Moyen-Orient."
-    }
+        "description": "Suivi OSINT temps réel Mer Rouge, Yémen et Moyen-Orient.",
+    },
 ]
 
 
 def extract_favicon_url(soup: BeautifulSoup, base_url: str) -> str:
-    """Extrait l'URL du favicon depuis le HTML ou utilise le service haute résolution Google S2."""
     domain = urllib.parse.urlparse(base_url).netloc
     default_favicon = f"https://www.google.com/s2/favicons?domain={domain}&sz=64"
     if not soup:
         return default_favicon
 
-    icon_link = soup.find("link", rel=lambda x: x and any(r in x.lower() for r in ["icon", "shortcut icon", "apple-touch-icon"]))
+    icon_link = soup.find(
+        "link",
+        rel=lambda x: x and any(r in (" ".join(x) if isinstance(x, list) else str(x)).lower() for r in ("icon", "shortcut icon", "apple-touch-icon")),
+    )
     if icon_link and icon_link.get("href"):
-        href = icon_link.get("href").strip()
-        return urllib.parse.urljoin(base_url, href)
-
+        href = urllib.parse.urljoin(base_url, str(icon_link.get("href")).strip())
+        safe_href = sanitize_safe_href(href)
+        if safe_href != "#":
+            return safe_href
     return default_favicon
 
 
-async def discover_feeds(raw_url: str) -> Dict[str, Any]:
-    """
-    Découvre automatiquement les flux RSS/Atom à partir de n'importe quelle adresse web.
-    Inspiré de Miniflux POST /v1/discover :
-    1. Teste si l'URL est directement un flux
-    2. Sinon parse le HTML pour trouver les balises <link rel="alternate">
-    3. Si absentes, teste les chemins heuristiques (/feed, /rss, /rss.xml, /atom.xml)
-    4. Récupère un échantillon des 5 derniers articles pour prévisualisation immédiate
-    """
-    target_url = raw_url.strip()
-    if not target_url.startswith(("http://", "https://")):
-        target_url = "https://" + target_url
-
-    headers = {
-        "User-Agent": USER_AGENT,
-        "Accept": "text/html,application/xhtml+xml,application/xml,application/rss+xml,application/atom+xml;q=0.9,*/*;q=0.8",
-        "Accept-Language": "fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7",
-    }
-
-    try:
-        async with httpx.AsyncClient(headers=headers, timeout=12.0, follow_redirects=True, verify=False) as client:
-            resp = await client.get(target_url)
-            final_url = str(resp.url)
-            content_type = resp.headers.get("content-type", "").lower()
-            body_text = resp.text
-
-            # CAS 1 : L'URL pointait déjà directement vers un flux XML/RSS
-            is_direct_feed = any(t in content_type for t in ["rss", "atom", "xml"]) or body_text.strip().startswith(("<?xml", "<rss", "<feed"))
-            if is_direct_feed:
-                parsed = feedparser.parse(body_text)
-                if parsed.entries or parsed.feed.get("title"):
-                    feed_title = parsed.feed.get("title", urllib.parse.urlparse(final_url).netloc)
-                    feed_desc = parsed.feed.get("description", "")
-                    site_link = parsed.feed.get("link", final_url)
-                    sample = _extract_sample_articles(parsed, limit=5)
-                    domain = urllib.parse.urlparse(site_link).netloc
-                    return {
-                        "success": True,
-                        "site_url": site_link,
-                        "site_title": feed_title,
-                        "favicon_url": f"https://www.google.com/s2/favicons?domain={domain}&sz=64",
-                        "discovered_feeds": [
-                            {
-                                "name": feed_title,
-                                "feed_url": final_url,
-                                "type": "rss",
-                                "description": feed_desc,
-                                "entries_count": len(parsed.entries),
-                                "sample_articles": sample
-                            }
-                        ]
-                    }
-
-            # CAS 2 : C'est une page HTML -> Découverte via balises <link rel="alternate">
-            soup = BeautifulSoup(body_text, "html.parser")
-            site_title = ""
-            if soup.title and soup.title.string:
-                site_title = soup.title.string.strip()
-            if not site_title:
-                og_name = soup.find("meta", property="og:site_name")
-                if og_name and og_name.get("content"):
-                    site_title = og_name.get("content").strip()
-            if not site_title:
-                site_title = urllib.parse.urlparse(final_url).netloc
-
-            favicon_url = extract_favicon_url(soup, final_url)
-
-            # Recherche des liens de flux dans le DOM
-            candidate_links: List[Tuple[str, str, str]] = []
-            for link_tag in soup.find_all("link", rel=lambda r: r and "alternate" in r.lower()):
-                mime = link_tag.get("type", "").lower()
-                href = link_tag.get("href", "").strip()
-                title = link_tag.get("title", "").strip() or site_title
-                if any(m in mime for m in ["rss", "atom", "xml", "json"]):
-                    full_href = urllib.parse.urljoin(final_url, href)
-                    candidate_links.append((title, full_href, mime))
-
-            # CAS 3 : Fallback heuristique si aucune balise <link> n'est déclarée
-            if not candidate_links:
-                heuristic_paths = ["/feed", "/feed/", "/rss", "/rss.xml", "/atom.xml", "/?feed=rss2"]
-                base_root = f"{urllib.parse.urlparse(final_url).scheme}://{urllib.parse.urlparse(final_url).netloc}"
-                for path in heuristic_paths:
-                    test_feed_url = urllib.parse.urljoin(base_root, path)
-                    try:
-                        probe_resp = await client.get(test_feed_url)
-                        if probe_resp.status_code == 200:
-                            probe_parsed = feedparser.parse(probe_resp.text)
-                            if probe_parsed.entries or probe_parsed.feed.get("title"):
-                                title = probe_parsed.feed.get("title", site_title)
-                                candidate_links.append((title, test_feed_url, "rss"))
-                                break
-                    except Exception:
-                        continue
-
-            # Validation de chaque flux trouvé et extraction des échantillons
-            discovered_feeds = []
-            seen_feed_urls = set()
-
-            for title, f_url, mime in candidate_links:
-                if f_url in seen_feed_urls:
-                    continue
-                seen_feed_urls.add(f_url)
-
-                try:
-                    f_resp = await client.get(f_url)
-                    if f_resp.status_code == 200:
-                        parsed = feedparser.parse(f_resp.text)
-                        if parsed.entries or parsed.feed.get("title"):
-                            actual_title = parsed.feed.get("title") or title or site_title
-                            sample = _extract_sample_articles(parsed, limit=5)
-                            discovered_feeds.append({
-                                "name": actual_title,
-                                "feed_url": f_url,
-                                "type": "atom" if "atom" in mime else "rss",
-                                "description": parsed.feed.get("description", ""),
-                                "entries_count": len(parsed.entries),
-                                "sample_articles": sample
-                            })
-                except Exception as e:
-                    logger.debug(f"Erreur validation flux {f_url} : {e}")
-
-            if discovered_feeds:
-                return {
-                    "success": True,
-                    "site_url": final_url,
-                    "site_title": site_title,
-                    "favicon_url": favicon_url,
-                    "discovered_feeds": discovered_feeds
-                }
-            else:
-                return {
-                    "success": False,
-                    "site_url": final_url,
-                    "site_title": site_title,
-                    "message": "Aucun flux RSS ou Atom détecté sur cette adresse web."
-                }
-
-    except Exception as e:
-        logger.error(f"Échec auto-discovery sur {target_url} : {e}")
-        return {
-            "success": False,
-            "site_url": target_url,
-            "message": f"Impossible d'interroger le site web : {str(e)}"
-        }
-
-
 def _extract_sample_articles(parsed_feed: Any, limit: int = 5) -> List[Dict[str, str]]:
-    """Extrait les derniers articles pour alimenter la vue de prévisualisation instantanée."""
     samples = []
     for entry in parsed_feed.entries[:limit]:
         title = entry.get("title", "Sans titre")
-        link = entry.get("link", "")
-        published = entry.get("published", "")
+        link = sanitize_safe_href(entry.get("link", ""))
+        published = entry.get("published", "") or entry.get("updated", "")
         summary = entry.get("summary", "")
         if summary:
-            # Nettoyer un peu le HTML sommaire
             summary = re.sub(r"<[^>]+>", "", summary).strip()[:180]
         samples.append({
             "title": title,
             "link": link,
             "published": published,
-            "summary": summary
+            "summary": summary,
         })
     return samples
 
 
+def _parse_html_for_feeds(body_text: str, final_url: str) -> Tuple[str, str, List[Tuple[str, str, str]]]:
+    soup = BeautifulSoup(body_text, "html.parser")
+    site_title = ""
+    if soup.title and soup.title.string:
+        site_title = soup.title.string.strip()
+    if not site_title:
+        og_name = soup.find("meta", property="og:site_name")
+        if og_name and og_name.get("content"):
+            site_title = str(og_name.get("content")).strip()
+    if not site_title:
+        site_title = urllib.parse.urlparse(final_url).netloc
+
+    favicon_url = extract_favicon_url(soup, final_url)
+    candidates: List[Tuple[str, str, str]] = []
+
+    for link_tag in soup.find_all(
+        "link",
+        rel=lambda r: r and "alternate" in (" ".join(r) if isinstance(r, list) else str(r)).lower(),
+    ):
+        mime = str(link_tag.get("type", "")).lower()
+        href = str(link_tag.get("href", "")).strip()
+        title = str(link_tag.get("title", "")).strip() or site_title
+        # Exclure wp-json / oembed JSON : ne garder que RSS / Atom / XML feed
+        if href and any(m in mime for m in ("rss", "atom", "application/xml", "text/xml")):
+            full_href = urllib.parse.urljoin(final_url, href)
+            if sanitize_safe_href(full_href) != "#":
+                candidates.append((title, full_href, mime))
+
+    return site_title[:160], favicon_url, candidates[:8]
+
+
+async def discover_feeds(raw_url: str) -> Dict[str, Any]:
+    """
+    Découvre automatiquement les flux RSS/Atom d'une URL via `safe_fetch` (Anti-SSRF + TLS).
+    Si aucun flux RSS n'existe, indique `web_feed_available=True` pour proposer le mode Web Feed.
+    """
+    target_url = (raw_url or "").strip()
+    if not target_url:
+        return {"success": False, "site_url": "", "message": "URL manquante."}
+    if not target_url.startswith(("http://", "https://")):
+        target_url = "https://" + target_url
+
+    headers = {
+        "Accept": "text/html,application/xhtml+xml,application/xml,application/rss+xml,application/atom+xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7",
+    }
+
+    try:
+        resp = await safe_fetch(target_url, headers=headers, timeout=12.0, use_curl_fallback=True)
+    except (SSRFError, PayloadTooLargeError) as exc:
+        return {"success": False, "site_url": target_url, "message": f"Adresse refusée : {exc}"}
+    except Exception as exc:
+        logger.error(f"Échec auto-discovery sur {target_url} : {exc}")
+        return {"success": False, "site_url": target_url, "message": f"Impossible d'interroger le site : {exc}"}
+
+    final_url = resp.url
+    content_type = resp.content_type.lower()
+    body_text = resp.text
+
+    # CAS 1 : URL directement XML/RSS/Atom
+    is_direct_feed = any(t in content_type for t in ("rss", "atom", "xml")) or body_text.lstrip().startswith(
+        ("<?xml", "<rss", "<feed")
+    )
+    if is_direct_feed:
+        parsed = await asyncio.to_thread(feedparser.parse, body_text)
+        if parsed.entries or parsed.feed.get("title"):
+            feed_title = parsed.feed.get("title") or urllib.parse.urlparse(final_url).netloc
+            site_link = sanitize_safe_href(parsed.feed.get("link") or final_url)
+            if site_link == "#":
+                site_link = final_url
+            domain = urllib.parse.urlparse(site_link).netloc
+            return {
+                "success": True,
+                "site_url": site_link,
+                "site_title": feed_title,
+                "favicon_url": f"https://www.google.com/s2/favicons?domain={domain}&sz=64",
+                "discovered_feeds": [
+                    {
+                        "name": feed_title,
+                        "feed_url": final_url,
+                        "type": "atom" if "atom" in content_type else "rss",
+                        "description": parsed.feed.get("description", ""),
+                        "entries_count": len(parsed.entries),
+                        "sample_articles": _extract_sample_articles(parsed, limit=5),
+                    }
+                ],
+            }
+
+    # CAS 2 : Page HTML -> balises <link rel="alternate">
+    site_title, favicon_url, candidate_links = await asyncio.to_thread(_parse_html_for_feeds, body_text, final_url)
+
+    discovered_feeds: List[Dict[str, Any]] = []
+    seen_urls = set()
+
+    for title, f_url, mime in candidate_links:
+        if f_url in seen_urls:
+            continue
+        seen_urls.add(f_url)
+        try:
+            f_resp = await safe_fetch(f_url, headers=headers, timeout=10.0)
+            if f_resp.status_code == 200:
+                parsed = await asyncio.to_thread(feedparser.parse, f_resp.text)
+                if parsed.entries or parsed.feed.get("title"):
+                    discovered_feeds.append({
+                        "name": parsed.feed.get("title") or title or site_title,
+                        "feed_url": f_resp.url,
+                        "type": "atom" if "atom" in mime else "rss",
+                        "description": parsed.feed.get("description", ""),
+                        "entries_count": len(parsed.entries),
+                        "sample_articles": _extract_sample_articles(parsed, limit=5),
+                    })
+        except Exception as exc:
+            logger.debug(f"Validation flux ignorée pour {f_url}: {exc}")
+
+    # CAS 3 : Fallback heuristique (sans double fetch)
+    if not discovered_feeds:
+        parsed_root = urllib.parse.urlparse(final_url)
+        base_root = f"{parsed_root.scheme}://{parsed_root.netloc}"
+        for path in ("/feed/", "/feed", "/rss", "/rss.xml", "/atom.xml", "/?feed=rss2"):
+            probe_url = urllib.parse.urljoin(base_root, path)
+            if probe_url in seen_urls:
+                continue
+            seen_urls.add(probe_url)
+            try:
+                p_resp = await safe_fetch(probe_url, headers=headers, timeout=8.0)
+                if p_resp.status_code == 200:
+                    parsed = await asyncio.to_thread(feedparser.parse, p_resp.text)
+                    if parsed.entries or parsed.feed.get("title"):
+                        discovered_feeds.append({
+                            "name": parsed.feed.get("title") or site_title,
+                            "feed_url": p_resp.url,
+                            "type": "rss",
+                            "description": parsed.feed.get("description", ""),
+                            "entries_count": len(parsed.entries),
+                            "sample_articles": _extract_sample_articles(parsed, limit=5),
+                        })
+                        break
+            except Exception:
+                continue
+
+    if discovered_feeds:
+        return {
+            "success": True,
+            "site_url": final_url,
+            "site_title": site_title,
+            "favicon_url": favicon_url,
+            "discovered_feeds": discovered_feeds,
+        }
+
+    return {
+        "success": False,
+        "site_url": final_url,
+        "site_title": site_title,
+        "favicon_url": favicon_url,
+        "web_feed_available": True,
+        "message": "Aucun flux RSS/Atom détecté. Vous pouvez néanmoins surveiller cette page en mode Web Feed (site sans RSS).",
+    }
+
+
 def parse_opml_content(xml_text: str) -> List[Dict[str, Any]]:
     """
-    Parse un fichier OPML 2.0 (exporté d'Inoreader ou Feedly).
-    Extrait tous les flux <outline type="rss" xmlUrl="..."> en conservant les dossiers/catégories.
+    Parse un fichier OPML 2.0 en toute sécurité via `defusedxml` (protection XXE / Billion Laughs)
+    et valide que chaque URL utilise strictement http:// ou https://.
     """
-    feeds = []
+    feeds: List[Dict[str, Any]] = []
     try:
-        root = ET.fromstring(xml_text)
+        root = DefusedET.fromstring(xml_text)
         body = root.find("body")
         if body is None:
             body = root
@@ -614,59 +624,67 @@ def parse_opml_content(xml_text: str) -> List[Dict[str, Any]]:
         def walk_outlines(parent_element, current_category: str):
             for outline in parent_element.findall("outline"):
                 xml_url = outline.get("xmlUrl") or outline.get("xmlurl")
-                text = outline.get("text") or outline.get("title") or "Source inconnue"
+                text = (outline.get("text") or outline.get("title") or "Source inconnue").strip()
                 html_url = outline.get("htmlUrl") or outline.get("htmlurl")
 
                 if xml_url:
+                    safe_feed = sanitize_safe_href(xml_url.strip())
+                    if safe_feed == "#":
+                        continue
+                    safe_site = sanitize_safe_href(html_url.strip()) if html_url else "#"
                     feeds.append({
-                        "name": text,
-                        "feed_url": xml_url.strip(),
-                        "site_url": html_url.strip() if html_url else None,
-                        "category": current_category
+                        "name": text[:160],
+                        "feed_url": safe_feed,
+                        "site_url": safe_site if safe_site != "#" else None,
+                        "category": (current_category or "Général")[:80],
                     })
                 else:
-                    # C'est un dossier / une catégorie parente
-                    cat_name = text or current_category
-                    walk_outlines(outline, cat_name)
+                    walk_outlines(outline, text or current_category)
 
         walk_outlines(body, "Général")
-    except Exception as e:
-        logger.error(f"Erreur lors du parsing OPML : {e}")
-        raise ValueError(f"Fichier OPML invalide ou corrompu : {str(e)}")
+    except Exception as exc:
+        logger.error(f"Erreur parsing OPML : {exc}")
+        raise ValueError(f"Fichier OPML invalide ou corrompu : {exc}") from exc
 
     return feeds
 
 
 def generate_opml_content(sources: List[Dict[str, Any]]) -> str:
-    """Génère un export standard OPML 2.0 à partir des sources configurées dans OpenVeille."""
+    """
+    Génère un export OPML 2.0 strictement valide via `xml.etree.ElementTree.Element`
+    (échappement XML automatique de &, <, >, \", zéro crash ET.canonicalize).
+    """
     now_str = datetime.now(timezone.utc).strftime("%a, %d %b %Y %H:%M:%S GMT")
-    
-    # Regrouper par catégorie
+
     categorized: Dict[str, List[Dict[str, Any]]] = {}
     for s in sources:
-        cat = s.get("category") or "Général"
+        cat = (s.get("category") or "Général").strip() or "Général"
         categorized.setdefault(cat, []).append(s)
 
-    lines = [
-        '<?xml version="1.0" encoding="UTF-8"?>',
-        '<opml version="2.0">',
-        '  <head>',
-        '    <title>OpenVeille — Export des Abonnements et Flux de Renseignement</title>',
-        f'    <dateCreated>{now_str}</dateCreated>',
-        '    <docs>http://opml.org/spec2.opml</docs>',
-        '  </head>',
-        '  <body>'
-    ]
+    opml = ET.Element("opml", {"version": "2.0"})
+    head = ET.SubElement(opml, "head")
+    ET.SubElement(head, "title").text = "OpenVeille V6 — Export des Abonnements OSINT"
+    ET.SubElement(head, "dateCreated").text = now_str
+    ET.SubElement(head, "docs").text = "http://opml.org/spec2.opml"
 
-    for cat_name, items in categorized.items():
-        lines.append(f'    <outline text="{ET.canonicalize(cat_name) if hasattr(ET, "canonicalize") else cat_name}" title="{cat_name}">')
-        for it in items:
-            title = it.get("name", "Source").replace('"', '&quot;')
-            xml_url = (it.get("feed_url") or "").replace('"', '&quot;')
-            html_url = (it.get("site_url") or "").replace('"', '&quot;')
-            lines.append(f'      <outline type="rss" text="{title}" title="{title}" xmlUrl="{xml_url}" htmlUrl="{html_url}"/>')
-        lines.append('    </outline>')
+    body = ET.SubElement(opml, "body")
+    for cat_name in sorted(categorized.keys()):
+        cat_el = ET.SubElement(body, "outline", {"text": cat_name, "title": cat_name})
+        for it in categorized[cat_name]:
+            name = (it.get("name") or "Source").strip()
+            xml_url = (it.get("feed_url") or "").strip()
+            html_url = (it.get("site_url") or "").strip()
+            if not xml_url:
+                continue
+            attrs = {
+                "type": "rss",
+                "text": name,
+                "title": name,
+                "xmlUrl": xml_url,
+            }
+            if html_url:
+                attrs["htmlUrl"] = html_url
+            ET.SubElement(cat_el, "outline", attrs)
 
-    lines.append('  </body>')
-    lines.append('</opml>')
-    return "\n".join(lines)
+    ET.indent(opml, space="  ")
+    return ET.tostring(opml, encoding="unicode", xml_declaration=True)

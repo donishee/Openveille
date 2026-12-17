@@ -1,8 +1,11 @@
+import os
 import sqlite3
 import json
+from pathlib import Path
 
 def deploy():
-    conn = sqlite3.connect('/root/veille/data/veille.db', timeout=30.0)
+    db_path = os.environ.get("DATABASE_PATH") or str(Path(__file__).resolve().parent.parent / "data" / "veille.db")
+    conn = sqlite3.connect(db_path, timeout=30.0)
     conn.row_factory = sqlite3.Row
     cursor = conn.cursor()
 

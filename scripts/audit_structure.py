@@ -1,6 +1,9 @@
+import os
 import sqlite3
+from pathlib import Path
 
-conn = sqlite3.connect('file:/root/veille/data/veille.db?mode=ro', uri=True, timeout=10.0)
+DB_PATH = os.environ.get("DATABASE_PATH") or str(Path(__file__).resolve().parent.parent / "data" / "veille.db")
+conn = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True, timeout=10.0)
 cursor = conn.cursor()
 
 print("=== DOSSIERS (FOLDERS) ===")

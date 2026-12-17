@@ -1,0 +1,426 @@
+"""
+Schémas Pydantic V2 stricts pour OpenVeille V6.
+Corrige :
+- Préservation des apostrophes françaises dans les mots-clés ('Corne de l'Afrique')
+- Validation hexadécimale stricte des couleurs (#RRGGBB)
+- Normalisation STANAG 2022 des cotations OTAN ('A1'..'F6')
+- Mises à jour partielles sans écrasement (`Optional[...] = None`)
+- Validation JSON stricte sur les règles et vues sauvegardées
+"""
+
+import json
+import re
+from typing import Any, Dict, List, Literal, Optional
+
+from pydantic import BaseModel, Field, field_validator
+
+from app.core.security import normalize_nato_score, sanitize_hex_color, sanitize_safe_href
+
+
+class KeywordCreate(BaseModel):
+    term: str = Field(..., min_length=2, max_length=100)
+    category: str = Field(default="Géopolitique", max_length=60)
+    color: str = Field(default="#3b82f6")
+    language: str = Field(default="all", max_length=10)
+    folder_id: Optional[int] = None
+
+    @field_validator("term")
+    @classmethod
+    def clean_term(cls, v: str) -> str:
+        # Préserve les apostrophes et tirets (ex: "Corne de l'Afrique", "Al-Shabaab / Terrorisme")
+        cleaned = re.sub(r'[<>"\\;]', "", v).strip()
+        if len(cleaned) < 2:
+            raise ValueError("Le mot-clé doit contenir au moins 2 caractères valides.")
+        return cleaned
+
+    @field_validator("color")
+    @classmethod
+    def clean_color(cls, v: str) -> str:
+        return sanitize_hex_color(v, "#3b82f6")
+
+
+class DiscoverFeedPayload(BaseModel):
+    url: str = Field(..., min_length=4, max_length=2048)
+
+
+class WebFeedPreviewPayload(BaseModel):
+    url: str = Field(..., min_length=4, max_length=2048)
+    css_selector: Optional[str] = Field(default=None, max_length=300)
+
+
+class CreateSourcePayload(BaseModel):
+    name: str = Field(..., min_length=1, max_length=160)
+    feed_url: str = Field(..., min_length=4, max_length=2048)
+    site_url: Optional[str] = Field(default=None, max_length=2048)
+    favicon_url: Optional[str] = Field(default=None, max_length=2048)
+    category: str = Field(default="Général", max_length=80)
+    color: str = Field(default="#3b82f6")
+    folder_id: Optional[int] = None
+    source_type: Literal["presse_indep", "officiel", "osint_terrain", "web_feed"] = "presse_indep"
+    css_selector: Optional[str] = Field(default=None, max_length=300)
+    poll_interval_min: int = Field(default=30, ge=5, le=1440)
+
+    @field_validator("feed_url")
+    @classmethod
+    def check_feed_url(cls, v: str) -> str:
+        safe = sanitize_safe_href(v)
+        if safe == "#":
+            raise ValueError("L'URL du flux doit commencer par http:// ou https://")
+        return safe
+
+    @field_validator("color")
+    @classmethod
+    def clean_color(cls, v: str) -> str:
+        return sanitize_hex_color(v, "#3b82f6")
+
+
+class UpdateSourcePayload(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=160)
+    feed_url: Optional[str] = Field(default=None, min_length=4, max_length=2048)
+    site_url: Optional[str] = Field(default=None, max_length=2048)
+    category: Optional[str] = Field(default=None, max_length=80)
+    color: Optional[str] = None
+    folder_id: Optional[int] = None
+    source_type: Optional[Literal["presse_indep", "officiel", "osint_terrain", "web_feed"]] = None
+    css_selector: Optional[str] = Field(default=None, max_length=300)
+    poll_interval_min: Optional[int] = Field(default=None, ge=5, le=1440)
+
+    @field_validator("feed_url")
+    @classmethod
+    def check_feed_url(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        safe = sanitize_safe_href(v)
+        if safe == "#":
+            raise ValueError("URL invalide (http:// ou https:// requis).")
+        return safe
+
+    @field_validator("color")
+    @classmethod
+    def clean_color(cls, v: Optional[str]) -> Optional[str]:
+        return sanitize_hex_color(v, "#3b82f6") if v is not None else None
+
+
+class InstallCatalogPayload(BaseModel):
+    feed_urls: List[str] = Field(default_factory=list)
+
+
+class TelegramChannelPayload(BaseModel):
+    handle: str = Field(..., min_length=3, max_length=120)
+    name: Optional[str] = Field(default=None, max_length=160)
+    folder_id: Optional[int] = None
+    color: str = Field(default="#0ea5e9")
+
+    @field_validator("color")
+    @classmethod
+    def clean_color(cls, v: str) -> str:
+        return sanitize_hex_color(v, "#0ea5e9")
+
+
+class FolderCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=80)
+    icon: str = Field(default="folder", max_length=40)
+    position: int = Field(default=0, ge=0, le=999)
+    keywords: List[str] = Field(default_factory=list)
+    sources: List[int] = Field(default_factory=list)
+    source_url: Optional[str] = Field(default=None, max_length=2048)
+
+
+class FolderUpdate(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=80)
+    icon: Optional[str] = Field(default=None, max_length=40)
+    position: Optional[int] = Field(default=None, ge=0, le=999)
+
+
+class FolderSourceAssign(BaseModel):
+    source_id: int
+
+
+class SourceFolderAssign(BaseModel):
+    folder_id: Optional[int] = None
+
+
+class AddFolderKeywordPayload(BaseModel):
+    term: str = Field(..., min_length=2, max_length=100)
+    color: str = Field(default="#3b82f6")
+    language: str = Field(default="all", max_length=10)
+
+    @field_validator("term")
+    @classmethod
+    def clean_term(cls, v: str) -> str:
+        cleaned = re.sub(r'[<>"\\;]', "", v).strip()
+        if len(cleaned) < 2:
+            raise ValueError("Le mot-clé doit contenir au moins 2 caractères valides.")
+        return cleaned
+
+    @field_validator("color")
+    @classmethod
+    def clean_color(cls, v: str) -> str:
+        return sanitize_hex_color(v, "#3b82f6")
+
+
+class SavedViewCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=80)
+    icon: str = Field(default="🔖", max_length=16)
+    filters_json: str = Field(default="{}")
+    position: int = Field(default=0, ge=0, le=999)
+
+    @field_validator("filters_json")
+    @classmethod
+    def check_json(cls, v: str) -> str:
+        try:
+            parsed = json.loads(v)
+            if not isinstance(parsed, dict):
+                raise ValueError("filters_json doit être un objet JSON.")
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"JSON invalide : {exc}") from exc
+        return v
+
+
+class SavedViewUpdate(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=80)
+    icon: Optional[str] = Field(default=None, max_length=16)
+    filters_json: Optional[str] = None
+    position: Optional[int] = Field(default=None, ge=0, le=999)
+
+
+class TagCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=50)
+    color: str = Field(default="#3b82f6")
+
+    @field_validator("color")
+    @classmethod
+    def clean_color(cls, v: str) -> str:
+        return sanitize_hex_color(v, "#3b82f6")
+
+
+class ArticleTagAssign(BaseModel):
+    tag_id: int
+
+
+class RuleCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120)
+    conditions_json: str
+    actions_json: str
+
+    @field_validator("conditions_json")
+    @classmethod
+    def check_cond_json(cls, v: str) -> str:
+        parsed = json.loads(v)
+        if not isinstance(parsed, dict):
+            raise ValueError("conditions_json doit être un objet JSON.")
+        return v
+
+    @field_validator("actions_json")
+    @classmethod
+    def check_act_json(cls, v: str) -> str:
+        parsed = json.loads(v)
+        if not isinstance(parsed, list):
+            raise ValueError("actions_json doit être une liste JSON.")
+        return v
+
+
+class RuleUpdate(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=120)
+    is_active: Optional[bool] = None
+    conditions_json: Optional[str] = None
+    actions_json: Optional[str] = None
+
+
+class ReadStatePayload(BaseModel):
+    is_read: bool
+
+
+class TranslateBatchPayload(BaseModel):
+    article_ids: List[int] = Field(..., max_length=50)
+
+
+class BulletinMetaPayload(BaseModel):
+    """Mise à jour partielle sûre : seuls les champs explicitement fournis sont modifiés."""
+    sdat_rubrique: Optional[str] = Field(default=None, max_length=120)
+    bulletin_order: Optional[int] = Field(default=None, ge=0, le=9999)
+    bulletin_title_override: Optional[str] = Field(default=None, max_length=400)
+    bulletin_summary_override: Optional[str] = Field(default=None, max_length=8000)
+    bulletin_included: Optional[int] = Field(default=None, ge=0, le=1)
+    analyst_note: Optional[str] = Field(default=None, max_length=4000)
+    reliability_score: Optional[str] = Field(default=None, max_length=40)
+
+    @field_validator("reliability_score")
+    @classmethod
+    def check_nato(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        if not v.strip():
+            return ""
+        norm = normalize_nato_score(v)
+        if not norm:
+            raise ValueError("Cotation OTAN invalide (attendu A1..F6, ex: A1, B2, C3).")
+        return norm
+
+
+class AnalystNotePayload(BaseModel):
+    """Mise à jour partielle sûre : n'écrase jamais la note si seule la cotation est envoyée."""
+    analyst_note: Optional[str] = Field(default=None, max_length=4000)
+    reliability_score: Optional[str] = Field(default=None, max_length=40)
+
+    @field_validator("reliability_score")
+    @classmethod
+    def check_nato(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        if not v.strip():
+            return ""
+        norm = normalize_nato_score(v)
+        if not norm:
+            raise ValueError("Cotation OTAN invalide (attendu A1..F6).")
+        return norm
+
+
+class BulletinReorderPayload(BaseModel):
+    ordered_ids: List[int] = Field(..., max_length=200)
+
+
+class BulletinDraftMetaPayload(BaseModel):
+    edition: str = Field(default="Matinée", max_length=40)
+    period_filter: Literal["12h", "24h", "48h", "7d", "all"] = "all"
+    density_mode: Literal["executif", "complet"] = "complet"
+    chief_note: str = Field(default="", max_length=6000)
+
+
+class BulletinArchivePayload(BaseModel):
+    edition: str = Field(default="Matinée", max_length=40)
+    period_filter: Literal["12h", "24h", "48h", "7d", "all"] = "all"
+    density_mode: Literal["executif", "complet"] = "complet"
+    chief_note: str = Field(default="", max_length=6000)
+    unstar_after: bool = False
+
+
+class CreateEntityAliasPayload(BaseModel):
+    canonical_name: str = Field(..., min_length=1, max_length=100)
+    alias: str = Field(..., min_length=2, max_length=100)
+    category: str = Field(default="Faction", max_length=50)
+    color: str = Field(default="#ef4444")
+    entity_role: str = Field(default="", max_length=200)
+    description: str = Field(default="", max_length=1000)
+
+    @field_validator("color")
+    @classmethod
+    def clean_color(cls, v: str) -> str:
+        return sanitize_hex_color(v, "#ef4444")
+
+
+class AiSettingsUpdatePayload(BaseModel):
+    provider: Optional[Literal["disabled", "ollama", "gemini", "openai_compat"]] = None
+    ollama_base_url: Optional[str] = Field(default=None, max_length=500)
+    ollama_model: Optional[str] = Field(default=None, max_length=120)
+    gemini_api_key: Optional[str] = Field(default=None, max_length=256)
+    gemini_model: Optional[str] = Field(default=None, max_length=120)
+    openai_compat_base_url: Optional[str] = Field(default=None, max_length=500)
+    openai_compat_api_key: Optional[str] = Field(default=None, max_length=256)
+    openai_compat_model: Optional[str] = Field(default=None, max_length=120)
+
+
+class AiDraftChiefNotePayload(BaseModel):
+    edition: str = Field(default="Matinée", max_length=40)
+    period_filter: Literal["12h", "24h", "48h", "7d", "all"] = "all"
+
+
+class NotificationChannelCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=100)
+    channel_type: Literal["telegram", "email", "webhook"]
+    config: Dict[str, Any] = Field(default_factory=dict)
+    is_active: bool = True
+    trigger_priority: bool = True
+    trigger_digest: bool = False
+
+
+class NotificationChannelUpdate(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=100)
+    config: Optional[Dict[str, Any]] = None
+    is_active: Optional[bool] = None
+    trigger_priority: Optional[bool] = None
+    trigger_digest: Optional[bool] = None
+
+
+class DigestSettingsPayload(BaseModel):
+    enabled: bool = False
+    hour_eat: int = Field(default=7, ge=0, le=23)
+    edition: str = Field(default="Matinée", max_length=40)
+    period_filter: Literal["12h", "24h", "48h", "7d", "all"] = "24h"
+    include_docx: bool = True
+
+
+# -------------------------------------------------------------
+# SCHÉMAS V6.1 — CARTE, DOSSIERS, YOUTUBE, DIFF PDF, RAG, WORKFLOW
+# -------------------------------------------------------------
+
+class CaseCreatePayload(BaseModel):
+    title: str = Field(..., min_length=2, max_length=180)
+    theater: str = Field(default="Djibouti", max_length=80)
+    priority: Literal["low", "normal", "high", "critical"] = "normal"
+    summary: str = Field(default="", max_length=4000)
+    lead_analyst: str = Field(default="", max_length=80)
+
+
+class CaseUpdatePayload(BaseModel):
+    title: Optional[str] = Field(default=None, min_length=2, max_length=180)
+    status: Optional[Literal["open", "monitoring", "closed"]] = None
+    priority: Optional[Literal["low", "normal", "high", "critical"]] = None
+    theater: Optional[str] = Field(default=None, max_length=80)
+    summary: Optional[str] = Field(default=None, max_length=4000)
+    lead_analyst: Optional[str] = Field(default=None, max_length=80)
+
+
+class CaseAttachArticlePayload(BaseModel):
+    article_id: int = Field(..., ge=1)
+    analyst_comment: str = Field(default="", max_length=1000)
+
+
+class CaseNotePayload(BaseModel):
+    content: str = Field(..., min_length=2, max_length=4000)
+
+
+class YouTubePreviewPayload(BaseModel):
+    channel: str = Field(..., min_length=2, max_length=300)
+
+
+class YouTubeAddPayload(BaseModel):
+    channel: str = Field(..., min_length=2, max_length=300)
+    name: Optional[str] = Field(default=None, max_length=120)
+    category: str = Field(default="Djibouti", max_length=60)
+    folder_id: Optional[int] = None
+
+
+class PageMonitorCreatePayload(BaseModel):
+    name: str = Field(..., min_length=2, max_length=140)
+    url: str = Field(..., min_length=8, max_length=800)
+    css_selector: Optional[str] = Field(default=None, max_length=250)
+    category: str = Field(default="Djibouti", max_length=60)
+    monitor_type: Literal["page_diff", "pdf_watch"] = "page_diff"
+
+    @field_validator("url")
+    @classmethod
+    def check_url(cls, v: str) -> str:
+        return normalize_http_url(v)
+
+
+class ArchiveRagQueryPayload(BaseModel):
+    question: str = Field(..., min_length=3, max_length=500)
+    days: int = Field(default=30, ge=1, le=365)
+    max_sources: int = Field(default=8, ge=2, le=15)
+
+
+class ArticleWorkflowPayload(BaseModel):
+    workflow_status: Literal["raw", "proposed", "validated", "rejected"]
+    also_bookmark: bool = True
+    comment: str = Field(default="", max_length=400)
+
+
+class SourceReliabilityPayload(BaseModel):
+    reliability_grade: str = Field(default="", max_length=4)
+
+    @field_validator("reliability_grade")
+    @classmethod
+    def clean_grade(cls, v: str) -> str:
+        from app.core.security import normalize_source_grade
+        return normalize_source_grade(v)

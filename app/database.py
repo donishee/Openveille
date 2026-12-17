@@ -1,39 +1,48 @@
 """
-Module de gestion de la base de données SQLite pour OpenVeille Desk.
-Gère le schéma, l'amorçage des mots-clés, la purge 48h (avec préservation des favoris)
-et la sauvegarde à chaud via l'API sqlite3.backup().
+Module de gestion de la base de données SQLite pour OpenVeille V6.
+- Connexions auto-fermantes (ClosingSQLiteConnection) : zéro fuite de descripteurs
+- Migrations versionnées via PRAGMA user_version (v1 -> v4, 100 % rétrocompatibles V5)
+- FTS5 haute performance (trigger ciblé OF title/summary/content + recherche Unicode AR/AM/SO/FR/EN)
+- Rétention intelligente SDAT (48h brut / 10j qualifié / protection infinie ⭐) avec purge des médias orphelins
+- Sauvegarde à chaud atomique via sqlite3.backup()
 """
 
-import sqlite3
-import os
 import json
 import logging
-from datetime import datetime, timezone, timedelta
-from typing import List, Dict, Any, Optional
+import os
+import re
+import sqlite3
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, List, Optional
+
+from app.core.config import get_settings
+from app.core.security import normalize_nato_score, sanitize_hex_color
 
 logger = logging.getLogger("openveille.db")
 
-DB_PATH = os.environ.get("DATABASE_PATH", "/root/veille/data/veille.db")
-BACKUP_DIR = os.environ.get("BACKUP_DIR", "/root/veille/backups")
+SCHEMA_VERSION = 5
 
-# Politiques de rétention SDAT (Phase V4 - Fiabilisation)
-RETENTION_RAW_HOURS = int(os.environ.get("RETENTION_RAW_HOURS", "48"))
-RETENTION_QUALIFIED_DAYS = int(os.environ.get("RETENTION_QUALIFIED_DAYS", "10"))
+# Aliases de rétrocompatibilité évalués au chargement (les fonctions lisent get_settings() à chaud)
+_initial_settings = get_settings()
+DB_PATH = _initial_settings.database_path
+BACKUP_DIR = _initial_settings.backup_dir
+RETENTION_RAW_HOURS = _initial_settings.retention_raw_hours
+RETENTION_QUALIFIED_DAYS = _initial_settings.retention_qualified_days
 
-# Mots-clés initiaux de la cellule de veille
+# Mots-clés initiaux de la cellule de veille (language='all' pour couvrir FR + EN + AR + Régional)
 DEFAULT_KEYWORDS = [
-    {"term": "Djibouti", "category": "Corne de l'Afrique", "color": "#3b82f6", "language": "fr"},
-    {"term": "Éthiopie", "category": "Corne de l'Afrique", "color": "#f59e0b", "language": "fr"},
-    {"term": "Érythrée", "category": "Corne de l'Afrique", "color": "#06b6d4", "language": "fr"},
-    {"term": "Somalie", "category": "Corne de l'Afrique", "color": "#10b981", "language": "fr"},
-    {"term": "Somaliland", "category": "Corne de l'Afrique", "color": "#ec4899", "language": "fr"},
-    {"term": "Yémen", "category": "Moyen-Orient", "color": "#ef4444", "language": "fr"},
-    {"term": "Houthis / Mer Rouge", "category": "Sécurité Maritime", "color": "#dc2626", "language": "fr"},
-    {"term": "Corne de l'Afrique", "category": "Régional", "color": "#8b5cf6", "language": "fr"},
-    {"term": "Al-Shabaab / Terrorisme", "category": "Sécurité & Menaces", "color": "#b91c1c", "language": "fr"},
+    {"term": "Djibouti", "category": "Corne de l'Afrique", "color": "#3b82f6", "language": "all"},
+    {"term": "Éthiopie", "category": "Corne de l'Afrique", "color": "#f59e0b", "language": "all"},
+    {"term": "Érythrée", "category": "Corne de l'Afrique", "color": "#06b6d4", "language": "all"},
+    {"term": "Somalie", "category": "Corne de l'Afrique", "color": "#10b981", "language": "all"},
+    {"term": "Somaliland", "category": "Corne de l'Afrique", "color": "#ec4899", "language": "all"},
+    {"term": "Yémen", "category": "Moyen-Orient", "color": "#ef4444", "language": "all"},
+    {"term": "Houthis / Mer Rouge", "category": "Sécurité & Menaces", "color": "#dc2626", "language": "all"},
+    {"term": "Corne de l'Afrique", "category": "Régional", "color": "#8b5cf6", "language": "all"},
+    {"term": "Al-Shabaab / Terrorisme", "category": "Sécurité & Menaces", "color": "#b91c1c", "language": "all"},
 ]
 
-# Dossiers initiaux de classement des flux (Théâtres d'Opérations)
+# Dossiers initiaux (Théâtres d'Opérations)
 DEFAULT_FOLDERS = [
     {"name": "Djibouti", "icon": "flag", "position": 1},
     {"name": "Éthiopie", "icon": "layers", "position": 2},
@@ -47,516 +56,712 @@ DEFAULT_FOLDERS = [
 # Tags initiaux de qualification de l'analyste
 DEFAULT_TAGS = [
     {"name": "Prioritaire", "color": "#ef4444"},
-    {"name": "Sécurité Maritime", "color": "#f97316"},
+    {"name": "Sécurité & Défense", "color": "#f97316"},
     {"name": "Diplomatie & IGAD", "color": "#3b82f6"},
     {"name": "À analyser", "color": "#f59e0b"},
     {"name": "Vérifié", "color": "#10b981"},
     {"name": "Archive", "color": "#6b7280"},
 ]
 
-# Entités et alias stratégiques déterministes (Chantier 3 - SDAT)
+# Entités & alias stratégiques V6 (catégories non écrasées + multilingue FR/EN/AR/AM/SO, sans UKMTO)
 DEFAULT_ENTITY_ALIASES = [
-    {"canonical_name": "Houthis / Ansar Allah", "alias": "Houthis", "category": "Faction", "color": "#ef4444"},
-    {"canonical_name": "Houthis / Ansar Allah", "alias": "Ansar Allah", "category": "Faction", "color": "#ef4444"},
-    {"canonical_name": "Houthis / Ansar Allah", "alias": "Yahya Saree", "category": "Faction", "color": "#ef4444"},
-    {"canonical_name": "Al-Shabaab", "alias": "Al-Shabaab", "category": "Faction", "color": "#b91c1c"},
-    {"canonical_name": "Al-Shabaab", "alias": "Al-Chabab", "category": "Faction", "color": "#b91c1c"},
-    {"canonical_name": "Al-Shabaab", "alias": "Shahada", "category": "Faction", "color": "#b91c1c"},
-    {"canonical_name": "AQPA / AQAP", "alias": "AQPA", "category": "Faction", "color": "#991b1b"},
-    {"canonical_name": "AQPA / AQAP", "alias": "AQAP", "category": "Faction", "color": "#991b1b"},
-    {"canonical_name": "Djibouti", "alias": "Ismail Omar Guelleh", "category": "Leader", "color": "#3b82f6"},
-    {"canonical_name": "Djibouti", "alias": "Guelleh", "category": "Leader", "color": "#3b82f6"},
-    {"canonical_name": "Djibouti", "alias": "Mahamoud Ali Youssouf", "category": "Leader", "color": "#3b82f6"},
-    {"canonical_name": "Port de Doraleh", "alias": "Doraleh", "category": "Infrastructure", "color": "#3b82f6"},
-    {"canonical_name": "Port de Doraleh", "alias": "SGTD", "category": "Infrastructure", "color": "#3b82f6"},
-    {"canonical_name": "Port de Doraleh", "alias": "DMP", "category": "Infrastructure", "color": "#3b82f6"},
-    {"canonical_name": "Djibouti", "alias": "Damerjog", "category": "Infrastructure", "color": "#3b82f6"},
-    {"canonical_name": "Djibouti", "alias": "Tadjourah", "category": "Région", "color": "#3b82f6"},
-    {"canonical_name": "Djibouti", "alias": "Obock", "category": "Région", "color": "#3b82f6"},
-    {"canonical_name": "Camp Lemonnier", "alias": "Lemonnier", "category": "Infrastructure", "color": "#3b82f6"},
-    {"canonical_name": "Mer Rouge / Bab-el-Mandeb", "alias": "Bab-el-Mandeb", "category": "Infrastructure", "color": "#dc2626"},
-    {"canonical_name": "Mer Rouge / Bab-el-Mandeb", "alias": "Mandab Strait", "category": "Infrastructure", "color": "#dc2626"},
-    {"canonical_name": "Mer Rouge / Bab-el-Mandeb", "alias": "UKMTO", "category": "Organisation", "color": "#dc2626"},
-    {"canonical_name": "EUNAVFOR Aspides", "alias": "Aspides", "category": "Organisation", "color": "#2563eb"},
-    {"canonical_name": "IGAD", "alias": "IGAD", "category": "Organisation", "color": "#8b5cf6"},
-    {"canonical_name": "Union Africaine", "alias": "Union Africaine", "category": "Organisation", "color": "#8b5cf6"},
-    {"canonical_name": "Union Africaine", "alias": "African Union", "category": "Organisation", "color": "#8b5cf6"},
-    {"canonical_name": "AUSSOM / ATMIS", "alias": "AUSSOM", "category": "Organisation", "color": "#10b981"},
-    {"canonical_name": "AUSSOM / ATMIS", "alias": "ATMIS", "category": "Organisation", "color": "#10b981"},
-    {"canonical_name": "Éthiopie", "alias": "Abiy Ahmed", "category": "Leader", "color": "#f59e0b"},
-    {"canonical_name": "Éthiopie", "alias": "Tigré", "category": "Région", "color": "#f59e0b"},
-    {"canonical_name": "Éthiopie", "alias": "Tigray", "category": "Région", "color": "#f59e0b"},
-    {"canonical_name": "Éthiopie", "alias": "TPLF", "category": "Faction", "color": "#f59e0b"},
-    {"canonical_name": "Éthiopie", "alias": "FANO", "category": "Faction", "color": "#f59e0b"},
-    {"canonical_name": "Éthiopie", "alias": "OLA", "category": "Faction", "color": "#f59e0b"},
-    {"canonical_name": "Barrage GERD", "alias": "GERD", "category": "Infrastructure", "color": "#f59e0b"},
-    {"canonical_name": "Érythrée", "alias": "Isaias Afwerki", "category": "Leader", "color": "#06b6d4"},
-    {"canonical_name": "Érythrée", "alias": "Asmara", "category": "Région", "color": "#06b6d4"},
-    {"canonical_name": "Port d'Assab", "alias": "Assab", "category": "Infrastructure", "color": "#06b6d4"},
-    {"canonical_name": "Port de Massawa", "alias": "Massawa", "category": "Infrastructure", "color": "#06b6d4"},
-    {"canonical_name": "Somalie", "alias": "Hassan Sheikh", "category": "Leader", "color": "#10b981"},
-    {"canonical_name": "Somalie", "alias": "Mogadiscio", "category": "Région", "color": "#10b981"},
-    {"canonical_name": "Somalie", "alias": "Mogadishu", "category": "Région", "color": "#10b981"},
-    {"canonical_name": "Somalie", "alias": "Puntland", "category": "Région", "color": "#10b981"},
-    {"canonical_name": "Somalie", "alias": "Jubaland", "category": "Région", "color": "#10b981"},
-    {"canonical_name": "Somaliland", "alias": "Hargeisa", "category": "Région", "color": "#ec4899"},
-    {"canonical_name": "Port de Berbera", "alias": "Berbera", "category": "Infrastructure", "color": "#ec4899"},
-    {"canonical_name": "Yémen", "alias": "Sanaa", "category": "Région", "color": "#ef4444"},
-    {"canonical_name": "Yémen", "alias": "Aden", "category": "Région", "color": "#ef4444"},
-    {"canonical_name": "Port de Hodeïda", "alias": "Hodeïda", "category": "Infrastructure", "color": "#ef4444"},
-    {"canonical_name": "Port de Hodeïda", "alias": "Hodeidah", "category": "Infrastructure", "color": "#ef4444"},
+    # Factions & groupes armés
+    {"canonical_name": "Houthis / Ansar Allah", "alias": "Houthis", "category": "Faction", "color": "#ef4444", "entity_role": "Mouvement armé yéménite"},
+    {"canonical_name": "Houthis / Ansar Allah", "alias": "Houthi", "category": "Faction", "color": "#ef4444", "entity_role": "Mouvement armé yéménite"},
+    {"canonical_name": "Houthis / Ansar Allah", "alias": "Ansar Allah", "category": "Faction", "color": "#ef4444", "entity_role": "Mouvement armé yéménite"},
+    {"canonical_name": "Houthis / Ansar Allah", "alias": "Yahya Saree", "category": "Faction", "color": "#ef4444", "entity_role": "Porte-parole militaire Houthi"},
+    {"canonical_name": "Houthis / Ansar Allah", "alias": "الحوثيون", "category": "Faction", "color": "#ef4444", "entity_role": "Mouvement armé yéménite"},
+    {"canonical_name": "Houthis / Ansar Allah", "alias": "أنصار الله", "category": "Faction", "color": "#ef4444", "entity_role": "Mouvement armé yéménite"},
+    {"canonical_name": "Al-Shabaab", "alias": "Al-Shabaab", "category": "Faction", "color": "#b91c1c", "entity_role": "Groupe terroriste affilié Al-Qaïda"},
+    {"canonical_name": "Al-Shabaab", "alias": "Al-Chabab", "category": "Faction", "color": "#b91c1c", "entity_role": "Groupe terroriste affilié Al-Qaïda"},
+    {"canonical_name": "Al-Shabaab", "alias": "Al-Shabab", "category": "Faction", "color": "#b91c1c", "entity_role": "Groupe terroriste affilié Al-Qaïda"},
+    {"canonical_name": "Al-Shabaab", "alias": "حركة الشباب", "category": "Faction", "color": "#b91c1c", "entity_role": "Groupe terroriste affilié Al-Qaïda"},
+    {"canonical_name": "AQPA / AQAP", "alias": "AQPA", "category": "Faction", "color": "#991b1b", "entity_role": "Al-Qaïda dans la péninsule arabique"},
+    {"canonical_name": "AQPA / AQAP", "alias": "AQAP", "category": "Faction", "color": "#991b1b", "entity_role": "Al-Qaïda dans la péninsule arabique"},
+    {"canonical_name": "TPLF", "alias": "TPLF", "category": "Faction", "color": "#f59e0b", "entity_role": "Front de libération du peuple du Tigré"},
+    {"canonical_name": "Milice FANO", "alias": "FANO", "category": "Faction", "color": "#d97706", "entity_role": "Milice régionale Amhara (Éthiopie)"},
+    {"canonical_name": "OLA / OLF-Shene", "alias": "OLA", "category": "Faction", "color": "#b45309", "entity_role": "Armée de libération Oromo"},
+    # Leaders (canoniques distincts -> zéro écrasement de catégorie)
+    {"canonical_name": "Ismail Omar Guelleh", "alias": "Ismail Omar Guelleh", "category": "Leader", "color": "#2563eb", "entity_role": "Président de la République de Djibouti"},
+    {"canonical_name": "Ismail Omar Guelleh", "alias": "Guelleh", "category": "Leader", "color": "#2563eb", "entity_role": "Président de la République de Djibouti"},
+    {"canonical_name": "Ismail Omar Guelleh", "alias": "إسماعيل عمر جيله", "category": "Leader", "color": "#2563eb", "entity_role": "Président de la République de Djibouti"},
+    {"canonical_name": "Mahamoud Ali Youssouf", "alias": "Mahamoud Ali Youssouf", "category": "Leader", "color": "#3b82f6", "entity_role": "Président de la Commission de l'UA / Diplomatie Djibouti"},
+    {"canonical_name": "Abiy Ahmed", "alias": "Abiy Ahmed", "category": "Leader", "color": "#f59e0b", "entity_role": "Premier ministre d'Éthiopie"},
+    {"canonical_name": "Abiy Ahmed", "alias": "አብይ አህመድ", "category": "Leader", "color": "#f59e0b", "entity_role": "Premier ministre d'Éthiopie"},
+    {"canonical_name": "Isaias Afwerki", "alias": "Isaias Afwerki", "category": "Leader", "color": "#06b6d4", "entity_role": "Président de l'Érythrée"},
+    {"canonical_name": "Hassan Sheikh Mohamud", "alias": "Hassan Sheikh", "category": "Leader", "color": "#10b981", "entity_role": "Président de la Somalie"},
+    {"canonical_name": "Hassan Sheikh Mohamud", "alias": "Xasan Sheekh", "category": "Leader", "color": "#10b981", "entity_role": "Président de la Somalie"},
+    # Infrastructures stratégiques
+    {"canonical_name": "Port de Doraleh", "alias": "Doraleh", "category": "Infrastructure", "color": "#3b82f6", "entity_role": "Terminal stratégique de Djibouti"},
+    {"canonical_name": "Port de Doraleh", "alias": "SGTD", "category": "Infrastructure", "color": "#3b82f6", "entity_role": "Société de Gestion du Terminal de Doraleh"},
+    {"canonical_name": "Port de Doraleh", "alias": "DMP", "category": "Infrastructure", "color": "#3b82f6", "entity_role": "Doraleh Multi-Purpose Port"},
+    {"canonical_name": "Port de Doraleh", "alias": "DPFZA", "category": "Infrastructure", "color": "#3b82f6", "entity_role": "Autorité des Ports et Zones Franches de Djibouti"},
+    {"canonical_name": "Damerjog", "alias": "Damerjog", "category": "Infrastructure", "color": "#3b82f6", "entity_role": "Zone industrielle et portuaire de Djibouti"},
+    {"canonical_name": "Camp Lemonnier", "alias": "Lemonnier", "category": "Infrastructure", "color": "#1d4ed8", "entity_role": "Base militaire à Djibouti"},
+    {"canonical_name": "Mer Rouge / Bab-el-Mandeb", "alias": "Bab-el-Mandeb", "category": "Infrastructure", "color": "#dc2626", "entity_role": "Détroit stratégique"},
+    {"canonical_name": "Mer Rouge / Bab-el-Mandeb", "alias": "Mandab Strait", "category": "Infrastructure", "color": "#dc2626", "entity_role": "Détroit stratégique"},
+    {"canonical_name": "Mer Rouge / Bab-el-Mandeb", "alias": "باب المندب", "category": "Infrastructure", "color": "#dc2626", "entity_role": "Détroit stratégique"},
+    {"canonical_name": "Barrage GERD", "alias": "GERD", "category": "Infrastructure", "color": "#f59e0b", "entity_role": "Grand barrage de la Renaissance éthiopienne"},
+    {"canonical_name": "Port d'Assab", "alias": "Assab", "category": "Infrastructure", "color": "#06b6d4", "entity_role": "Port érythréen stratégique"},
+    {"canonical_name": "Port de Massawa", "alias": "Massawa", "category": "Infrastructure", "color": "#06b6d4", "entity_role": "Port érythréen sur la mer Rouge"},
+    {"canonical_name": "Port de Berbera", "alias": "Berbera", "category": "Infrastructure", "color": "#ec4899", "entity_role": "Port du Somaliland"},
+    {"canonical_name": "Port de Hodeïda", "alias": "Hodeïda", "category": "Infrastructure", "color": "#ef4444", "entity_role": "Port stratégique du Yémen"},
+    {"canonical_name": "Port de Hodeïda", "alias": "Hodeidah", "category": "Infrastructure", "color": "#ef4444", "entity_role": "Port stratégique du Yémen"},
+    {"canonical_name": "Port de Hodeïda", "alias": "الحديدة", "category": "Infrastructure", "color": "#ef4444", "entity_role": "Port stratégique du Yémen"},
+    # Organisations
+    {"canonical_name": "EUNAVFOR Aspides", "alias": "Aspides", "category": "Organisation", "color": "#2563eb", "entity_role": "Opération navale européenne"},
+    {"canonical_name": "IGAD", "alias": "IGAD", "category": "Organisation", "color": "#8b5cf6", "entity_role": "Autorité intergouvernementale pour le développement"},
+    {"canonical_name": "Union Africaine", "alias": "Union Africaine", "category": "Organisation", "color": "#8b5cf6", "entity_role": "Organisation continentale"},
+    {"canonical_name": "Union Africaine", "alias": "African Union", "category": "Organisation", "color": "#8b5cf6", "entity_role": "Organisation continentale"},
+    {"canonical_name": "AUSSOM / ATMIS", "alias": "AUSSOM", "category": "Organisation", "color": "#10b981", "entity_role": "Mission de stabilisation en Somalie"},
+    {"canonical_name": "AUSSOM / ATMIS", "alias": "ATMIS", "category": "Organisation", "color": "#10b981", "entity_role": "Mission de transition en Somalie"},
+    # Régions & Villes clés
+    {"canonical_name": "Djibouti", "alias": "Tadjourah", "category": "Région", "color": "#3b82f6", "entity_role": "Région nord de Djibouti"},
+    {"canonical_name": "Djibouti", "alias": "Obock", "category": "Région", "color": "#3b82f6", "entity_role": "Région côtière de Djibouti"},
+    {"canonical_name": "Djibouti", "alias": "جيبوتي", "category": "Région", "color": "#3b82f6", "entity_role": "République de Djibouti"},
+    {"canonical_name": "Djibouti", "alias": "Jabuuti", "category": "Région", "color": "#3b82f6", "entity_role": "République de Djibouti"},
+    {"canonical_name": "Éthiopie", "alias": "Tigré", "category": "Région", "color": "#f59e0b", "entity_role": "Région nord de l'Éthiopie"},
+    {"canonical_name": "Éthiopie", "alias": "Tigray", "category": "Région", "color": "#f59e0b", "entity_role": "Région nord de l'Éthiopie"},
+    {"canonical_name": "Éthiopie", "alias": "إثيوبيا", "category": "Région", "color": "#f59e0b", "entity_role": "Éthiopie"},
+    {"canonical_name": "Éthiopie", "alias": "ኢትዮጵያ", "category": "Région", "color": "#f59e0b", "entity_role": "Éthiopie"},
+    {"canonical_name": "Érythrée", "alias": "Asmara", "category": "Région", "color": "#06b6d4", "entity_role": "Capitale de l'Érythrée"},
+    {"canonical_name": "Somalie", "alias": "Mogadiscio", "category": "Région", "color": "#10b981", "entity_role": "Capitale de la Somalie"},
+    {"canonical_name": "Somalie", "alias": "Mogadishu", "category": "Région", "color": "#10b981", "entity_role": "Capitale de la Somalie"},
+    {"canonical_name": "Somalie", "alias": "Puntland", "category": "Région", "color": "#10b981", "entity_role": "État fédéré de Somalie"},
+    {"canonical_name": "Somalie", "alias": "Jubaland", "category": "Région", "color": "#10b981", "entity_role": "État fédéré de Somalie"},
+    {"canonical_name": "Somalie", "alias": "الصومال", "category": "Région", "color": "#10b981", "entity_role": "Somalie"},
+    {"canonical_name": "Somaliland", "alias": "Hargeisa", "category": "Région", "color": "#ec4899", "entity_role": "Capitale du Somaliland"},
+    {"canonical_name": "Yémen", "alias": "Sanaa", "category": "Région", "color": "#ef4444", "entity_role": "Sanaa (Yémen)"},
+    {"canonical_name": "Yémen", "alias": "Aden", "category": "Région", "color": "#ef4444", "entity_role": "Aden (Sud-Yémen)"},
+    {"canonical_name": "Yémen", "alias": "اليمن", "category": "Région", "color": "#ef4444", "entity_role": "Yémen"},
 ]
 
 
-def get_db_connection() -> sqlite3.Connection:
-    """Ouvre une connexion SQLite avec row_factory, mode WAL et busy_timeout à 30s."""
-    conn = sqlite3.connect(DB_PATH, timeout=30.0)
+class ClosingSQLiteConnection(sqlite3.Connection):
+    """
+    Connexion SQLite garantissant à la fois commit/rollback ET fermeture du descripteur
+    en sortie de bloc `with get_db_connection() as conn:`.
+    Élimine toutes les fuites de connexions/snapshots WAL tout en restant 100 % compatible
+    avec les appels manuels `.close()`.
+    """
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        try:
+            super().__exit__(exc_type, exc_val, exc_tb)
+        finally:
+            self.close()
+        return False
+
+
+def utc_now_iso() -> str:
+    """Retourne l'horodatage UTC canonique homogène (YYYY-MM-DDTHH:MM:SS+00:00)."""
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+
+
+def utc_offset_iso(**kwargs) -> str:
+    """Retourne un horodatage UTC ISO-8601 décalé (ex: hours=24, days=7)."""
+    return (datetime.now(timezone.utc) - timedelta(**kwargs)).replace(microsecond=0).isoformat()
+
+
+def get_db_connection() -> ClosingSQLiteConnection:
+    """Ouvre une connexion SQLite avec row_factory, FK stricts, busy_timeout 30s et fermeture auto."""
+    settings = get_settings()
+    conn = sqlite3.connect(
+        settings.database_path,
+        timeout=30.0,
+        factory=ClosingSQLiteConnection,
+    )
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode = WAL;")
     conn.execute("PRAGMA busy_timeout = 30000;")
-    conn.execute("PRAGMA synchronous = NORMAL;")
     conn.execute("PRAGMA foreign_keys = ON;")
     return conn
 
 
-def init_db():
-    """Initialise le schéma de base de données et pré-charge les 6 mots-clés initiaux."""
-    os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
-    os.makedirs(BACKUP_DIR, exist_ok=True)
+def _create_base_schema(cursor: sqlite3.Cursor) -> None:
+    """Crée toutes les tables de base (idempotent IF NOT EXISTS)."""
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS folders (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL UNIQUE,
+            icon TEXT DEFAULT 'folder',
+            position INTEGER DEFAULT 0,
+            created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now'))
+        );
+    """)
 
-    with get_db_connection() as conn:
-        cursor = conn.cursor()
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS keywords (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            term TEXT NOT NULL UNIQUE,
+            category TEXT DEFAULT 'Géopolitique',
+            color TEXT DEFAULT '#3b82f6',
+            language TEXT DEFAULT 'all',
+            is_active INTEGER DEFAULT 1,
+            created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now')),
+            last_synced_at TEXT NULL,
+            folder_id INTEGER NULL REFERENCES folders(id) ON DELETE SET NULL
+        );
+    """)
 
-        # 1. Table des mots-clés
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS sources (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            feed_url TEXT NOT NULL UNIQUE,
+            site_url TEXT,
+            favicon_url TEXT,
+            category TEXT DEFAULT 'Général',
+            color TEXT DEFAULT '#3b82f6',
+            is_active INTEGER DEFAULT 1,
+            etag TEXT,
+            last_modified TEXT,
+            last_polled_at TEXT,
+            last_error TEXT,
+            consecutive_errors INTEGER DEFAULT 0,
+            articles_count INTEGER DEFAULT 0,
+            source_type TEXT DEFAULT 'presse_indep',
+            css_selector TEXT NULL,
+            poll_interval_min INTEGER DEFAULT 30,
+            created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now'))
+        );
+    """)
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS source_folders (
+            source_id INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+            folder_id INTEGER NOT NULL REFERENCES folders(id) ON DELETE CASCADE,
+            PRIMARY KEY (source_id, folder_id)
+        );
+    """)
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS articles (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            guid_hash TEXT NOT NULL UNIQUE,
+            title TEXT NOT NULL,
+            url TEXT NOT NULL,
+            source_name TEXT NOT NULL,
+            source_favicon TEXT,
+            published_at TEXT NOT NULL,
+            summary TEXT,
+            content_clean TEXT,
+            image_url TEXT,
+            reading_time_min INTEGER DEFAULT 2,
+            keyword_id INTEGER REFERENCES keywords(id) ON DELETE SET NULL,
+            keyword_term TEXT,
+            source_id INTEGER REFERENCES sources(id) ON DELETE SET NULL,
+            is_read INTEGER DEFAULT 0,
+            is_bookmarked INTEGER DEFAULT 0,
+            created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now')),
+            engine TEXT DEFAULT 'google',
+            canonical_hash TEXT NULL,
+            canonical_url_hash TEXT NULL,
+            title_fr TEXT NULL,
+            content_fr TEXT NULL,
+            translation_status TEXT DEFAULT 'none',
+            translation_attempts INTEGER DEFAULT 0,
+            local_image_path TEXT NULL,
+            is_sanctuarized INTEGER DEFAULT 0,
+            sanctuarized_at TEXT NULL,
+            author TEXT NULL,
+            detected_entities_json TEXT NULL,
+            sdat_rubrique TEXT NULL,
+            bulletin_order INTEGER DEFAULT 0,
+            analyst_note TEXT DEFAULT '',
+            reliability_score TEXT DEFAULT '',
+            fulltext_attempts INTEGER DEFAULT 0,
+            fulltext_resolved_at TEXT NULL,
+            original_resolved_url TEXT NULL,
+            bulletin_title_override TEXT NULL,
+            bulletin_summary_override TEXT NULL,
+            bulletin_included INTEGER DEFAULT 1,
+            ai_summary TEXT NULL,
+            ai_category TEXT NULL,
+            ai_cluster_id TEXT NULL,
+            ai_sentiment REAL NULL,
+            ai_rubrique_suggested TEXT NULL,
+            ai_nato_suggested TEXT NULL,
+            ai_analyzed_at TEXT NULL
+        );
+    """)
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS tags (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL UNIQUE,
+            color TEXT DEFAULT '#3b82f6',
+            created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now'))
+        );
+    """)
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS rules (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            is_active INTEGER DEFAULT 1,
+            conditions_json TEXT NOT NULL,
+            actions_json TEXT NOT NULL,
+            hit_count INTEGER DEFAULT 0,
+            created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now'))
+        );
+    """)
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS article_tags (
+            article_id INTEGER NOT NULL REFERENCES articles(id) ON DELETE CASCADE,
+            tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+            created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now')),
+            rule_id INTEGER NULL REFERENCES rules(id) ON DELETE SET NULL,
+            matched_term TEXT NULL,
+            PRIMARY KEY (article_id, tag_id)
+        );
+    """)
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS saved_views (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            icon TEXT DEFAULT '🔖',
+            filters_json TEXT NOT NULL,
+            position INTEGER DEFAULT 0,
+            created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now'))
+        );
+    """)
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS entity_aliases (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            canonical_name TEXT NOT NULL,
+            alias TEXT NOT NULL UNIQUE,
+            category TEXT DEFAULT 'Faction',
+            target_folder_id INTEGER NULL REFERENCES folders(id) ON DELETE SET NULL,
+            color TEXT DEFAULT '#ef4444',
+            entity_role TEXT DEFAULT '',
+            description TEXT DEFAULT '',
+            created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now'))
+        );
+    """)
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS bulletin_editions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ref_code TEXT NOT NULL UNIQUE,
+            edition TEXT NOT NULL,
+            edition_date TEXT NOT NULL,
+            period_filter TEXT DEFAULT 'all',
+            density_mode TEXT DEFAULT 'complet',
+            chief_note TEXT DEFAULT '',
+            articles_count INTEGER DEFAULT 0,
+            snapshot_json TEXT NOT NULL,
+            docx_path TEXT NULL,
+            created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now'))
+        );
+    """)
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS bulletin_drafts (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            edition TEXT DEFAULT 'Matinée',
+            period_filter TEXT DEFAULT 'all',
+            density_mode TEXT DEFAULT 'complet',
+            chief_note TEXT DEFAULT '',
+            updated_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now'))
+        );
+    """)
+
+    # --- NOUVELLES TABLES V6 ---
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS event_clusters (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            cluster_key TEXT NOT NULL UNIQUE,
+            title TEXT NOT NULL,
+            theater TEXT DEFAULT '',
+            summary_ai TEXT DEFAULT '',
+            article_count INTEGER DEFAULT 0,
+            sources_count INTEGER DEFAULT 0,
+            velocity_score REAL DEFAULT 1.0,
+            is_weak_signal INTEGER DEFAULT 0,
+            first_seen_at TEXT NOT NULL,
+            last_seen_at TEXT NOT NULL,
+            updated_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now'))
+        );
+    """)
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS notification_channels (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            channel_type TEXT NOT NULL, -- 'telegram' | 'email' | 'webhook'
+            config_json TEXT NOT NULL DEFAULT '{}',
+            is_active INTEGER DEFAULT 1,
+            trigger_priority INTEGER DEFAULT 1,
+            trigger_digest INTEGER DEFAULT 0,
+            last_sent_at TEXT NULL,
+            last_error TEXT NULL,
+            created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now'))
+        );
+    """)
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS notification_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            channel_id INTEGER REFERENCES notification_channels(id) ON DELETE CASCADE,
+            article_id INTEGER NULL REFERENCES articles(id) ON DELETE SET NULL,
+            cluster_key TEXT NULL,
+            event_type TEXT NOT NULL, -- 'priority_alert' | 'digest' | 'test'
+            status TEXT NOT NULL,     -- 'sent' | 'failed'
+            error_msg TEXT NULL,
+            sent_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now'))
+        );
+    """)
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS app_settings (
+            key TEXT PRIMARY KEY,
+            value_json TEXT NOT NULL,
+            updated_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now'))
+        );
+    """)
+
+    # V6.1 : Dossiers d'Enquête Persistants (« Affaires / Classeurs »)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS case_files (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            code_ref TEXT NOT NULL UNIQUE,
+            title TEXT NOT NULL,
+            status TEXT DEFAULT 'open',
+            priority TEXT DEFAULT 'normal',
+            theater TEXT DEFAULT 'Djibouti',
+            summary TEXT DEFAULT '',
+            lead_analyst TEXT DEFAULT '',
+            created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now')),
+            updated_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now'))
+        );
+    """)
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS case_articles (
+            case_id INTEGER NOT NULL REFERENCES case_files(id) ON DELETE CASCADE,
+            article_id INTEGER NOT NULL REFERENCES articles(id) ON DELETE CASCADE,
+            added_by TEXT DEFAULT '',
+            analyst_comment TEXT DEFAULT '',
+            added_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now')),
+            PRIMARY KEY (case_id, article_id)
+        );
+    """)
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS case_notes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            case_id INTEGER NOT NULL REFERENCES case_files(id) ON DELETE CASCADE,
+            author TEXT DEFAULT 'Analyste',
+            content TEXT NOT NULL,
+            created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now'))
+        );
+    """)
+
+    # V6.1 : Surveillance Pages Officielles & PDF (Diff Tracker)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS page_monitors (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            url TEXT NOT NULL UNIQUE,
+            css_selector TEXT NULL,
+            category TEXT DEFAULT 'Djibouti',
+            monitor_type TEXT DEFAULT 'page_diff',
+            is_active INTEGER DEFAULT 1,
+            last_hash TEXT NULL,
+            last_snapshot_text TEXT NULL,
+            last_diff_summary TEXT NULL,
+            last_changed_at TEXT NULL,
+            last_checked_at TEXT NULL,
+            last_error TEXT NULL,
+            created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now'))
+        );
+    """)
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS page_monitor_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            monitor_id INTEGER NOT NULL REFERENCES page_monitors(id) ON DELETE CASCADE,
+            diff_text TEXT NOT NULL,
+            detected_pdfs_json TEXT DEFAULT '[]',
+            created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now'))
+        );
+    """)
+
+    # V6.1 : Embeddings souverains optionnels pour RAG archives
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS article_embeddings (
+            article_id INTEGER PRIMARY KEY REFERENCES articles(id) ON DELETE CASCADE,
+            model TEXT NOT NULL,
+            vector_json TEXT NOT NULL,
+            updated_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now'))
+        );
+    """)
+
+    # V6.1 : Journal d'Audit & Traçabilité SDAT (sans login, compatible Tailscale-User-Login)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS audit_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            actor TEXT NOT NULL,
+            role TEXT NOT NULL DEFAULT 'analyst',
+            action TEXT NOT NULL,
+            target_type TEXT NOT NULL,
+            target_id TEXT NOT NULL,
+            detail TEXT DEFAULT '',
+            created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now'))
+        );
+    """)
+
+
+def _ensure_columns_for_legacy_dbs(cursor: sqlite3.Cursor) -> None:
+    """Ajoute les colonnes introduites au fil des versions V1..V6 si la base est pré-existante."""
+    def _add_missing(table: str, specs: List[tuple]):
+        cols = {row[1] for row in cursor.execute(f"PRAGMA table_info({table})").fetchall()}
+        for col_name, col_def in specs:
+            if col_name not in cols:
+                cursor.execute(f"ALTER TABLE {table} ADD COLUMN {col_name} {col_def}")
+
+    _add_missing("articles", [
+        ("source_id", "INTEGER REFERENCES sources(id) ON DELETE SET NULL"),
+        ("engine", "TEXT DEFAULT 'google'"),
+        ("canonical_hash", "TEXT NULL"),
+        ("canonical_url_hash", "TEXT NULL"),
+        ("title_fr", "TEXT NULL"),
+        ("content_fr", "TEXT NULL"),
+        ("translation_status", "TEXT DEFAULT 'none'"),
+        ("translation_attempts", "INTEGER DEFAULT 0"),
+        ("local_image_path", "TEXT NULL"),
+        ("is_sanctuarized", "INTEGER DEFAULT 0"),
+        ("sanctuarized_at", "TEXT NULL"),
+        ("author", "TEXT NULL"),
+        ("detected_entities_json", "TEXT NULL"),
+        ("sdat_rubrique", "TEXT NULL"),
+        ("bulletin_order", "INTEGER DEFAULT 0"),
+        ("analyst_note", "TEXT DEFAULT ''"),
+        ("reliability_score", "TEXT DEFAULT ''"),
+        ("fulltext_attempts", "INTEGER DEFAULT 0"),
+        ("fulltext_resolved_at", "TEXT NULL"),
+        ("original_resolved_url", "TEXT NULL"),
+        ("bulletin_title_override", "TEXT NULL"),
+        ("bulletin_summary_override", "TEXT NULL"),
+        ("bulletin_included", "INTEGER DEFAULT 1"),
+        ("ai_summary", "TEXT NULL"),
+        ("ai_category", "TEXT NULL"),
+        ("ai_cluster_id", "TEXT NULL"),
+        ("ai_sentiment", "REAL NULL"),
+        ("ai_rubrique_suggested", "TEXT NULL"),
+        ("ai_nato_suggested", "TEXT NULL"),
+        ("ai_analyzed_at", "TEXT NULL"),
+        ("geo_mentions_json", "TEXT NULL"),
+        ("workflow_status", "TEXT DEFAULT 'raw'"),
+        ("proposed_by", "TEXT DEFAULT ''"),
+        ("validated_by", "TEXT DEFAULT ''"),
+        ("validated_at", "TEXT NULL"),
+        ("nato_rated_by", "TEXT DEFAULT ''"),
+    ])
+
+    _add_missing("sources", [
+        ("source_type", "TEXT DEFAULT 'presse_indep'"),
+        ("css_selector", "TEXT NULL"),
+        ("poll_interval_min", "INTEGER DEFAULT 30"),
+        ("reliability_grade", "TEXT DEFAULT ''"),
+    ])
+
+    _add_missing("keywords", [
+        ("folder_id", "INTEGER NULL REFERENCES folders(id) ON DELETE SET NULL"),
+    ])
+
+    _add_missing("article_tags", [
+        ("rule_id", "INTEGER NULL REFERENCES rules(id) ON DELETE SET NULL"),
+        ("matched_term", "TEXT NULL"),
+    ])
+
+    _add_missing("entity_aliases", [
+        ("target_folder_id", "INTEGER NULL REFERENCES folders(id) ON DELETE SET NULL"),
+        ("entity_role", "TEXT DEFAULT ''"),
+        ("description", "TEXT DEFAULT ''"),
+    ])
+
+
+def _ensure_indexes(cursor: sqlite3.Cursor) -> None:
+    """Crée les index optimisés V6 et supprime les index redondants avec UNIQUE/PK."""
+    # Suppression des index redondants hérités
+    for old_idx in (
+        "idx_articles_guid_hash",
+        "idx_source_folders_source",
+        "idx_article_tags_article",
+        "idx_entity_aliases_alias",
+        "idx_bulletin_editions_ref",
+    ):
+        cursor.execute(f"DROP INDEX IF EXISTS {old_idx};")
+
+    indexes = [
+        "CREATE INDEX IF NOT EXISTS idx_articles_published_at ON articles(published_at DESC);",
+        "CREATE INDEX IF NOT EXISTS idx_articles_keyword_id ON articles(keyword_id);",
+        "CREATE INDEX IF NOT EXISTS idx_articles_keyword_term ON articles(keyword_term);",
+        "CREATE INDEX IF NOT EXISTS idx_articles_source_id ON articles(source_id);",
+        "CREATE INDEX IF NOT EXISTS idx_articles_source_name ON articles(source_name);",
+        "CREATE INDEX IF NOT EXISTS idx_articles_engine ON articles(engine);",
+        "CREATE INDEX IF NOT EXISTS idx_articles_is_read ON articles(is_read);",
+        "CREATE INDEX IF NOT EXISTS idx_articles_bookmarked_pub ON articles(is_bookmarked, published_at DESC);",
+        "CREATE INDEX IF NOT EXISTS idx_articles_canonical_hash ON articles(canonical_hash);",
+        "CREATE INDEX IF NOT EXISTS idx_articles_canonical_url_hash ON articles(canonical_url_hash);",
+        "CREATE INDEX IF NOT EXISTS idx_articles_is_sanctuarized ON articles(is_sanctuarized);",
+        "CREATE INDEX IF NOT EXISTS idx_articles_sdat_rubrique ON articles(sdat_rubrique);",
+        "CREATE INDEX IF NOT EXISTS idx_articles_translation_status ON articles(translation_status);",
+        "CREATE INDEX IF NOT EXISTS idx_articles_fulltext_attempts ON articles(fulltext_attempts);",
+        "CREATE INDEX IF NOT EXISTS idx_articles_bulletin_included ON articles(bulletin_included);",
+        "CREATE INDEX IF NOT EXISTS idx_articles_cluster_id ON articles(ai_cluster_id);",
+        "CREATE INDEX IF NOT EXISTS idx_sources_source_type ON sources(source_type);",
+        "CREATE INDEX IF NOT EXISTS idx_source_folders_folder ON source_folders(folder_id);",
+        "CREATE INDEX IF NOT EXISTS idx_keywords_folder ON keywords(folder_id);",
+        "CREATE INDEX IF NOT EXISTS idx_article_tags_tag ON article_tags(tag_id);",
+        "CREATE INDEX IF NOT EXISTS idx_article_tags_rule ON article_tags(rule_id);",
+        "CREATE INDEX IF NOT EXISTS idx_entity_aliases_canonical ON entity_aliases(canonical_name);",
+        "CREATE INDEX IF NOT EXISTS idx_bulletin_editions_date ON bulletin_editions(edition_date DESC);",
+        "CREATE INDEX IF NOT EXISTS idx_event_clusters_last_seen ON event_clusters(last_seen_at DESC);",
+        "CREATE INDEX IF NOT EXISTS idx_notification_log_lookup ON notification_log(channel_id, article_id, sent_at DESC);",
+        "CREATE INDEX IF NOT EXISTS idx_articles_workflow_status ON articles(workflow_status);",
+        "CREATE INDEX IF NOT EXISTS idx_case_articles_article ON case_articles(article_id);",
+        "CREATE INDEX IF NOT EXISTS idx_case_notes_case ON case_notes(case_id, created_at DESC);",
+        "CREATE INDEX IF NOT EXISTS idx_page_monitor_events_mon ON page_monitor_events(monitor_id, created_at DESC);",
+        "CREATE INDEX IF NOT EXISTS idx_audit_log_created ON audit_log(created_at DESC);",
+    ]
+    for ddl in indexes:
+        cursor.execute(ddl)
+
+
+def _setup_fts5(cursor: sqlite3.Cursor, force_rebuild: bool = False) -> None:
+    """Crée la table virtuelle FTS5 et ses triggers ciblés (OF title, summary, content_clean, title_fr, content_fr)."""
+    fts_cols = [row[1] for row in cursor.execute("PRAGMA table_info(articles_fts)").fetchall()]
+    needs_create = "title_fr" not in fts_cols
+
+    if needs_create:
+        cursor.execute("DROP TABLE IF EXISTS articles_fts;")
+        cursor.execute("DROP TRIGGER IF EXISTS articles_ai;")
+        cursor.execute("DROP TRIGGER IF EXISTS articles_ad;")
+        cursor.execute("DROP TRIGGER IF EXISTS articles_au;")
         cursor.execute("""
-            CREATE TABLE IF NOT EXISTS keywords (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                term TEXT NOT NULL UNIQUE,
-                category TEXT DEFAULT 'Géopolitique',
-                color TEXT DEFAULT '#3b82f6',
-                language TEXT DEFAULT 'fr',
-                is_active INTEGER DEFAULT 1,
-                created_at TEXT DEFAULT (datetime('now')),
-                last_synced_at TEXT NULL
-            );
-        """)
-
-        # 2. Table des articles (avec champs de Phase 1 et colonnes prêtes pour la Phase 2 IA)
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS articles (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                guid_hash TEXT NOT NULL UNIQUE,
-                title TEXT NOT NULL,
-                url TEXT NOT NULL,
-                source_name TEXT NOT NULL,
-                source_favicon TEXT,
-                published_at TEXT NOT NULL,
-                summary TEXT,
-                content_clean TEXT,
-                image_url TEXT,
-                reading_time_min INTEGER DEFAULT 2,
-                keyword_id INTEGER,
-                keyword_term TEXT,
-                is_read INTEGER DEFAULT 0,
-                is_bookmarked INTEGER DEFAULT 0,
-                created_at TEXT DEFAULT (datetime('now')),
-                
-                -- Origine d'ingestion Multi-Moteurs (Chantier 2)
-                engine TEXT DEFAULT 'google',
-                canonical_hash TEXT NULL,
-
-                -- Champs réservés pour l'extension Phase 2 (Synthèse IA)
-                ai_summary TEXT NULL,
-                ai_category TEXT NULL,
-                ai_cluster_id TEXT NULL,
-                ai_sentiment REAL NULL,
-
-                FOREIGN KEY(keyword_id) REFERENCES keywords(id) ON DELETE SET NULL
-            );
-        """)
-
-        # 3. Index d'optimisation indispensables pour la réactivité
-        cursor.execute("CREATE INDEX IF NOT EXISTS idx_articles_published_at ON articles(published_at DESC);")
-        cursor.execute("CREATE INDEX IF NOT EXISTS idx_articles_guid_hash ON articles(guid_hash);")
-        cursor.execute("CREATE INDEX IF NOT EXISTS idx_articles_keyword_id ON articles(keyword_id);")
-        cursor.execute("CREATE INDEX IF NOT EXISTS idx_articles_bookmarked ON articles(is_bookmarked);")
-
-        # 4. Table des sources directes (Flux RSS médias, Agences régionales)
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS sources (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                name TEXT NOT NULL,
-                feed_url TEXT NOT NULL UNIQUE,
-                site_url TEXT,
-                favicon_url TEXT,
-                category TEXT DEFAULT 'Général',
-                color TEXT DEFAULT '#3b82f6',
-                is_active INTEGER DEFAULT 1,
-                etag TEXT,
-                last_modified TEXT,
-                last_polled_at TEXT,
-                last_error TEXT,
-                consecutive_errors INTEGER DEFAULT 0,
-                articles_count INTEGER DEFAULT 0,
-                created_at TEXT DEFAULT (datetime('now'))
-            );
-        """)
-
-        # Migration dynamique : vérifier et ajouter colonnes manquantes dans articles
-        cursor.execute("PRAGMA table_info(articles)")
-        art_cols = [row[1] for row in cursor.fetchall()]
-        if "source_id" not in art_cols:
-            cursor.execute("ALTER TABLE articles ADD COLUMN source_id INTEGER REFERENCES sources(id) ON DELETE SET NULL")
-        if "engine" not in art_cols:
-            cursor.execute("ALTER TABLE articles ADD COLUMN engine TEXT DEFAULT 'google'")
-        if "canonical_hash" not in art_cols:
-            cursor.execute("ALTER TABLE articles ADD COLUMN canonical_hash TEXT NULL")
-
-        # NOUVELLES COLONNES CH-03 (CELLULE VEILLE SDAT)
-        if "title_fr" not in art_cols:
-            cursor.execute("ALTER TABLE articles ADD COLUMN title_fr TEXT NULL")
-        if "content_fr" not in art_cols:
-            cursor.execute("ALTER TABLE articles ADD COLUMN content_fr TEXT NULL")
-        if "translation_status" not in art_cols:
-            cursor.execute("ALTER TABLE articles ADD COLUMN translation_status TEXT DEFAULT 'none'")
-        if "local_image_path" not in art_cols:
-            cursor.execute("ALTER TABLE articles ADD COLUMN local_image_path TEXT NULL")
-        if "is_sanctuarized" not in art_cols:
-            cursor.execute("ALTER TABLE articles ADD COLUMN is_sanctuarized INTEGER DEFAULT 0")
-        if "sanctuarized_at" not in art_cols:
-            cursor.execute("ALTER TABLE articles ADD COLUMN sanctuarized_at TEXT NULL")
-        if "author" not in art_cols:
-            cursor.execute("ALTER TABLE articles ADD COLUMN author TEXT NULL")
-        if "detected_entities_json" not in art_cols:
-            cursor.execute("ALTER TABLE articles ADD COLUMN detected_entities_json TEXT NULL")
-        if "sdat_rubrique" not in art_cols:
-            cursor.execute("ALTER TABLE articles ADD COLUMN sdat_rubrique TEXT NULL")
-        if "bulletin_order" not in art_cols:
-            cursor.execute("ALTER TABLE articles ADD COLUMN bulletin_order INTEGER DEFAULT 0")
-        if "analyst_note" not in art_cols:
-            cursor.execute("ALTER TABLE articles ADD COLUMN analyst_note TEXT DEFAULT ''")
-        if "reliability_score" not in art_cols:
-            cursor.execute("ALTER TABLE articles ADD COLUMN reliability_score TEXT DEFAULT ''")
-
-        # NOUVELLES COLONNES CH-03 (RÉSOLUTION TEXTE INTÉGRAL EN FOND)
-        if "fulltext_attempts" not in art_cols:
-            cursor.execute("ALTER TABLE articles ADD COLUMN fulltext_attempts INTEGER DEFAULT 0")
-        if "fulltext_resolved_at" not in art_cols:
-            cursor.execute("ALTER TABLE articles ADD COLUMN fulltext_resolved_at TEXT NULL")
-        if "original_resolved_url" not in art_cols:
-            cursor.execute("ALTER TABLE articles ADD COLUMN original_resolved_url TEXT NULL")
-
-        # NOUVELLES COLONNES PHASE V5 (REVUE DE PRESSE SDAT)
-        if "bulletin_title_override" not in art_cols:
-            cursor.execute("ALTER TABLE articles ADD COLUMN bulletin_title_override TEXT NULL")
-        if "bulletin_summary_override" not in art_cols:
-            cursor.execute("ALTER TABLE articles ADD COLUMN bulletin_summary_override TEXT NULL")
-        if "bulletin_included" not in art_cols:
-            cursor.execute("ALTER TABLE articles ADD COLUMN bulletin_included INTEGER DEFAULT 1")
-
-        cursor.execute("CREATE INDEX IF NOT EXISTS idx_articles_source_id ON articles(source_id);")
-        cursor.execute("CREATE INDEX IF NOT EXISTS idx_articles_engine ON articles(engine);")
-        cursor.execute("CREATE INDEX IF NOT EXISTS idx_articles_canonical_hash ON articles(canonical_hash);")
-        cursor.execute("CREATE INDEX IF NOT EXISTS idx_articles_is_sanctuarized ON articles(is_sanctuarized);")
-        cursor.execute("CREATE INDEX IF NOT EXISTS idx_articles_sdat_rubrique ON articles(sdat_rubrique);")
-        cursor.execute("CREATE INDEX IF NOT EXISTS idx_articles_translation_status ON articles(translation_status);")
-        cursor.execute("CREATE INDEX IF NOT EXISTS idx_articles_fulltext_attempts ON articles(fulltext_attempts);")
-        cursor.execute("CREATE INDEX IF NOT EXISTS idx_articles_bulletin_included ON articles(bulletin_included);")
-
-        # Migration dynamique pour la table sources
-        cursor.execute("PRAGMA table_info(sources)")
-        src_cols = [row[1] for row in cursor.fetchall()]
-        if "source_type" not in src_cols:
-            cursor.execute("ALTER TABLE sources ADD COLUMN source_type TEXT DEFAULT 'presse_indep'")
-        cursor.execute("CREATE INDEX IF NOT EXISTS idx_sources_source_type ON sources(source_type);")
-
-        # Rétro-compatibilité : tagger 'telegram' pour les canaux Telegram et 'direct' pour les autres sources directes
-        cursor.execute("UPDATE articles SET engine = 'telegram' WHERE url LIKE 'https://t.me/%' AND engine != 'telegram'")
-        cursor.execute("UPDATE articles SET engine = 'direct' WHERE source_id IS NOT NULL AND url NOT LIKE 'https://t.me/%' AND (engine IS NULL OR engine NOT IN ('direct', 'telegram'))")
-        cursor.execute("UPDATE articles SET engine = 'google' WHERE engine IS NULL OR engine = ''")
-
-        # 5. Tables Dossiers & Associations (Organisation Inoreader)
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS folders (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                name TEXT NOT NULL UNIQUE,
-                icon TEXT DEFAULT 'folder',
-                position INTEGER DEFAULT 0,
-                created_at TEXT DEFAULT (datetime('now'))
-            );
-        """)
-
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS source_folders (
-                source_id INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
-                folder_id INTEGER NOT NULL REFERENCES folders(id) ON DELETE CASCADE,
-                PRIMARY KEY (source_id, folder_id)
-            );
-        """)
-        cursor.execute("CREATE INDEX IF NOT EXISTS idx_source_folders_folder ON source_folders(folder_id);")
-        cursor.execute("CREATE INDEX IF NOT EXISTS idx_source_folders_source ON source_folders(source_id);")
-
-        # Migration : Associer directement les mots-clés de veille aux théâtres d'opérations (Dossiers)
-        cursor.execute("PRAGMA table_info(keywords)")
-        kw_cols = [row[1] for row in cursor.fetchall()]
-        if "folder_id" not in kw_cols:
-            cursor.execute("ALTER TABLE keywords ADD COLUMN folder_id INTEGER REFERENCES folders(id) ON DELETE SET NULL")
-        cursor.execute("CREATE INDEX IF NOT EXISTS idx_keywords_folder ON keywords(folder_id);")
-
-        # Liaison automatique initiale des mots-clés historiques aux dossiers correspondants
-        cursor.execute("UPDATE keywords SET folder_id = (SELECT id FROM folders WHERE name = 'Djibouti') WHERE folder_id IS NULL AND lower(term) = 'djibouti'")
-        cursor.execute("UPDATE keywords SET folder_id = (SELECT id FROM folders WHERE name = 'Éthiopie') WHERE folder_id IS NULL AND (lower(term) = 'éthiopie' OR lower(term) = 'ethiopie')")
-        cursor.execute("UPDATE keywords SET folder_id = (SELECT id FROM folders WHERE name = 'Somalie & Somaliland') WHERE folder_id IS NULL AND (lower(term) = 'somalie' OR lower(term) = 'somaliland')")
-        cursor.execute("UPDATE keywords SET folder_id = (SELECT id FROM folders WHERE name = 'Yémen & Mer Rouge') WHERE folder_id IS NULL AND (lower(term) = 'yémen' OR lower(term) = 'houthis / mer rouge')")
-        cursor.execute("UPDATE keywords SET folder_id = (SELECT id FROM folders WHERE name = 'Terrorisme & Menaces') WHERE folder_id IS NULL AND (lower(term) = 'al-shabaab / terrorisme' OR lower(term) = 'terrorisme')")
-        cursor.execute("UPDATE keywords SET folder_id = (SELECT id FROM folders WHERE name LIKE 'Corne de l''Afrique%') WHERE folder_id IS NULL AND lower(term) = 'corne de l''afrique'")
-
-        # 6. Tables Tags & Articles (Qualification de l'analyste)
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS tags (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                name TEXT NOT NULL UNIQUE,
-                color TEXT DEFAULT '#3b82f6',
-                created_at TEXT DEFAULT (datetime('now'))
-            );
-        """)
-
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS article_tags (
-                article_id INTEGER NOT NULL REFERENCES articles(id) ON DELETE CASCADE,
-                tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
-                created_at TEXT DEFAULT (datetime('now')),
-                rule_id INTEGER NULL REFERENCES rules(id) ON DELETE SET NULL,
-                matched_term TEXT NULL,
-                PRIMARY KEY (article_id, tag_id)
-            );
-        """)
-        cursor.execute("PRAGMA table_info(article_tags)")
-        at_cols = [row[1] for row in cursor.fetchall()]
-        if "rule_id" not in at_cols:
-            cursor.execute("ALTER TABLE article_tags ADD COLUMN rule_id INTEGER NULL REFERENCES rules(id) ON DELETE SET NULL")
-        if "matched_term" not in at_cols:
-            cursor.execute("ALTER TABLE article_tags ADD COLUMN matched_term TEXT NULL")
-
-        cursor.execute("CREATE INDEX IF NOT EXISTS idx_article_tags_tag ON article_tags(tag_id);")
-        cursor.execute("CREATE INDEX IF NOT EXISTS idx_article_tags_article ON article_tags(article_id);")
-        cursor.execute("CREATE INDEX IF NOT EXISTS idx_article_tags_rule ON article_tags(rule_id);")
-
-        # 7. Table Règles d'automatisation (Moteur de règles Inoreader)
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS rules (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                name TEXT NOT NULL,
-                is_active INTEGER DEFAULT 1,
-                conditions_json TEXT NOT NULL,
-                actions_json TEXT NOT NULL,
-                hit_count INTEGER DEFAULT 0,
-                created_at TEXT DEFAULT (datetime('now'))
-            );
-        """)
-
-        # 8. Table Vues Sauvegardées (Saved Views / Vues Personnalisées)
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS saved_views (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                name TEXT NOT NULL,
-                icon TEXT DEFAULT '🔖',
-                filters_json TEXT NOT NULL,
-                position INTEGER DEFAULT 0,
-                created_at TEXT DEFAULT (datetime('now'))
-            );
-        """)
-
-        # Amorçage des 4 Vues Opérationnelles SDAT par défaut si la table est vide
-        sv_count = cursor.execute("SELECT COUNT(*) FROM saved_views").fetchone()[0]
-        if sv_count == 0:
-            default_views = [
-                (
-                    "Alertes Critiques Djibouti",
-                    "🚨",
-                    json.dumps({"tag_id": 1, "period": "48h", "unread_only": False}),
-                    1,
-                ),
-                (
-                    "Corridor Mer Rouge & Ports",
-                    "⚓",
-                    json.dumps({"search": "Doraleh OR Bab-el-Mandeb OR Hodeïda OR Aspides OR Houthis OR Berbera", "period": "48h"}),
-                    2,
-                ),
-                (
-                    "Terrain OSINT Telegram",
-                    "✈️",
-                    json.dumps({"engine": "telegram", "period": "48h"}),
-                    3,
-                ),
-                (
-                    "Sujets Corroborés (≥2 sources)",
-                    "🔗",
-                    json.dumps({"corroborated_only": True, "period": "48h"}),
-                    4,
-                ),
-            ]
-            cursor.executemany(
-                "INSERT INTO saved_views (name, icon, filters_json, position) VALUES (?, ?, ?, ?)",
-                default_views,
-            )
-
-        # 8. Nettoyage préventif des faux articles et résidus de capture (AVANT indexation FTS5)
-        cursor.execute("""
-            DELETE FROM articles
-            WHERE title LIKE '%- - TF1%'
-               OR title LIKE '%TF1+%'
-               OR title LIKE '%tf1.fr%'
-               OR trim(title) = '-'
-               OR trim(title) = '- -'
-               OR length(trim(title)) < 10;
-        """)
-
-        # 8b. Table Entités & Alias Stratégiques (Aho-Corasick FlashText - Chantier 3)
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS entity_aliases (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                canonical_name TEXT NOT NULL,
-                alias TEXT NOT NULL UNIQUE,
-                category TEXT DEFAULT 'Faction',
-                target_folder_id INTEGER NULL REFERENCES folders(id) ON DELETE SET NULL,
-                color TEXT DEFAULT '#ef4444',
-                created_at TEXT DEFAULT (datetime('now'))
-            );
-        """)
-        cursor.execute("CREATE INDEX IF NOT EXISTS idx_entity_aliases_canonical ON entity_aliases(canonical_name);")
-        cursor.execute("CREATE INDEX IF NOT EXISTS idx_entity_aliases_alias ON entity_aliases(alias);")
-
-        # Amorçage des alias stratégiques
-        for ea in DEFAULT_ENTITY_ALIASES:
-            cursor.execute("""
-                INSERT OR IGNORE INTO entity_aliases (canonical_name, alias, category, color)
-                VALUES (?, ?, ?, ?)
-            """, (ea["canonical_name"], ea["alias"], ea["category"], ea["color"]))
-
-        # 8c. Tables Revue de Presse SDAT & Historique des Éditions (Phase V5)
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS bulletin_editions (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                ref_code TEXT NOT NULL UNIQUE,
-                edition TEXT NOT NULL,
-                edition_date TEXT NOT NULL,
-                period_filter TEXT DEFAULT 'all',
-                density_mode TEXT DEFAULT 'complet',
-                chief_note TEXT DEFAULT '',
-                articles_count INTEGER DEFAULT 0,
-                snapshot_json TEXT NOT NULL,
-                docx_path TEXT NULL,
-                created_at TEXT DEFAULT (datetime('now'))
-            );
-        """)
-        cursor.execute("CREATE INDEX IF NOT EXISTS idx_bulletin_editions_date ON bulletin_editions(edition_date DESC);")
-        cursor.execute("CREATE INDEX IF NOT EXISTS idx_bulletin_editions_ref ON bulletin_editions(ref_code);")
-
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS bulletin_drafts (
-                id INTEGER PRIMARY KEY CHECK (id = 1),
-                edition TEXT DEFAULT 'matin',
-                period_filter TEXT DEFAULT 'all',
-                density_mode TEXT DEFAULT 'complet',
-                chief_note TEXT DEFAULT '',
-                updated_at TEXT DEFAULT (datetime('now'))
-            );
-        """)
-        cursor.execute("""
-            INSERT OR IGNORE INTO bulletin_drafts (id, edition, period_filter, density_mode, chief_note)
-            VALUES (1, 'matin', 'all', 'complet', '')
-        """)
-
-        # 9. Moteur de Recherche Plein Texte SQLite FTS5 (Enrichi avec title_fr et content_fr)
-        cursor.execute("PRAGMA table_info(articles_fts)")
-        fts_cols = [row[1] for row in cursor.fetchall()]
-        if "title_fr" not in fts_cols:
-            cursor.execute("DROP TABLE IF EXISTS articles_fts")
-            cursor.execute("DROP TRIGGER IF EXISTS articles_ai")
-            cursor.execute("DROP TRIGGER IF EXISTS articles_ad")
-            cursor.execute("DROP TRIGGER IF EXISTS articles_au")
-
-        cursor.execute("""
-            CREATE VIRTUAL TABLE IF NOT EXISTS articles_fts USING fts5(
+            CREATE VIRTUAL TABLE articles_fts USING fts5(
                 title,
                 summary,
                 content_clean,
                 title_fr,
                 content_fr,
                 content='articles',
-                content_rowid='id'
+                content_rowid='id',
+                tokenize='unicode61 remove_diacritics 2'
             );
         """)
+        force_rebuild = True
 
-        # Reconstruction de l'index FTS5
-        cursor.execute("INSERT INTO articles_fts(articles_fts) VALUES('rebuild')")
+    # Recréer toujours les triggers pour garantir la clause OF sur articles_au (évite réindex sur is_read)
+    cursor.execute("DROP TRIGGER IF EXISTS articles_ai;")
+    cursor.execute("DROP TRIGGER IF EXISTS articles_ad;")
+    cursor.execute("DROP TRIGGER IF EXISTS articles_au;")
 
-        # Triggers de synchronisation automatique FTS5 (prenant en compte title_fr et content_fr)
+    cursor.execute("""
+        CREATE TRIGGER articles_ai AFTER INSERT ON articles BEGIN
+            INSERT INTO articles_fts(rowid, title, summary, content_clean, title_fr, content_fr)
+            VALUES (
+                new.id,
+                new.title,
+                coalesce(new.summary, ''),
+                coalesce(new.content_clean, ''),
+                coalesce(new.title_fr, ''),
+                coalesce(new.content_fr, '')
+            );
+        END;
+    """)
+
+    cursor.execute("""
+        CREATE TRIGGER articles_ad AFTER DELETE ON articles BEGIN
+            INSERT INTO articles_fts(articles_fts, rowid, title, summary, content_clean, title_fr, content_fr)
+            VALUES (
+                'delete',
+                old.id,
+                old.title,
+                coalesce(old.summary, ''),
+                coalesce(old.content_clean, ''),
+                coalesce(old.title_fr, ''),
+                coalesce(old.content_fr, '')
+            );
+        END;
+    """)
+
+    cursor.execute("""
+        CREATE TRIGGER articles_au AFTER UPDATE OF title, summary, content_clean, title_fr, content_fr ON articles BEGIN
+            INSERT INTO articles_fts(articles_fts, rowid, title, summary, content_clean, title_fr, content_fr)
+            VALUES (
+                'delete',
+                old.id,
+                old.title,
+                coalesce(old.summary, ''),
+                coalesce(old.content_clean, ''),
+                coalesce(old.title_fr, ''),
+                coalesce(old.content_fr, '')
+            );
+            INSERT INTO articles_fts(rowid, title, summary, content_clean, title_fr, content_fr)
+            VALUES (
+                new.id,
+                new.title,
+                coalesce(new.summary, ''),
+                coalesce(new.content_clean, ''),
+                coalesce(new.title_fr, ''),
+                coalesce(new.content_fr, '')
+            );
+        END;
+    """)
+
+    if force_rebuild:
+        cursor.execute("INSERT INTO articles_fts(articles_fts) VALUES('rebuild');")
+
+
+def _run_versioned_migrations(cursor: sqlite3.Cursor) -> None:
+    """Exécute les migrations incrémentales de données pilotées par PRAGMA user_version."""
+    current_version = cursor.execute("PRAGMA user_version;").fetchone()[0]
+    if current_version >= SCHEMA_VERSION:
+        return
+
+    logger.info(f"Migration SQLite OpenVeille : user_version {current_version} -> {SCHEMA_VERSION}")
+
+    # Migration 1 : Normalisation OTAN STANAG 2022 ('A1 - Confirmé' -> 'A1') & dédoublonnage dates ISO UTC
+    if current_version < 2:
+        rows = cursor.execute(
+            "SELECT id, reliability_score FROM articles WHERE reliability_score IS NOT NULL AND trim(reliability_score) != ''"
+        ).fetchall()
+        for r in rows:
+            normalized = normalize_nato_score(r["reliability_score"])
+            if normalized != r["reliability_score"]:
+                cursor.execute("UPDATE articles SET reliability_score = ? WHERE id = ?", (normalized, r["id"]))
+
+        # Normalisation ponctuelle des engine historiques
+        cursor.execute("UPDATE articles SET engine = 'telegram' WHERE url LIKE 'https://t.me/%' AND engine != 'telegram'")
+        cursor.execute(
+            "UPDATE articles SET engine = 'direct' "
+            "WHERE source_id IS NOT NULL AND url NOT LIKE 'https://t.me/%' "
+            "AND (engine IS NULL OR engine NOT IN ('direct', 'telegram', 'web_feed'))"
+        )
+        cursor.execute("UPDATE articles SET engine = 'google' WHERE engine IS NULL OR engine = ''")
+
+        # Normaliser les dates 'YYYY-MM-DD HH:MM:SS' (espace) vers ISO 'T...+00:00'
         cursor.execute("""
-            CREATE TRIGGER IF NOT EXISTS articles_ai AFTER INSERT ON articles BEGIN
-                INSERT INTO articles_fts(rowid, title, summary, content_clean, title_fr, content_fr)
-                VALUES (new.id, new.title, coalesce(new.summary, ''), coalesce(new.content_clean, ''), coalesce(new.title_fr, ''), coalesce(new.content_fr, ''));
-            END;
+            UPDATE articles
+            SET published_at = replace(substr(published_at, 1, 19), ' ', 'T') || '+00:00'
+            WHERE published_at LIKE '____-__-__ __:__:__%'
+        """)
+        cursor.execute("""
+            UPDATE articles
+            SET published_at = substr(published_at, 1, 19) || '+00:00'
+            WHERE published_at LIKE '____-__-__T__:__:__Z'
         """)
 
-        cursor.execute("""
-            CREATE TRIGGER IF NOT EXISTS articles_ad AFTER DELETE ON articles BEGIN
-                INSERT INTO articles_fts(articles_fts, rowid, title, summary, content_clean, title_fr, content_fr)
-                VALUES ('delete', old.id, old.title, coalesce(old.summary, ''), coalesce(old.content_clean, ''), coalesce(old.title_fr, ''), coalesce(old.content_fr, ''));
-            END;
-        """)
-
-        cursor.execute("""
-            CREATE TRIGGER IF NOT EXISTS articles_au AFTER UPDATE ON articles BEGIN
-                INSERT INTO articles_fts(articles_fts, rowid, title, summary, content_clean, title_fr, content_fr)
-                VALUES ('delete', old.id, old.title, coalesce(old.summary, ''), coalesce(old.content_clean, ''), coalesce(old.title_fr, ''), coalesce(old.content_fr, ''));
-                INSERT INTO articles_fts(rowid, title, summary, content_clean, title_fr, content_fr)
-                VALUES (new.id, new.title, coalesce(new.summary, ''), coalesce(new.content_clean, ''), coalesce(new.title_fr, ''), coalesce(new.content_fr, ''));
-            END;
-        """)
-
-        # 10. Amorçage automatique des mots-clés par défaut
-        for kw in DEFAULT_KEYWORDS:
-            cursor.execute("""
-                INSERT OR IGNORE INTO keywords (term, category, color, language, is_active)
-                VALUES (?, ?, ?, ?, 1)
-            """, (kw["term"], kw["category"], kw["color"], kw["language"]))
-
-        # 11. Amorçage des dossiers par défaut
-        for fld in DEFAULT_FOLDERS:
-            cursor.execute("""
-                INSERT OR IGNORE INTO folders (name, icon, position)
-                VALUES (?, ?, ?)
-            """, (fld["name"], fld["icon"], fld["position"]))
-
-        # 11b. Liaison automatique Unicode-safe en Python des mots-clés aux Théâtres (Dossiers)
-        folder_rows = cursor.execute("SELECT id, name FROM folders").fetchall()
-        folder_map = {r["name"]: r["id"] for r in folder_rows}
-        kw_rows = cursor.execute("SELECT id, term, folder_id FROM keywords").fetchall()
-        for kr in kw_rows:
-            if kr["folder_id"] is not None:
-                continue
-            t_cf = (kr["term"] or "").strip().casefold()
-            target_fid = None
-            if "djibouti" in t_cf:
-                target_fid = folder_map.get("Djibouti")
-            elif t_cf in ("éthiopie", "ethiopie", "ethiopia"):
-                target_fid = folder_map.get("Éthiopie")
-            elif t_cf in ("érythrée", "erythree", "eritrea"):
-                target_fid = folder_map.get("Érythrée")
-            elif t_cf in ("somalie", "somalia", "somaliland"):
-                target_fid = folder_map.get("Somalie & Somaliland")
-            elif "yémen" in t_cf or "yemen" in t_cf or "houthi" in t_cf or "mer rouge" in t_cf:
-                target_fid = folder_map.get("Yémen & Mer Rouge")
-            elif "shabaab" in t_cf or "terrorisme" in t_cf or "terrorism" in t_cf:
-                target_fid = folder_map.get("Terrorisme & Menaces")
-            elif "corne" in t_cf or "horn" in t_cf:
-                target_fid = folder_map.get("Corne de l'Afrique (Régional)")
-            if target_fid:
-                cursor.execute("UPDATE keywords SET folder_id = ? WHERE id = ?", (target_fid, kr["id"]))
-
-        # 11c. Réparation automatique du flux Eastleigh Voice s'il utilisait l'ancienne URL en erreur
+    # Migration 2 : Corriger brouillon 'matin' -> 'Matinée' & débloquer Eastleigh Voice & retirer UKMTO des entités par défaut
+    if current_version < 3:
+        cursor.execute("UPDATE bulletin_drafts SET edition = 'Matinée' WHERE id = 1 AND lower(edition) = 'matin'")
+        cursor.execute("DELETE FROM entity_aliases WHERE upper(alias) = 'UKMTO'")
         cursor.execute("""
             UPDATE sources
             SET feed_url = 'https://news.google.com/rss/search?q=site:eastleighvoice.co.ke+OR+%22Eastleigh+Voice%22&hl=en-KE&gl=KE&ceid=KE:en',
@@ -564,209 +769,355 @@ def init_db():
                 last_error = NULL
             WHERE name = 'The Eastleigh Voice' AND feed_url = 'https://eastleighvoice.ke/feed/'
         """)
+        # Basculer les anciens mots-clés par défaut de language='fr' vers 'all' pour débloquer Bing/Yahoo multi-marchés
+        default_terms = [kw["term"] for kw in DEFAULT_KEYWORDS]
+        placeholders = ",".join("?" for _ in default_terms)
+        cursor.execute(
+            f"UPDATE keywords SET language = 'all' WHERE language = 'fr' AND term IN ({placeholders})",
+            default_terms,
+        )
 
-        # 11d. Amorçage des canaux Telegram OSINT et sources Érythrée dans sources et source_folders
-        osint_seed_sources = [
-            ("Shabait (Eritrea Ministry of Information)", "https://shabait.com/feed/", "https://shabait.com/", "Presse Régionale", "#06b6d4", "officiel", "Érythrée"),
-            ("Awate (Eritrean News & Analysis)", "https://awate.com/feed/", "https://awate.com/", "Presse Régionale", "#0891b2", "presse_indep", "Érythrée"),
-            ("Telegram OSINT — Tikvah Ethiopia", "https://t.me/s/TikvahEthiopia", "https://t.me/s/TikvahEthiopia", "Presse Régionale", "#f59e0b", "osint_terrain", "Éthiopie"),
-            ("Telegram OSINT — AnsarAllah Media Center (Yémen)", "https://t.me/s/AnsarAllahMC", "https://t.me/s/AnsarAllahMC", "Sécurité Maritime", "#dc2626", "osint_terrain", "Yémen & Mer Rouge"),
-            ("Telegram OSINT — Militant Wire", "https://t.me/s/MilitantWire", "https://t.me/s/MilitantWire", "Sécurité & Menaces", "#dc2626", "osint_terrain", "Terrorisme & Menaces"),
-            ("Telegram OSINT — Garowe Online Live", "https://t.me/s/garoweonline", "https://t.me/s/garoweonline", "Presse Régionale", "#10b981", "osint_terrain", "Somalie & Somaliland"),
-            ("Telegram OSINT — Middle East & Red Sea Spectator", "https://t.me/s/Middle_East_Spectator", "https://t.me/s/Middle_East_Spectator", "Sécurité Maritime", "#ef4444", "osint_terrain", "Yémen & Mer Rouge"),
+    # Migration 3 : Reconstruire FTS5 une seule fois avec tokenizer unicode61 + séparer leaders dans entity_aliases
+    if current_version < 4:
+        # Corriger les anciens alias de leaders qui pointaient vers le pays (ex: 'Abiy Ahmed' -> 'Éthiopie')
+        leader_fixes = [
+            ("Ismail Omar Guelleh", "Ismail Omar Guelleh", "Leader", "#2563eb", "Président de la République de Djibouti"),
+            ("Ismail Omar Guelleh", "Guelleh", "Leader", "#2563eb", "Président de la République de Djibouti"),
+            ("Mahamoud Ali Youssouf", "Mahamoud Ali Youssouf", "Leader", "#3b82f6", "Président de la Commission de l'UA / Diplomatie Djibouti"),
+            ("Abiy Ahmed", "Abiy Ahmed", "Leader", "#f59e0b", "Premier ministre d'Éthiopie"),
+            ("Isaias Afwerki", "Isaias Afwerki", "Leader", "#06b6d4", "Président de l'Érythrée"),
+            ("Hassan Sheikh Mohamud", "Hassan Sheikh", "Leader", "#10b981", "Président de la Somalie"),
+            ("TPLF", "TPLF", "Faction", "#f59e0b", "Front de libération du peuple du Tigré"),
+            ("Milice FANO", "FANO", "Faction", "#d97706", "Milice régionale Amhara (Éthiopie)"),
+            ("OLA / OLF-Shene", "OLA", "Faction", "#b45309", "Armée de libération Oromo"),
         ]
-        for s_name, s_feed, s_site, s_cat, s_col, s_type, s_folder_name in osint_seed_sources:
-            cursor.execute("""
-                INSERT OR IGNORE INTO sources (name, feed_url, site_url, category, color, source_type, is_active)
-                VALUES (?, ?, ?, ?, ?, ?, 1)
-            """, (s_name, s_feed, s_site, s_cat, s_col, s_type))
-            s_row = cursor.execute("SELECT id FROM sources WHERE feed_url = ?", (s_feed,)).fetchone()
-            f_id = folder_map.get(s_folder_name)
-            if s_row and f_id:
-                cursor.execute("INSERT OR IGNORE INTO source_folders (source_id, folder_id) VALUES (?, ?)", (s_row["id"], f_id))
+        for canon, alias, cat, col, role in leader_fixes:
+            cursor.execute(
+                "UPDATE entity_aliases SET canonical_name = ?, category = ?, color = ?, entity_role = ? WHERE alias = ?",
+                (canon, cat, col, role, alias),
+            )
+        _setup_fts5(cursor, force_rebuild=True)
 
-        # 12. Amorçage des tags par défaut
-        for tg in DEFAULT_TAGS:
-            cursor.execute("""
-                INSERT OR IGNORE INTO tags (name, color)
-                VALUES (?, ?)
-            """, (tg["name"], tg["color"]))
+    # Migration 4 (V6.1) : Pré-cotation de fiabilité OTAN (A/B/C) par défaut sur les sources connues
+    if current_version < 5:
+        grade_a_patterns = [
+            "%La Nation%", "%ADI%", "%Agence Djiboutienne%", "%RFI%", "%France 24%",
+            "%BBC%", "%Reuters%", "%IGAD%", "%Africanews%", "%Al Jazeera%",
+        ]
+        for pat in grade_a_patterns:
+            cursor.execute(
+                "UPDATE sources SET reliability_grade = 'A' WHERE (reliability_grade IS NULL OR reliability_grade = '') AND name LIKE ?",
+                (pat,),
+            )
+        cursor.execute(
+            "UPDATE sources SET reliability_grade = 'C' WHERE (reliability_grade IS NULL OR reliability_grade = '') AND (source_type = 'telegram' OR feed_url LIKE '%t.me%')"
+        )
+        cursor.execute(
+            "UPDATE sources SET reliability_grade = 'B' WHERE reliability_grade IS NULL OR reliability_grade = ''"
+        )
 
-        # 12b. Amorçage des 4 Règles d'Automatisation SDAT par défaut (si la table rules est vide)
-        cursor.execute("SELECT COUNT(*) FROM rules")
-        if cursor.fetchone()[0] == 0:
-            import json as _json
-            tag_rows = cursor.execute("SELECT id, name FROM tags").fetchall()
-            tag_map = {r["name"]: r["id"] for r in tag_rows}
-            prio_id = tag_map.get("Prioritaire", 1)
-            mar_id = tag_map.get("Sécurité Maritime", prio_id)
-            diplo_id = tag_map.get("Diplomatie & IGAD", prio_id)
+    cursor.execute(f"PRAGMA user_version = {SCHEMA_VERSION};")
 
-            default_rules = [
-                (
-                    "🔥 Alerte Souveraineté & Sécurité Djibouti",
-                    _json.dumps({
-                        "scope": "headline",
-                        "any": [
-                            "djibouti", "doraleh", "damerjog", "guelleh", "tadjourah", "obock",
-                            "lemonnier", "fad", "forces armées djiboutiennes", "garde-côtes",
-                            "garde cotes", "police djiboutienne", "gendarmerie djiboutienne"
-                        ],
-                        "require_any": [
-                            "attaque", "explosion", "arrestation", "menace", "drone", "saisie",
-                            "frontière", "militaire", "piraterie", "otage", "armée", "conflit",
-                            "incident", "frappe", "missile", "navire", "sécurité", "défense",
-                            "attentat", "incursion", "tirs", "sabotage", "embuscade"
-                        ],
-                        "none": [
-                            "football", "ligue des champions", "premier league", "mercato",
-                            "pronostic", "match", "joueur", "championnat", "caf", "fifa",
-                            "inauguration", "célébration", "anniversaire", "fondation",
-                            "festival", "musique", "culturel", "tourisme"
-                        ]
-                    }),
-                    _json.dumps([{"action": "tag", "tag_id": prio_id}])
-                ),
-                (
-                    "⚓ Alerte Sécurité Maritime Mer Rouge & Bab-el-Mandeb",
-                    _json.dumps({
-                        "scope": "headline",
-                        "any": [
-                            "bab-el-mandeb", "bab el mandeb", "ukmto", "aspides", "houthi",
-                            "ansar allah", "mer rouge", "red sea", "golfe d'aden", "gulf of aden",
-                            "détroit", "strait", "porte-conteneurs", "pétrolier", "tanker", "cargo",
-                            "missile antinavire", "drone maritime", "usv", "uav"
-                        ],
-                        "none": [
-                            "tourisme", "plongée", "aquarium", "croisière festive"
-                        ]
-                    }),
-                    _json.dumps([{"action": "tag", "tag_id": mar_id}])
-                ),
-                (
-                    "🤝 Veille Diplomatique & Intégration Régionale (IGAD / UA)",
-                    _json.dumps({
-                        "scope": "headline",
-                        "any": [
-                            "igad", "union africaine", "african union", "mahamoud ali youssouf",
-                            "aussom", "atmis", "sommet régional", "accord bilatéral", "négociations de paix"
-                        ],
-                        "none": [
-                            "football", "sport"
-                        ]
-                    }),
-                    _json.dumps([{"action": "tag", "tag_id": diplo_id}])
-                ),
-                (
-                    "🧹 Filtre Anti-Bruit (Sport & Pronostics Football)",
-                    _json.dumps({
-                        "scope": "headline",
-                        "any": ["ligue des champions", "premier league", "mercato", "pronostic", "coupe du monde de football"]
-                    }),
-                    _json.dumps([{"action": "mark_read"}])
-                )
-            ]
-            for r_name, r_cond, r_act in default_rules:
-                cursor.execute("""
-                    INSERT INTO rules (name, is_active, conditions_json, actions_json)
-                    VALUES (?, 1, ?, ?)
-                """, (r_name, r_cond, r_act))
 
-        # 13. Rattachement initial des sources existantes dans les dossiers si source_folders est vide
-        cursor.execute("SELECT COUNT(*) FROM source_folders")
-        if cursor.fetchone()[0] == 0:
-            cursor.execute("SELECT id FROM folders WHERE name = 'Corne de l''Afrique'")
-            row_corne = cursor.fetchone()
-            cursor.execute("SELECT id FROM folders WHERE name = 'International & Diplomatie'")
-            row_intl = cursor.fetchone()
+def _seed_defaults(cursor: sqlite3.Cursor) -> None:
+    """Amorce les dossiers, mots-clés, tags, entités, vues sauvegardées, sources OSINT et règles SDAT."""
+    cursor.execute("""
+        INSERT OR IGNORE INTO bulletin_drafts (id, edition, period_filter, density_mode, chief_note)
+        VALUES (1, 'Matinée', 'all', 'complet', '')
+    """)
 
-            if row_corne:
-                cursor.execute("""
-                    INSERT OR IGNORE INTO source_folders (source_id, folder_id)
-                    SELECT id, ? FROM sources WHERE category != 'International'
-                """, (row_corne[0],))
-            if row_intl:
-                cursor.execute("""
-                    INSERT OR IGNORE INTO source_folders (source_id, folder_id)
-                    SELECT id, ? FROM sources WHERE category = 'International'
-                """, (row_intl[0],))
+    for fld in DEFAULT_FOLDERS:
+        cursor.execute(
+            "INSERT OR IGNORE INTO folders (name, icon, position) VALUES (?, ?, ?)",
+            (fld["name"], fld["icon"], fld["position"]),
+        )
 
+    for kw in DEFAULT_KEYWORDS:
+        cursor.execute(
+            "INSERT OR IGNORE INTO keywords (term, category, color, language, is_active) VALUES (?, ?, ?, ?, 1)",
+            (kw["term"], kw["category"], kw["color"], kw["language"]),
+        )
+
+    # Liaison Unicode-safe des mots-clés aux théâtres
+    folder_map = {r["name"]: r["id"] for r in cursor.execute("SELECT id, name FROM folders").fetchall()}
+    for kr in cursor.execute("SELECT id, term, folder_id FROM keywords WHERE folder_id IS NULL").fetchall():
+        t_cf = (kr["term"] or "").strip().casefold()
+        target_fid = None
+        if "djibouti" in t_cf:
+            target_fid = folder_map.get("Djibouti")
+        elif t_cf in ("éthiopie", "ethiopie", "ethiopia"):
+            target_fid = folder_map.get("Éthiopie")
+        elif t_cf in ("érythrée", "erythree", "eritrea"):
+            target_fid = folder_map.get("Érythrée")
+        elif t_cf in ("somalie", "somalia", "somaliland"):
+            target_fid = folder_map.get("Somalie & Somaliland")
+        elif any(w in t_cf for w in ("yémen", "yemen", "houthi", "mer rouge")):
+            target_fid = folder_map.get("Yémen & Mer Rouge")
+        elif any(w in t_cf for w in ("shabaab", "terrorisme", "terrorism")):
+            target_fid = folder_map.get("Terrorisme & Menaces")
+        elif "corne" in t_cf or "horn" in t_cf:
+            target_fid = folder_map.get("Corne de l'Afrique (Régional)")
+        if target_fid:
+            cursor.execute("UPDATE keywords SET folder_id = ? WHERE id = ?", (target_fid, kr["id"]))
+
+    # Tags par défaut (avant saved_views et rules pour résoudre les IDs dynamiquement)
+    for tg in DEFAULT_TAGS:
+        cursor.execute("INSERT OR IGNORE INTO tags (name, color) VALUES (?, ?)", (tg["name"], tg["color"]))
+
+    tag_map = {r["name"]: r["id"] for r in cursor.execute("SELECT id, name FROM tags").fetchall()}
+    prio_id = tag_map.get("Prioritaire", 1)
+    sec_id = tag_map.get("Sécurité & Défense") or tag_map.get("Sécurité Maritime") or prio_id
+    diplo_id = tag_map.get("Diplomatie & IGAD", prio_id)
+
+    # Entités & alias stratégiques
+    for ea in DEFAULT_ENTITY_ALIASES:
+        cursor.execute(
+            """
+            INSERT OR IGNORE INTO entity_aliases (canonical_name, alias, category, color, entity_role)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (ea["canonical_name"], ea["alias"], ea["category"], ea["color"], ea.get("entity_role", "")),
+        )
+
+    # Sources OSINT & Érythrée initiales
+    osint_seed_sources = [
+        ("Shabait (Eritrea Ministry of Information)", "https://shabait.com/feed/", "https://shabait.com/", "Presse Régionale", "#06b6d4", "officiel", "Érythrée"),
+        ("Awate (Eritrean News & Analysis)", "https://awate.com/feed/", "https://awate.com/", "Presse Régionale", "#0891b2", "presse_indep", "Érythrée"),
+        ("Telegram OSINT — Tikvah Ethiopia", "https://t.me/s/TikvahEthiopia", "https://t.me/s/TikvahEthiopia", "Presse Régionale", "#f59e0b", "osint_terrain", "Éthiopie"),
+        ("Telegram OSINT — AnsarAllah Media Center (Yémen)", "https://t.me/s/AnsarAllahMC", "https://t.me/s/AnsarAllahMC", "Sécurité & Menaces", "#dc2626", "osint_terrain", "Yémen & Mer Rouge"),
+        ("Telegram OSINT — Militant Wire", "https://t.me/s/MilitantWire", "https://t.me/s/MilitantWire", "Sécurité & Menaces", "#dc2626", "osint_terrain", "Terrorisme & Menaces"),
+        ("Telegram OSINT — Garowe Online Live", "https://t.me/s/garoweonline", "https://t.me/s/garoweonline", "Presse Régionale", "#10b981", "osint_terrain", "Somalie & Somaliland"),
+        ("Telegram OSINT — Middle East & Red Sea Spectator", "https://t.me/s/Middle_East_Spectator", "https://t.me/s/Middle_East_Spectator", "Sécurité & Menaces", "#ef4444", "osint_terrain", "Yémen & Mer Rouge"),
+    ]
+    for s_name, s_feed, s_site, s_cat, s_col, s_type, s_folder_name in osint_seed_sources:
+        cursor.execute(
+            """
+            INSERT OR IGNORE INTO sources (name, feed_url, site_url, category, color, source_type, is_active)
+            VALUES (?, ?, ?, ?, ?, ?, 1)
+            """,
+            (s_name, s_feed, s_site, s_cat, s_col, s_type),
+        )
+        s_row = cursor.execute("SELECT id FROM sources WHERE feed_url = ?", (s_feed,)).fetchone()
+        f_id = folder_map.get(s_folder_name)
+        if s_row and f_id:
+            cursor.execute("INSERT OR IGNORE INTO source_folders (source_id, folder_id) VALUES (?, ?)", (s_row["id"], f_id))
+
+    # Vues opérationnelles sauvegardées si vide
+    if cursor.execute("SELECT COUNT(*) FROM saved_views").fetchone()[0] == 0:
+        default_views = [
+            ("Alertes Critiques Djibouti", "🚨", json.dumps({"tag_id": prio_id, "period": "48h", "unread_only": False}), 1),
+            ("Corridor Mer Rouge & Ports", "⚓", json.dumps({"search": "Doraleh OR Bab-el-Mandeb OR Hodeïda OR Aspides OR Houthis OR Berbera", "period": "48h"}), 2),
+            ("Terrain OSINT Telegram", "✈️", json.dumps({"engine": "telegram", "period": "48h"}), 3),
+            ("Sujets Corroborés (≥2 sources)", "🔗", json.dumps({"corroborated_only": True, "period": "48h"}), 4),
+        ]
+        cursor.executemany(
+            "INSERT INTO saved_views (name, icon, filters_json, position) VALUES (?, ?, ?, ?)",
+            default_views,
+        )
+
+    # Règles d'automatisation SDAT par défaut (bilingues FR/EN, sans UKMTO)
+    if cursor.execute("SELECT COUNT(*) FROM rules").fetchone()[0] == 0:
+        default_rules = [
+            (
+                "🔥 Alerte Souveraineté & Sécurité Djibouti",
+                json.dumps({
+                    "scope": "headline",
+                    "any": [
+                        "djibouti", "doraleh", "damerjog", "guelleh", "tadjourah", "obock",
+                        "lemonnier", "fad", "forces armées djiboutiennes", "garde-côtes",
+                        "police djiboutienne", "gendarmerie djiboutienne",
+                    ],
+                    "require_any": [
+                        "attaque", "attack", "explosion", "arrestation", "arrest", "menace", "threat",
+                        "drone", "saisie", "seizure", "frontière", "border", "militaire", "military",
+                        "otage", "hostage", "armée", "army", "conflit", "conflict", "incident",
+                        "frappe", "strike", "missile", "sécurité", "security", "défense", "defense",
+                        "attentat", "bombing", "incursion", "tirs", "shooting", "sabotage", "embuscade", "ambush",
+                    ],
+                    "none": [
+                        "football", "ligue des champions", "premier league", "mercato",
+                        "pronostic", "championnat", "fifa", "festival", "musique", "tourisme",
+                    ],
+                }),
+                json.dumps([{"action": "tag", "tag_id": prio_id}]),
+            ),
+            (
+                "🛡️ Alerte Menaces Régionales (Al-Shabaab / Houthis / Bab-el-Mandeb)",
+                json.dumps({
+                    "scope": "headline",
+                    "any": [
+                        "al-shabaab", "al-chabab", "al-shabab", "aqpa", "aqap", "houthi", "houthis",
+                        "ansar allah", "bab-el-mandeb", "bab el mandeb", "aspides",
+                        "missile", "frappe aérienne", "airstrike", "attentat", "suicide bombing", "ied",
+                    ],
+                    "require_any": [
+                        "attaque", "attack", "frappe", "strike", "explosion", "tué", "killed",
+                        "attentat", "missile", "drone", "embuscade", "ambush", "combats", "clashes",
+                        "revendique", "claims", "raid", "alerte", "alert",
+                    ],
+                    "none": ["tourisme", "football", "sport", "festival"],
+                }),
+                json.dumps([{"action": "tag", "tag_id": sec_id}]),
+            ),
+            (
+                "🤝 Veille Diplomatique & Intégration Régionale (IGAD / UA)",
+                json.dumps({
+                    "scope": "headline",
+                    "any": [
+                        "igad", "union africaine", "african union", "mahamoud ali youssouf",
+                        "aussom", "atmis", "sommet régional", "regional summit", "accord bilatéral",
+                        "bilateral agreement", "négociations de paix", "peace talks",
+                    ],
+                    "none": ["football", "sport"],
+                }),
+                json.dumps([{"action": "tag", "tag_id": diplo_id}]),
+            ),
+            (
+                "🧹 Filtre Anti-Bruit (Sport & Pronostics Football)",
+                json.dumps({
+                    "scope": "headline",
+                    "any": ["ligue des champions", "premier league", "mercato", "pronostic", "coupe du monde de football"],
+                }),
+                json.dumps([{"action": "mark_read"}]),
+            ),
+        ]
+        for r_name, r_cond, r_act in default_rules:
+            cursor.execute(
+                "INSERT INTO rules (name, is_active, conditions_json, actions_json) VALUES (?, 1, ?, ?)",
+                (r_name, r_cond, r_act),
+            )
+
+
+def init_db() -> None:
+    """Initialise SQLite WAL, crée le schéma, applique les migrations versionnées et amorce les données."""
+    settings = get_settings()
+    settings.ensure_directories()
+
+    with get_db_connection() as conn:
+        # WAL et synchronous sont persistants / configurés une seule fois au démarrage
+        conn.execute("PRAGMA journal_mode = WAL;")
+        conn.execute("PRAGMA synchronous = NORMAL;")
+        cursor = conn.cursor()
+
+        _create_base_schema(cursor)
+        _ensure_columns_for_legacy_dbs(cursor)
+        _ensure_indexes(cursor)
+        _setup_fts5(cursor, force_rebuild=False)
+        _seed_defaults(cursor)
+        _run_versioned_migrations(cursor)
         conn.commit()
-    logger.info("Base de données initialisée avec succès.")
+
+    logger.info(f"Base de données OpenVeille V6 prête ({settings.database_path}, schema v{SCHEMA_VERSION}).")
+
+
+# Pattern Unicode complet pour FTS5 : Latin étendu, chiffres, Arabe, Éthiopien/Amharique, Cyrillique
+_FTS_KEEP_RE = re.compile(r"[^\w\u00C0-\u024F\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\u1200-\u137F\u0400-\u04FF]", re.UNICODE)
+_FTS_PHRASE_KEEP_RE = re.compile(r"[^\w\s\u00C0-\u024F\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\u1200-\u137F\u0400-\u04FF]", re.UNICODE)
 
 
 def sanitize_fts_query(q: str) -> str:
     """
-    Transforme une requête utilisateur (ex: 'Djibouti Telecom "fibre optique" -paris')
-    en syntaxe sécurisée et performante pour SQLite FTS5 (avec jokers de préfixe et opérateurs booléens).
-    Protège contre les erreurs de syntaxe SQLite FTS5 (parenthèses, guillemets mal fermés, caractères réservés).
+    Transforme une requête utilisateur en syntaxe SQLite FTS5 sûre (support Unicode FR/EN/AR/AM/SO).
+    Empêche toute erreur SQLite FTS5 sur opérateurs en tête (-mot, NOT mot), consécutifs (OR OR)
+    ou caractères spéciaux non échappés.
     """
-    import re
     if not q or not q.strip():
         return ""
-    raw = q.strip()
-    tokens = []
-    parts = re.findall(r'"[^"]+"|\S+', raw)
+
+    parts = re.findall(r'"[^"]+"|\S+', q.strip())
+    positive_tokens: List[str] = []
+    # Représentation structurée : ('OP', 'AND'|'OR'|'NOT') ou ('TERM', str)
+    raw_items: List[tuple] = []
+
     for p in parts:
         upper = p.upper()
         if upper in ("AND", "OR", "NOT"):
-            tokens.append(upper)
+            raw_items.append(("OP", upper))
         elif p.startswith("-") and len(p) > 1:
-            clean = re.sub(r"[^a-zA-Z0-9_\u00C0-\u017F]", "", p[1:])
+            clean = _FTS_KEEP_RE.sub("", p[1:]).strip("_")
             if clean:
-                tokens.append(f"NOT {clean}")
-        elif p.startswith('"') and p.endswith('"'):
-            clean = re.sub(r'[^a-zA-Z0-9_\s\u00C0-\u017F]', '', p[1:-1]).strip()
+                raw_items.append(("OP", "NOT"))
+                raw_items.append(("TERM", f"{clean}*"))
+        elif p.startswith('"') and p.endswith('"') and len(p) >= 2:
+            clean = _FTS_PHRASE_KEEP_RE.sub(" ", p[1:-1])
+            clean = re.sub(r"\s+", " ", clean).strip()
             if clean:
-                tokens.append(f'"{clean}"')
+                raw_items.append(("TERM", f'"{clean}"'))
+                positive_tokens.append(clean)
         else:
-            clean = re.sub(r"[^a-zA-Z0-9_\u00C0-\u017F]", "", p)
+            clean = _FTS_KEEP_RE.sub("", p).strip("_")
             if clean:
-                tokens.append(f"{clean}*")
+                raw_items.append(("TERM", f"{clean}*"))
+                positive_tokens.append(clean)
 
-    while tokens and tokens[-1] in ("AND", "OR", "NOT"):
-        tokens.pop()
-    while tokens and tokens[0] in ("AND", "OR"):
-        tokens.pop(0)
+    # FTS5 exige au moins un terme positif avant tout NOT (NOT est un opérateur binaire)
+    if not raw_items or not positive_tokens:
+        return ""
 
-    out = []
-    for tok in tokens:
-        if tok in ("AND", "OR", "NOT") or tok.startswith("NOT "):
-            out.append(tok)
+    # Construire une séquence strictement valide : TERM (OP TERM)*
+    normalized: List[str] = []
+    pending_op: Optional[str] = None
+
+    for kind, val in raw_items:
+        if kind == "OP":
+            if not normalized:
+                # Impossible de commencer une requête FTS5 par AND / OR / NOT -> on ignore l'opérateur de tête
+                # et si c'était NOT, on ignore aussi son terme qui suivra via marqueur spécial
+                if val == "NOT":
+                    pending_op = "DROP_LEADING_NOT"
+                continue
+            if pending_op == "DROP_LEADING_NOT":
+                continue
+            # Conserver le dernier opérateur si opérateurs consécutifs (ex: "AND OR" -> "OR", "AND NOT" -> "NOT")
+            pending_op = val
         else:
-            if out and out[-1] not in ("AND", "OR", "NOT"):
-                out.append("AND")
-            out.append(tok)
-    return " ".join(out)
+            if pending_op == "DROP_LEADING_NOT":
+                pending_op = None
+                continue
+            if normalized:
+                normalized.append(pending_op or "AND")
+            normalized.append(val)
+            pending_op = None
+
+    return " ".join(normalized)
 
 
-def purge_old_articles(hours: int = None, qualified_days: int = None) -> int:
+def get_priority_tag_ids(conn: sqlite3.Connection) -> List[int]:
+    """Résout dynamiquement les IDs des tags d'alerte prioritaire (remplace les IDs 1/506 codés en dur)."""
+    rows = conn.execute(
+        "SELECT id FROM tags WHERE lower(name) IN ('prioritaire', 'sécurité & défense', 'sécurité maritime', 'alerte')"
+    ).fetchall()
+    return [int(r["id"]) for r in rows]
+
+
+def purge_old_articles(hours: Optional[int] = None, qualified_days: Optional[int] = None) -> int:
     """
-    SPÉCIFICATION 1 (Rétention Intelligente SDAT V4) :
-    1. EXCEPTION STRICTE : Tout article marqué is_bookmarked = 1 (⭐ Retenu pour la revue)
-       est PROTÉGÉ et conservé indéfiniment.
-    2. ARTICLES QUALIFIÉS : Tout article ayant une note d'analyste (analyst_note),
-       une cotation OTAN (reliability_score), le statut sanctuarisé (is_sanctuarized=1),
-       ou tagué Prioritaire / Sécurité Maritime est conservé pendant `qualified_days` (10 jours par défaut).
-    3. FLUX BRUT NON QUALIFIÉ : Purgé après `hours` (48 heures par défaut).
+    Rétention intelligente SDAT :
+    1. is_bookmarked = 1 : protégé indéfiniment.
+    2. Qualifié (note analyste, cote OTAN, sanctuarisé ou tag prioritaire) : conservé `qualified_days` jours.
+    3. Flux brut non qualifié : purgé après `hours` heures.
+    Supprime aussi les fichiers média locaux devenus orphelins sur disque.
     """
-    raw_hours = hours if hours is not None else RETENTION_RAW_HOURS
-    q_days = qualified_days if qualified_days is not None else RETENTION_QUALIFIED_DAYS
+    settings = get_settings()
+    raw_hours = hours if hours is not None else settings.retention_raw_hours
+    q_days = qualified_days if qualified_days is not None else settings.retention_qualified_days
 
+    raw_cutoff = utc_offset_iso(hours=raw_hours)
+    qualified_cutoff = utc_offset_iso(days=q_days)
+
+    orphan_files: List[str] = []
     with get_db_connection() as conn:
         cursor = conn.cursor()
-        
-        now = datetime.now(timezone.utc)
-        raw_cutoff = (now - timedelta(hours=raw_hours)).isoformat()
-        qualified_cutoff = (now - timedelta(days=q_days)).isoformat()
-        
-        # Requête paramétrée sécurisée à 2 niveaux
-        cursor.execute("""
-            DELETE FROM articles 
-            WHERE is_bookmarked = 0 
+
+        # Identifier les articles à supprimer et leurs éventuels médias locaux avant suppression
+        # Protection absolue : is_bookmarked = 1 OU lié à un Dossier d'enquête persistant (case_articles)
+        select_sql = """
+            SELECT id, local_image_path FROM articles
+            WHERE is_bookmarked = 0
+              AND NOT EXISTS (
+                SELECT 1 FROM case_articles ca WHERE ca.article_id = articles.id
+              )
               AND (
-                -- Cas 1 : Article qualifié (note, cote OTAN, sanctuarisé, tag Prioritaire ou Sécurité Maritime)
-                -- -> Purgé seulement s'il dépasse l'échéance des 10 jours
                 (
                   (
                     (analyst_note IS NOT NULL AND trim(analyst_note) != '')
@@ -776,16 +1127,15 @@ def purge_old_articles(hours: int = None, qualified_days: int = None) -> int:
                       SELECT 1 FROM article_tags at
                       JOIN tags t ON at.tag_id = t.id
                       WHERE at.article_id = articles.id
-                        AND t.name IN ('Prioritaire', 'Sécurité Maritime')
+                        AND lower(t.name) IN ('prioritaire', 'sécurité & défense', 'sécurité maritime')
                     )
                   )
                   AND (
-                    published_at < ? 
-                    OR (published_at IS NULL AND created_at < ?)
+                    (published_at != '' AND published_at < ?)
+                    OR ((published_at IS NULL OR published_at = '') AND created_at < ?)
                   )
                 )
                 OR
-                -- Cas 2 : Flux brut non qualifié -> Purgé au bout de 48h
                 (
                   (analyst_note IS NULL OR trim(analyst_note) = '')
                   AND (reliability_score IS NULL OR trim(reliability_score) = '')
@@ -794,94 +1144,129 @@ def purge_old_articles(hours: int = None, qualified_days: int = None) -> int:
                     SELECT 1 FROM article_tags at
                     JOIN tags t ON at.tag_id = t.id
                     WHERE at.article_id = articles.id
-                      AND t.name IN ('Prioritaire', 'Sécurité Maritime')
+                      AND lower(t.name) IN ('prioritaire', 'sécurité & défense', 'sécurité maritime')
                   )
                   AND (
-                    published_at < ? 
-                    OR (published_at IS NULL AND created_at < ?)
+                    (published_at != '' AND published_at < ?)
+                    OR ((published_at IS NULL OR published_at = '') AND created_at < ?)
                   )
                 )
               )
-        """, (qualified_cutoff, qualified_cutoff, raw_cutoff, raw_cutoff))
-        
-        deleted_count = cursor.rowcount
+        """
+        to_delete = cursor.execute(
+            select_sql, (qualified_cutoff, qualified_cutoff, raw_cutoff, raw_cutoff)
+        ).fetchall()
+
+        if not to_delete:
+            return 0
+
+        del_ids = [r["id"] for r in to_delete]
+        for r in to_delete:
+            if r["local_image_path"]:
+                filename = os.path.basename(r["local_image_path"])
+                orphan_files.append(os.path.join(settings.media_dir, filename))
+
+        # Suppression par paquets de 500 (respect limite SQLITE_MAX_VARIABLE_NUMBER)
+        deleted_count = 0
+        for i in range(0, len(del_ids), 500):
+            batch = del_ids[i : i + 500]
+            placeholders = ",".join("?" for _ in batch)
+            cursor.execute(f"DELETE FROM articles WHERE id IN ({placeholders})", batch)
+            deleted_count += cursor.rowcount
         conn.commit()
+
+    # Nettoyage disque hors transaction SQLite
+    removed_media = 0
+    for fpath in orphan_files:
+        try:
+            if os.path.isfile(fpath):
+                os.remove(fpath)
+                removed_media += 1
+        except OSError as exc:
+            logger.debug(f"Impossible de supprimer le média orphelin {fpath}: {exc}")
 
     if deleted_count > 0:
         logger.info(
-            f"Purge automatique intelligente exécutée : {deleted_count} anciens articles supprimés "
-            f"(brut > {raw_hours}h, qualifiés > {q_days}j, favoris préservés indéfiniment)."
+            f"Purge rétention exécutée : {deleted_count} article(s) supprimé(s), "
+            f"{removed_media} média(s) local(aux) nettoyé(s) (brut > {raw_hours}h, qualifiés > {q_days}j)."
         )
     return deleted_count
 
 
 def backup_database(force: bool = False) -> str:
-    """
-    SPÉCIFICATION 4 : Sauvegarde SQLite à chaud via l'API sqlite3.backup().
-    Crée une copie cohérente horodatée dans BACKUP_DIR sans bloquer les lectures/écritures.
-    Si force=False, évite les doublons si une sauvegarde récente (< 1h) existe déjà.
-    Gère une rotation sur 7 jours.
-    """
-    os.makedirs(BACKUP_DIR, exist_ok=True)
+    """Sauvegarde SQLite atomique à chaud dans BACKUP_DIR avec rotation sur 7 jours."""
+    settings = get_settings()
+    backup_dir = settings.backup_dir
+    os.makedirs(backup_dir, exist_ok=True)
 
+    now_utc = datetime.now(timezone.utc)
     if not force:
         try:
             existing = [
-                os.path.join(BACKUP_DIR, f)
-                for f in os.listdir(BACKUP_DIR)
+                os.path.join(backup_dir, f)
+                for f in os.listdir(backup_dir)
                 if f.startswith("veille_") and f.endswith(".db")
             ]
             if existing:
                 latest = max(existing, key=os.path.getmtime)
-                latest_age_secs = datetime.now().timestamp() - os.path.getmtime(latest)
+                latest_age_secs = now_utc.timestamp() - os.path.getmtime(latest)
                 if latest_age_secs < 3600:
-                    logger.info(f"Sauvegarde ignorée : une sauvegarde récente existe déjà ({os.path.basename(latest)}, il y a {int(latest_age_secs/60)} min).")
+                    logger.info(
+                        f"Sauvegarde ignorée : copie récente déjà présente ({os.path.basename(latest)})."
+                    )
                     return latest
-        except Exception as e:
-            logger.debug(f"Vérification sauvegarde récente ignorée : {e}")
+        except Exception as exc:
+            logger.debug(f"Vérification backup récent ignorée : {exc}")
 
-    timestamp_str = datetime.now().strftime("%Y%m%d_%H%M%S")
-    backup_filename = f"veille_{timestamp_str}.db"
-    backup_file_path = os.path.join(BACKUP_DIR, backup_filename)
+    timestamp_str = now_utc.strftime("%Y%m%d_%H%M%S")
+    backup_file_path = os.path.join(backup_dir, f"veille_{timestamp_str}.db")
 
-    # Sauvegarde atomique avec sqlite3.backup
-    source_conn = get_db_connection()
-    try:
+    with get_db_connection() as source_conn:
         dest_conn = sqlite3.connect(backup_file_path)
         try:
             with dest_conn:
                 source_conn.backup(dest_conn, pages=100)
         finally:
             dest_conn.close()
-    finally:
-        source_conn.close()
 
     logger.info(f"Sauvegarde SQLite réussie : {backup_file_path}")
 
-    # Rotation automatique : suppression des backups de plus de 7 jours
+    # Rotation sur 7 jours
     try:
-        retention_days = 7
-        now_ts = datetime.now().timestamp()
-        for f in os.listdir(BACKUP_DIR):
+        now_ts = now_utc.timestamp()
+        for f in os.listdir(backup_dir):
             if f.startswith("veille_") and f.endswith(".db"):
-                f_path = os.path.join(BACKUP_DIR, f)
-                if os.path.isfile(f_path):
-                    file_age_days = (now_ts - os.path.getmtime(f_path)) / 86400
-                    if file_age_days > retention_days:
-                        os.remove(f_path)
-                        logger.info(f"Rotation backup : ancien fichier supprimé {f}")
-    except Exception as e:
-        logger.warning(f"Erreur mineure lors de la rotation des sauvegardes : {e}")
+                f_path = os.path.join(backup_dir, f)
+                if os.path.isfile(f_path) and (now_ts - os.path.getmtime(f_path)) / 86400 > 7:
+                    os.remove(f_path)
+    except Exception as exc:
+        logger.warning(f"Erreur mineure rotation sauvegardes : {exc}")
 
     return backup_file_path
 
 
+def vacuum_database() -> bool:
+    """Exécute VACUUM SQLite en mode autocommit avec fermeture garantie."""
+    settings = get_settings()
+    conn = None
+    try:
+        conn = sqlite3.connect(settings.database_path, timeout=120.0, isolation_level=None)
+        conn.execute("VACUUM;")
+        logger.info("Maintenance SQLite VACUUM exécutée avec succès.")
+        return True
+    except Exception as exc:
+        logger.error(f"Erreur lors du VACUUM SQLite: {exc}")
+        return False
+    finally:
+        if conn is not None:
+            conn.close()
+
+
 # -------------------------------------------------------------
-# FONCTIONS UTILITAIRES : VUES SAUVEGARDÉES (SAVED VIEWS)
+# VUES SAUVEGARDÉES
 # -------------------------------------------------------------
 
-def get_saved_views() -> list:
-    """Retourne la liste ordonnée des vues personnalisées sauvegardées."""
+def get_saved_views() -> List[Dict[str, Any]]:
     with get_db_connection() as conn:
         rows = conn.execute("""
             SELECT id, name, icon, filters_json, position, created_at
@@ -891,14 +1276,13 @@ def get_saved_views() -> list:
         return [dict(r) for r in rows]
 
 
-def create_saved_view(name: str, icon: str = "🔖", filters_json: str = "{}", position: int = 0) -> dict:
-    """Enregistre une nouvelle vue de recherche / filtrage personnalisée."""
+def create_saved_view(name: str, icon: str = "🔖", filters_json: str = "{}", position: int = 0) -> Dict[str, Any]:
     with get_db_connection() as conn:
         cursor = conn.cursor()
-        cursor.execute("""
-            INSERT INTO saved_views (name, icon, filters_json, position)
-            VALUES (?, ?, ?, ?)
-        """, (name.strip(), icon or "🔖", filters_json, position))
+        cursor.execute(
+            "INSERT INTO saved_views (name, icon, filters_json, position) VALUES (?, ?, ?, ?)",
+            (name.strip(), icon or "🔖", filters_json, position),
+        )
         new_id = cursor.lastrowid
         conn.commit()
         return {
@@ -906,14 +1290,19 @@ def create_saved_view(name: str, icon: str = "🔖", filters_json: str = "{}", p
             "name": name.strip(),
             "icon": icon or "🔖",
             "filters_json": filters_json,
-            "position": position
+            "position": position,
         }
 
 
-def update_saved_view(view_id: int, name: str = None, icon: str = None, filters_json: str = None, position: int = None) -> bool:
-    """Met à jour une vue sauvegardée existante."""
+def update_saved_view(
+    view_id: int,
+    name: Optional[str] = None,
+    icon: Optional[str] = None,
+    filters_json: Optional[str] = None,
+    position: Optional[int] = None,
+) -> bool:
     updates = []
-    params = []
+    params: List[Any] = []
     if name is not None:
         updates.append("name = ?")
         params.append(name.strip())
@@ -926,10 +1315,9 @@ def update_saved_view(view_id: int, name: str = None, icon: str = None, filters_
     if position is not None:
         updates.append("position = ?")
         params.append(position)
-    
     if not updates:
         return False
-    
+
     params.append(view_id)
     with get_db_connection() as conn:
         cursor = conn.cursor()
@@ -939,7 +1327,6 @@ def update_saved_view(view_id: int, name: str = None, icon: str = None, filters_
 
 
 def delete_saved_view(view_id: int) -> bool:
-    """Supprime une vue sauvegardée."""
     with get_db_connection() as conn:
         cursor = conn.cursor()
         cursor.execute("DELETE FROM saved_views WHERE id = ?", (view_id,))
@@ -948,60 +1335,57 @@ def delete_saved_view(view_id: int) -> bool:
 
 
 # -------------------------------------------------------------
-# MAINTENANCE SQLITE VACUUM (MODE AUTOCOMMIT SÉCURISÉ) - AXE 5
+# ENTITÉS ET ALIAS STRATÉGIQUES
 # -------------------------------------------------------------
 
-def vacuum_database() -> bool:
-    """Exécute un VACUUM SQLite sécurisé en mode autocommit (isolation_level=None)
-    pour défragmenter la base de données et libérer l'espace disque après les purges."""
-    try:
-        # SQLite exige isolation_level=None pour exécuter VACUUM sans transaction ouverte
-        conn = sqlite3.connect(DB_PATH, timeout=120.0, isolation_level=None)
-        conn.execute("VACUUM;")
-        conn.close()
-        logger.info("Maintenance SQLite VACUUM exécutée avec succès (défragmentation terminée).")
-        return True
-    except Exception as e:
-        logger.error(f"Erreur lors de l'exécution du VACUUM SQLite: {e}")
-        return False
-
-
-# -------------------------------------------------------------
-# GESTION DES ENTITÉS ET ALIAS STRATÉGIQUES (FLASHTEXT) - AXE 5
-# -------------------------------------------------------------
-
-def get_entity_aliases() -> list:
-    """Retourne la liste des entités et alias stratégiques."""
+def get_entity_aliases() -> List[Dict[str, Any]]:
     with get_db_connection() as conn:
         rows = conn.execute("""
-            SELECT id, canonical_name, alias, category, color, created_at
+            SELECT id, canonical_name, alias, category, color, entity_role, description, created_at
             FROM entity_aliases
             ORDER BY category ASC, canonical_name ASC, alias ASC
         """).fetchall()
         return [dict(r) for r in rows]
 
 
-def add_entity_alias(canonical_name: str, alias: str, category: str = "Faction", color: str = "#ef4444") -> dict:
-    """Enregistre un nouvel alias stratégique."""
+def add_entity_alias(
+    canonical_name: str,
+    alias: str,
+    category: str = "Faction",
+    color: str = "#ef4444",
+    entity_role: str = "",
+    description: str = "",
+) -> Dict[str, Any]:
+    """Ajoute ou met à jour un alias stratégique via ON CONFLICT DO UPDATE (préserve ID et created_at)."""
+    clean_canon = canonical_name.strip()
+    clean_alias = alias.strip()
+    clean_cat = category.strip() or "Faction"
+    clean_col = sanitize_hex_color(color, "#ef4444")
+
     with get_db_connection() as conn:
         cursor = conn.cursor()
-        cursor.execute("""
-            INSERT OR REPLACE INTO entity_aliases (canonical_name, alias, category, color)
-            VALUES (?, ?, ?, ?)
-        """, (canonical_name.strip(), alias.strip(), category.strip(), color))
-        new_id = cursor.lastrowid
+        cursor.execute(
+            """
+            INSERT INTO entity_aliases (canonical_name, alias, category, color, entity_role, description)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(alias) DO UPDATE SET
+                canonical_name = excluded.canonical_name,
+                category = excluded.category,
+                color = excluded.color,
+                entity_role = CASE WHEN excluded.entity_role != '' THEN excluded.entity_role ELSE entity_aliases.entity_role END,
+                description = CASE WHEN excluded.description != '' THEN excluded.description ELSE entity_aliases.description END
+            """,
+            (clean_canon, clean_alias, clean_cat, clean_col, entity_role.strip(), description.strip()),
+        )
+        row = conn.execute(
+            "SELECT id, canonical_name, alias, category, color, entity_role, description FROM entity_aliases WHERE alias = ?",
+            (clean_alias,),
+        ).fetchone()
         conn.commit()
-        return {
-            "id": new_id,
-            "canonical_name": canonical_name.strip(),
-            "alias": alias.strip(),
-            "category": category.strip(),
-            "color": color
-        }
+        return dict(row)
 
 
 def delete_entity_alias(alias_id: int) -> bool:
-    """Supprime un alias d'entité stratégique par son ID."""
     with get_db_connection() as conn:
         cursor = conn.cursor()
         cursor.execute("DELETE FROM entity_aliases WHERE id = ?", (alias_id,))
@@ -1010,35 +1394,42 @@ def delete_entity_alias(alias_id: int) -> bool:
 
 
 # -------------------------------------------------------------
-# REVUE DE PRESSE SDAT : BROUILLON & ARCHIVAGE (PHASE V5)
+# REVUE DE PRESSE SDAT : BROUILLON & ARCHIVAGE
 # -------------------------------------------------------------
 
-def save_bulletin_draft(edition: str = "matin", period_filter: str = "all", density_mode: str = "complet", chief_note: str = "") -> dict:
-    """Enregistre ou met à jour les paramètres du brouillon de travail de la revue de presse (Chef de quart)."""
+def save_bulletin_draft(
+    edition: str = "Matinée",
+    period_filter: str = "all",
+    density_mode: str = "complet",
+    chief_note: str = "",
+) -> Dict[str, Any]:
+    now_iso = utc_now_iso()
     with get_db_connection() as conn:
-        cursor = conn.cursor()
-        cursor.execute("""
+        conn.execute(
+            """
             INSERT INTO bulletin_drafts (id, edition, period_filter, density_mode, chief_note, updated_at)
-            VALUES (1, ?, ?, ?, ?, datetime('now'))
+            VALUES (1, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 edition = excluded.edition,
                 period_filter = excluded.period_filter,
                 density_mode = excluded.density_mode,
                 chief_note = excluded.chief_note,
-                updated_at = datetime('now');
-        """, (edition, period_filter, density_mode, chief_note))
+                updated_at = excluded.updated_at;
+            """,
+            (edition, period_filter, density_mode, chief_note, now_iso),
+        )
         conn.commit()
         return {
             "id": 1,
             "edition": edition,
             "period_filter": period_filter,
             "density_mode": density_mode,
-            "chief_note": chief_note
+            "chief_note": chief_note,
+            "updated_at": now_iso,
         }
 
 
-def get_bulletin_draft() -> dict:
-    """Récupère les paramètres du brouillon actuel de la revue de presse."""
+def get_bulletin_draft() -> Dict[str, Any]:
     with get_db_connection() as conn:
         row = conn.execute("""
             SELECT id, edition, period_filter, density_mode, chief_note, updated_at
@@ -1049,11 +1440,11 @@ def get_bulletin_draft() -> dict:
             return dict(row)
         return {
             "id": 1,
-            "edition": "matin",
+            "edition": "Matinée",
             "period_filter": "all",
             "density_mode": "complet",
             "chief_note": "",
-            "updated_at": None
+            "updated_at": None,
         }
 
 
@@ -1066,21 +1457,31 @@ def archive_bulletin_edition(
     chief_note: str,
     articles_count: int,
     snapshot_json: str,
-    docx_path: str = ""
-) -> dict:
-    """Archive de façon immuable une édition publiée de la Revue de Presse SDAT."""
+    docx_path: str = "",
+) -> Dict[str, Any]:
     with get_db_connection() as conn:
         cursor = conn.cursor()
-        cursor.execute("""
+        cursor.execute(
+            """
             INSERT INTO bulletin_editions (
                 ref_code, edition, edition_date, period_filter, density_mode,
                 chief_note, articles_count, snapshot_json, docx_path, created_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
-        """, (
-            ref_code, edition, edition_date, period_filter, density_mode,
-            chief_note, articles_count, snapshot_json, docx_path
-        ))
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                ref_code,
+                edition,
+                edition_date,
+                period_filter,
+                density_mode,
+                chief_note,
+                articles_count,
+                snapshot_json,
+                docx_path,
+                utc_now_iso(),
+            ),
+        )
         new_id = cursor.lastrowid
         conn.commit()
         return {
@@ -1092,50 +1493,50 @@ def archive_bulletin_edition(
             "density_mode": density_mode,
             "chief_note": chief_note,
             "articles_count": articles_count,
-            "docx_path": docx_path
+            "docx_path": docx_path,
         }
 
 
-def get_archived_bulletins(limit: int = 50) -> list:
-    """Retourne la liste des revues de presse archivées (sans le lourd snapshot_json pour la vitesse)."""
+def get_archived_bulletins(limit: int = 50) -> List[Dict[str, Any]]:
     with get_db_connection() as conn:
-        rows = conn.execute("""
+        rows = conn.execute(
+            """
             SELECT id, ref_code, edition, edition_date, period_filter, density_mode,
                    chief_note, articles_count, docx_path, created_at
             FROM bulletin_editions
             ORDER BY id DESC
             LIMIT ?
-        """, (limit,)).fetchall()
+            """,
+            (limit,),
+        ).fetchall()
         return [dict(r) for r in rows]
 
 
-def get_archived_bulletin_by_id(edition_id: int) -> Optional[dict]:
-    """Récupère une revue de presse archivée complète par son ID, y compris son snapshot_json."""
+def get_archived_bulletin_by_id(edition_id: int) -> Optional[Dict[str, Any]]:
     with get_db_connection() as conn:
-        row = conn.execute("""
+        row = conn.execute(
+            """
             SELECT id, ref_code, edition, edition_date, period_filter, density_mode,
                    chief_note, articles_count, snapshot_json, docx_path, created_at
             FROM bulletin_editions
             WHERE id = ?
-        """, (edition_id,)).fetchone()
-        if row:
-            return dict(row)
-        return None
+            """,
+            (edition_id,),
+        ).fetchone()
+        return dict(row) if row else None
 
 
 def delete_archived_bulletin(edition_id: int) -> bool:
-    """Supprime une archive de revue de presse et son fichier .docx associé le cas échéant."""
     archive = get_archived_bulletin_by_id(edition_id)
     if not archive:
         return False
 
     docx_path = archive.get("docx_path")
-    if docx_path and os.path.exists(docx_path):
+    if docx_path and os.path.isfile(docx_path):
         try:
             os.remove(docx_path)
-            logger.info(f"Fichier docx archivé supprimé : {docx_path}")
-        except Exception as e:
-            logger.warning(f"Impossible de supprimer le fichier docx archivé {docx_path}: {e}")
+        except OSError as exc:
+            logger.warning(f"Impossible de supprimer le fichier docx archivé {docx_path}: {exc}")
 
     with get_db_connection() as conn:
         cursor = conn.cursor()
@@ -1144,4 +1545,70 @@ def delete_archived_bulletin(edition_id: int) -> bool:
         return cursor.rowcount > 0
 
 
+# -------------------------------------------------------------
+# PARAMÈTRES APPLICATIFS PERSISTÉS (IA HYBRIDE, DIGEST, ETC.)
+# -------------------------------------------------------------
 
+def get_app_setting(key: str, default: Any = None) -> Any:
+    with get_db_connection() as conn:
+        row = conn.execute("SELECT value_json FROM app_settings WHERE key = ?", (key,)).fetchone()
+        if not row:
+            return default
+        try:
+            return json.loads(row["value_json"])
+        except Exception:
+            return default
+
+
+def set_app_setting(key: str, value: Any) -> None:
+    payload = json.dumps(value, ensure_ascii=False)
+    now_iso = utc_now_iso()
+    with get_db_connection() as conn:
+        conn.execute(
+            """
+            INSERT INTO app_settings (key, value_json, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at
+            """,
+            (key, payload, now_iso),
+        )
+        conn.commit()
+
+
+# -------------------------------------------------------------
+# JOURNAL D'AUDIT & TRAÇABILITÉ SDAT (V6.1)
+# -------------------------------------------------------------
+
+def record_audit_event(
+    actor: str,
+    role: str,
+    action: str,
+    target_type: str,
+    target_id: Any,
+    detail: str = "",
+) -> None:
+    clean_actor = (actor or "Analyste SDAT").strip()[:80]
+    clean_role = role if role in ("analyst", "chief", "system") else "analyst"
+    with get_db_connection() as conn:
+        conn.execute(
+            """
+            INSERT INTO audit_log (actor, role, action, target_type, target_id, detail, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (clean_actor, clean_role, action[:60], target_type[:40], str(target_id)[:60], (detail or "")[:400], utc_now_iso()),
+        )
+        conn.commit()
+
+
+def get_recent_audit_logs(limit: int = 100) -> List[Dict[str, Any]]:
+    with get_db_connection() as conn:
+        rows = conn.execute(
+            """
+            SELECT id, actor, role, action, target_type, target_id, detail, created_at
+            FROM audit_log
+            ORDER BY id DESC
+            LIMIT ?
+            """,
+            (max(1, min(limit, 500)),),
+        ).fetchall()
+    return [dict(r) for r in rows]

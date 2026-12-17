@@ -1,1550 +1,918 @@
 """
-Module de génération officiel de la « Revue de Presse SDAT » (Axe 7).
-Prend en charge :
-1. L'export au format Word (.docx) normé avec python-docx
-2. L'aperçu et l'export PDF (via vue d'impression A4 haute fidélité Jinja2)
+Moteur de Production de la Revue de Presse Officielle SDAT (OpenVeille V6).
+Améliorations V6 :
+- Rendu HTML A4 via de vrais templates Jinja2 (`autoescape=True`) -> 0 faille XSS, 0 `&bull;` échappé, CSS propre
+- Bouton Word sur aperçu d'archive pointant correctement vers `/api/bulletin/archives/{id}/docx`
+- Filtrage strict `is_bookmarked = 1` (les articles désétoilés quittent immédiatement la revue)
+- Cotation OTAN STANAG 2022 unifiée (`A1..F6`)
+- Vérificateur Qualité pré-export (`evaluate_bulletin_quality`)
+- Comparateur d'éditions archivées (`compare_archived_bulletins`)
+- Export Word `.docx` amélioré : ordre cohérent sommaire/corps, hauteur d'image bornée, liens propres
 """
 
-import html as html_lib
 import io
-import os
 import json
 import logging
+import os
+import re
+import urllib.parse
+from collections import Counter
 from datetime import datetime, timezone
-from typing import List, Dict, Any, Optional
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
 
-import docx
-from docx.shared import Inches, Pt, RGBColor
-from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx import Document
 from docx.enum.table import WD_TABLE_ALIGNMENT
+from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement, parse_xml
 from docx.oxml.ns import nsdecls, qn
+from docx.shared import Inches, Pt, RGBColor
+from jinja2 import Environment, FileSystemLoader, select_autoescape
+from PIL import Image
 
-from app.database import get_db_connection
+from app.core.config import get_settings
+from app.core.security import normalize_nato_score, sanitize_hex_color, sanitize_safe_href
+from app.database import get_db_connection, utc_offset_iso
+from app.services.clustering import extract_semantic_tokens
 
 logger = logging.getLogger("openveille.bulletin")
 
-MEDIA_DIR = os.environ.get("MEDIA_DIR", "/root/veille/data/media")
+TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
+_jinja_env = Environment(
+    loader=FileSystemLoader(str(TEMPLATES_DIR)),
+    autoescape=select_autoescape(["html", "xml"]),
+)
 
-# Les 5 Théâtres / Rubriques officielles de la SDAT (Correction 2)
-SDAT_RUBRIQUES = [
-    "DJIBOUTI & SÛRETÉ NATIONALE",
-    "SOMALIE & CORNE DE L'AFRIQUE",
-    "ÉTHIOPIE & DIPLOMATIE RÉGIONALE",
-    "YÉMEN & MER ROUGE / BAB-EL-MANDEB",
-    "ACTUALITÉ INTERNATIONALE & TERRORISME"
+SDAT_RUBRIQUES: List[str] = [
+    "I. SITUATION SÉCURITAIRE & OPÉRATIONS",
+    "II. CORRIDOR MER ROUGE & SÉCURITÉ MARITIME",
+    "III. DIPLOMATIE, IGAD & RELATIONS BILATÉRALES",
+    "IV. ÉCONOMIE, PORTS & INFRASTRUCTURES STRATÉGIQUES",
+    "V. VEILLE RÉGIONALE & SIGNAUX FAIBLES",
 ]
 
-SOURCE_TYPE_LABELS = {
-    "officiel": "🏛️ Source Officielle / Étatique",
-    "agence": "📡 Agence de Presse",
-    "presse_indep": "📰 Presse Indépendante",
-    "partisan_propagande": "⚠️ Source Partisane / Propagande",
-    "osint_terrain": "🕵️ Renseignement / OSINT Terrain"
+SDAT_RUBRIQUES_SHORT: Dict[str, str] = {
+    SDAT_RUBRIQUES[0]: "I. Sécurité & Opérations",
+    SDAT_RUBRIQUES[1]: "II. Mer Rouge & Corridor",
+    SDAT_RUBRIQUES[2]: "III. Diplomatie & IGAD",
+    SDAT_RUBRIQUES[3]: "IV. Économie & Ports",
+    SDAT_RUBRIQUES[4]: "V. Veille & Signaux Faibles",
+}
+
+NATO_SOURCE_CODES = {
+    "A": "A — Source complètement fiable",
+    "B": "B — Source habituellement fiable",
+    "C": "C — Source assez fiable",
+    "D": "D — Source habituellement peu fiable",
+    "E": "E — Source non fiable",
+    "F": "F — Fiabilité non évaluable",
+}
+
+NATO_INFO_CODES = {
+    "1": "1 — Information confirmée",
+    "2": "2 — Information probablement vraie",
+    "3": "3 — Information possiblement vraie",
+    "4": "4 — Information douteuse",
+    "5": "5 — Information improbable",
+    "6": "6 — Véracité non évaluable",
 }
 
 
-def is_valid_http_image_url(url: Optional[str]) -> bool:
-    """Vérifie si une URL distante est saine, bien formée et exempte de scripts ou retours chariot."""
-    if not url or not isinstance(url, str):
-        return False
-    u = url.strip()
-    return (
-        u.startswith(("http://", "https://"))
-        and "\n" not in u
-        and "\r" not in u
-        and "<" not in u
-        and ">" not in u
-        and '"' not in u
-        and len(u) < 1500
-    )
+def format_edition_label(edition: str) -> str:
+    """Corrige les libellés d'édition ('matin' -> 'Édition Matinale', etc.)."""
+    key = (edition or "Matinée").strip().lower()
+    mapping = {
+        "matin": "Édition Matinale",
+        "matinée": "Édition Matinale",
+        "matinale": "Édition Matinale",
+        "midi": "Édition de Mi-Journée",
+        "mi-journée": "Édition de Mi-Journée",
+        "soir": "Édition du Soir",
+        "soirée": "Édition du Soir",
+        "flash": "Édition Spéciale Flash",
+        "spéciale": "Édition Spéciale",
+        "speciale": "Édition Spéciale",
+        "hebdo": "Synthèse Hebdomadaire",
+    }
+    return mapping.get(key, f"Édition {edition.strip()}")
 
 
-def get_article_local_image_url(local_img: Optional[str]) -> Optional[str]:
-    """Résout le chemin d'image locale vers l'URL web /media/... si le binaire existe et est valide."""
-    if not local_img or not isinstance(local_img, str):
+def auto_classify_rubrique(title: str, content: str = "", keyword_term: str = "") -> str:
+    """Détermine automatiquement la rubrique SDAT la plus pertinente."""
+    text = f"{title or ''} {keyword_term or ''} {(content or '')[:500]}".lower()
+    if any(k in text for k in ("al-shabaab", "al-chabab", "attentat", "frappe", "attaque", "terroris", "armée", "militaire", "combats", "fano", "tplf", "ola", "embuscade", "raid", "missile", "drone", "aqpa")):
+        return SDAT_RUBRIQUES[0]
+    if any(k in text for k in ("bab-el-mandeb", "mer rouge", "red sea", "houthi", "ansar allah", "aspides", "golfe d'aden", "hodeïda", "hodeidah")):
+        return SDAT_RUBRIQUES[1]
+    if any(k in text for k in ("igad", "union africaine", "african union", "diplomat", "sommet", "ministre", "président", "accord", "ambassade", "onu", "aussom", "guelleh", "abiy", "afwerki")):
+        return SDAT_RUBRIQUES[2]
+    if any(k in text for k in ("port", "doraleh", "berbera", "assab", "damerjog", "dpfza", "sgtd", "économie", "fmi", "commerce", "rail", "corridor", "gerd", "énergie", "banque")):
+        return SDAT_RUBRIQUES[3]
+    return SDAT_RUBRIQUES[4]
+
+
+def decode_nato_score(code: Optional[str]) -> Optional[Dict[str, str]]:
+    clean = normalize_nato_score(code)
+    if len(clean) != 2:
         return None
-    filename = os.path.basename(local_img.strip())
-    abs_path = os.path.join(MEDIA_DIR, filename)
-    if os.path.exists(abs_path) and os.path.getsize(abs_path) > 500:
-        return f"/media/{filename}"
+    return {
+        "code": clean,
+        "source_desc": NATO_SOURCE_CODES.get(clean[0], clean[0]),
+        "info_desc": NATO_INFO_CODES.get(clean[1], clean[1]),
+    }
+
+
+def _format_published_display(iso_str: str) -> str:
+    if not iso_str:
+        return ""
+    try:
+        dt = datetime.fromisoformat(iso_str.replace("Z", "+00:00"))
+        return dt.strftime("%d/%m/%Y à %H:%M UTC")
+    except Exception:
+        return iso_str[:16]
+
+
+def _resolve_local_jpeg_abs_path(local_image_path: Optional[str]) -> Optional[str]:
+    if not local_image_path:
+        return None
+    fname = os.path.basename(local_image_path)
+    abs_path = os.path.join(get_settings().media_dir, fname)
+    if os.path.isfile(abs_path) and os.path.getsize(abs_path) > 500:
+        return abs_path
     return None
 
 
-def safe_html_url(url: Optional[str]) -> str:
-    """Garantit qu'une URL est saine contre les injections javascript: et caractères spéciaux."""
-    if not url or not isinstance(url, str):
-        return "#"
-    clean = url.strip()
-    if clean.startswith(("http://", "https://", "/media/")):
-        return html_lib.escape(clean, quote=True)
-    return "#"
-
-
-def normalize_rubrique(name: Optional[str], keyword_term: Optional[str] = None) -> str:
-    """Normalise la rubrique d'un article vers l'un des 5 théâtres officiels."""
-    if name:
-        clean = name.strip().upper()
-        for rub in SDAT_RUBRIQUES:
-            if rub.upper() in clean or clean in rub.upper():
-                return rub
-        if "DJIBOUTI" in clean:
-            return "DJIBOUTI & SÛRETÉ NATIONALE"
-        if "SOMAL" in clean:
-            return "SOMALIE & CORNE DE L'AFRIQUE"
-        if "ÉTHIOP" in clean or "ETHIOP" in clean or "TIGR" in clean:
-            return "ÉTHIOPIE & DIPLOMATIE RÉGIONALE"
-        if "YÉMEN" in clean or "YEMEN" in clean or "MER ROUGE" in clean or "HOUTHI" in clean:
-            return "YÉMEN & MER ROUGE / BAB-EL-MANDEB"
-        if "INTERNATION" in clean or "TERRORISME" in clean or "SÉCURITÉ" in clean:
-            return "ACTUALITÉ INTERNATIONALE & TERRORISME"
-
-    if keyword_term:
-        kw = keyword_term.strip().lower()
-        if "djibouti" in kw:
-            return "DJIBOUTI & SÛRETÉ NATIONALE"
-        if "somali" in kw:
-            return "SOMALIE & CORNE DE L'AFRIQUE"
-        if "éthiopie" in kw or "ethiopie" in kw:
-            return "ÉTHIOPIE & DIPLOMATIE RÉGIONALE"
-        if "yémen" in kw or "yemen" in kw or "mer rouge" in kw or "houthi" in kw:
-            return "YÉMEN & MER ROUGE / BAB-EL-MANDEB"
-
-    return "ACTUALITÉ INTERNATIONALE & TERRORISME"
-
-
-def set_cell_background(cell, hex_color: str):
-    """Applique une couleur d'arrière-plan à une cellule de tableau Word."""
-    clean_hex = hex_color.replace("#", "").upper()
-    shading = parse_xml(f'<w:shd {nsdecls("w")} w:fill="{clean_hex}"/>')
-    cell._tc.get_or_add_tcPr().append(shading)
-
-
-def set_cell_margins(cell, top=100, bottom=100, left=140, right=140):
-    """Définit les marges internes (padding) d'une cellule Word en dxa."""
-    tcPr = cell._tc.get_or_add_tcPr()
-    tcMar = OxmlElement('w:tcMar')
-    for m, val in (('top', top), ('bottom', bottom), ('left', left), ('right', right)):
-        node = OxmlElement(f'w:{m}')
-        node.set(qn('w:w'), str(val))
-        node.set(qn('w:type'), 'dxa')
-        tcMar.append(node)
-    tcPr.append(tcMar)
-
-
-def get_starred_articles_for_bulletin(period_filter: str = "all", include_excluded: bool = False) -> List[Dict[str, Any]]:
-    """
-    Récupère les articles pour le bulletin SDAT selon le filtre temporel.
-    Gère les surcharges (titre, résumé, inclusion), la détection de doublons/recoupements,
-    les cotations OTAN, tags et indicateurs de préparation.
-    """
-    period_clauses = {
-        "12h": "AND (a.published_at >= datetime('now', '-12 hours') OR a.created_at >= datetime('now', '-12 hours'))",
-        "24h": "AND (a.published_at >= datetime('now', '-24 hours') OR a.created_at >= datetime('now', '-24 hours'))",
-        "7d": "AND (a.published_at >= datetime('now', '-7 days') OR a.created_at >= datetime('now', '-7 days'))",
-        "all": ""
-    }
-    period_sql = period_clauses.get(period_filter, "")
-
-    included_sql = ""
-    if not include_excluded:
-        included_sql = "AND (a.bulletin_included = 1 OR a.bulletin_included IS NULL)"
-
-    query = f"""
-        SELECT 
-            a.id, a.title, a.title_fr,
-            a.url, a.source_name, COALESCE(s.source_type, 'presse_indep') as source_type,
-            a.published_at, a.summary, a.content_clean, a.content_fr,
-            a.translation_status,
-            a.image_url, a.local_image_path, a.is_sanctuarized,
-            a.keyword_term, a.sdat_rubrique, a.bulletin_order,
-            COALESCE(a.bulletin_included, 1) as bulletin_included,
-            a.bulletin_title_override, a.bulletin_summary_override,
-            a.detected_entities_json,
-            COALESCE(a.analyst_note, '') as analyst_note,
-            COALESCE(a.reliability_score, '') as reliability_score,
-            COALESCE(a.engine, 'google') as engine,
-            a.canonical_hash, a.created_at
-        FROM articles a
-        LEFT JOIN sources s ON a.source_id = s.id
-        WHERE (a.is_bookmarked = 1 OR (a.sdat_rubrique IS NOT NULL AND a.sdat_rubrique != ''))
-        {included_sql}
-        {period_sql}
-        ORDER BY a.bulletin_order ASC, a.published_at DESC
-    """
-    with get_db_connection() as conn:
-        rows = conn.execute(query).fetchall()
-        if not rows:
-            return []
-
-        article_ids = [r["id"] for r in rows]
-        placeholders = ",".join("?" * len(article_ids))
-        tags_rows = conn.execute(f"""
-            SELECT at.article_id, t.name, t.color
-            FROM article_tags at
-            JOIN tags t ON at.tag_id = t.id
-            WHERE at.article_id IN ({placeholders})
-        """, article_ids).fetchall()
-
-        tags_by_art: Dict[int, List[Dict[str, str]]] = {}
-        for tr in tags_rows:
-            aid = tr["article_id"]
-            if aid not in tags_by_art:
-                tags_by_art[aid] = []
-            tags_by_art[aid].append({"name": tr["name"], "color": tr["color"]})
-
-        articles = []
-        for r in rows:
-            art = dict(r)
-            # Priorisation des surcharges éditoriales
-            t_override = (art.get("bulletin_title_override") or "").strip()
-            if t_override:
-                art["display_title"] = t_override
-            elif art.get("title_fr"):
-                art["display_title"] = art["title_fr"].strip()
-            else:
-                art["display_title"] = (art.get("title") or "").strip()
-
-            s_override = (art.get("bulletin_summary_override") or "").strip()
-            if s_override:
-                art["display_content"] = s_override
-            elif art.get("content_fr"):
-                art["display_content"] = art["content_fr"].strip()
-            elif art.get("content_clean"):
-                art["display_content"] = art["content_clean"].strip()
-            else:
-                art["display_content"] = (art.get("summary") or "").strip()
-
-            art["sdat_rubrique"] = normalize_rubrique(art.get("sdat_rubrique"), art.get("keyword_term"))
-
-            # Tags et drapeaux de priorité
-            art_tags = tags_by_art.get(art["id"], [])
-            art["tags"] = art_tags
-            rel_score = (art.get("reliability_score") or "").upper().strip()
-            art["is_priority"] = (
-                any(t["name"] == "Prioritaire" for t in art_tags)
-                or rel_score in ("A1", "A2", "B1", "B2")
-            )
-            art["is_maritime"] = any(t["name"] == "Sécurité Maritime" for t in art_tags)
-
-            # Indicateurs de préparation qualité (1-clic)
-            clean_len = len((art.get("content_clean") or "").strip())
-            art["has_fulltext"] = clean_len >= 200
-            art["is_translated"] = (
-                art.get("translation_status") in ("translated", "already_fr")
-                or bool((art.get("title_fr") or "").strip() or (art.get("content_fr") or "").strip())
-            )
-            local_img = art.get("local_image_path")
-            if local_img:
-                abs_img = os.path.join(MEDIA_DIR, os.path.basename(local_img))
-                art["has_local_jpeg"] = os.path.exists(abs_img) and os.path.getsize(abs_img) > 500
-            else:
-                art["has_local_jpeg"] = False
-
-            art["duplicate_warning_with"] = None
-            art["corroborated_sources"] = []
-            articles.append(art)
-
-        # Détection de doublons et recoupements multi-sources
-        import re
-        def get_words(text):
-            return set(re.findall(r'\b[a-zA-ZÀ-ÿ0-9]{4,}\b', text.lower()))
-
-        for i, a1 in enumerate(articles):
-            words1 = get_words(a1["display_title"])
-            for j, a2 in enumerate(articles):
-                if i == j:
-                    continue
-                c1 = (a1.get("canonical_hash") or "").strip()
-                c2 = (a2.get("canonical_hash") or "").strip()
-                is_dup = False
-                if c1 and c2 and c1 == c2:
-                    is_dup = True
-                else:
-                    words2 = get_words(a2["display_title"])
-                    if words1 and words2:
-                        inter = len(words1 & words2)
-                        union = len(words1 | words2)
-                        if union > 0 and (inter / union) >= 0.5:
-                            is_dup = True
-
-                if is_dup:
-                    if not a1["duplicate_warning_with"]:
-                        a1["duplicate_warning_with"] = f"#{a2['id']} — {a2['display_title'][:55]}"
-                    if a2["source_name"] not in a1["corroborated_sources"] and a2["source_name"] != a1["source_name"]:
-                        a1["corroborated_sources"].append(a2["source_name"])
-
-        return articles
-
-
-def generate_sdat_bulletin_docx(
-    edition: str = "Matinée",
-    custom_date: Optional[str] = None,
+def get_starred_articles_for_bulletin(
     period_filter: str = "all",
-    density_mode: str = "complet",
-    chief_note: str = "",
-    articles_list: Optional[List[Dict[str, Any]]] = None,
-    ref_code: Optional[str] = None
-) -> bytes:
+    included_only: bool = False,
+    validated_only: bool = False,
+) -> List[Dict[str, Any]]:
     """
-    Génère le document Word (.docx) officiel de la Revue de Presse SDAT.
-    Intègre les en-têtes républicains, la mise en page normée,
-    les photos sanctuarisées en JPEG pur (taille stricte 5.4 pouces, sans QR Code),
-    le tableau sommaire exécutif, le chapeau du chef de quart et les alertes.
+    Récupère les dépêches étoilées (`is_bookmarked = 1`) pour la Revue de Presse SDAT.
+    Corrige définitivement le bug V5 des articles désétoilés restant coincés dans le bulletin,
+    et utilise des bornes ISO-8601 UTC homogènes.
     """
-    doc = docx.Document()
+    clauses = ["a.is_bookmarked = 1"]
+    params: List[Any] = []
 
-    # Définition des marges (2.0 cm)
-    for section in doc.sections:
-        section.top_margin = Inches(0.8)
-        section.bottom_margin = Inches(0.8)
-        section.left_margin = Inches(0.8)
-        section.right_margin = Inches(0.8)
+    pf = (period_filter or "all").lower()
+    if pf == "12h":
+        clauses.append("a.published_at >= ?")
+        params.append(utc_offset_iso(hours=12))
+    elif pf == "24h":
+        clauses.append("a.published_at >= ?")
+        params.append(utc_offset_iso(hours=24))
+    elif pf == "48h":
+        clauses.append("a.published_at >= ?")
+        params.append(utc_offset_iso(hours=48))
+    elif pf == "7d":
+        clauses.append("a.published_at >= ?")
+        params.append(utc_offset_iso(days=7))
 
-    date_str = custom_date or datetime.now(timezone.utc).strftime("%d/%m/%Y")
-    date_slug = datetime.now(timezone.utc).strftime("%Y%m%d")
-    code_ref = ref_code or f"SDAT-RP-{date_slug}-{edition.upper().replace(' ', '')}"
+    if included_only:
+        clauses.append("COALESCE(a.bulletin_included, 1) = 1")
+    if validated_only:
+        clauses.append("a.workflow_status = 'validated'")
 
-    # 0. Bandeau de classification confidentielle
-    class_p = doc.add_paragraph()
-    class_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    class_p.paragraph_format.space_before = Pt(0)
-    class_p.paragraph_format.space_after = Pt(8)
-    class_run = class_p.add_run("CONFIDENTIEL POLICE NATIONALE — DIFFUSION RESTREINTE SDAT")
-    class_run.font.name = "Arial"
-    class_run.font.size = Pt(9)
-    class_run.font.bold = True
-    class_run.font.color.rgb = RGBColor(185, 28, 28)
+    where_sql = " AND ".join(clauses)
 
-    # 1. En-tête réglementaire SDAT
-    header_p = doc.add_paragraph()
-    header_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    header_p.paragraph_format.space_after = Pt(2)
+    with get_db_connection() as conn:
+        rows = conn.execute(
+            f"""
+            SELECT a.id, a.title, a.title_fr, a.url, a.source_name, a.published_at,
+                   a.summary, a.content_clean, a.content_fr, a.image_url, a.local_image_path,
+                   a.is_sanctuarized, a.translation_status, a.keyword_term, a.engine,
+                   a.sdat_rubrique, a.bulletin_order, a.analyst_note, a.reliability_score,
+                   a.bulletin_title_override, a.bulletin_summary_override,
+                   COALESCE(a.bulletin_included, 1) AS bulletin_included,
+                   a.detected_entities_json, a.ai_cluster_id, a.ai_summary,
+                   COALESCE(a.workflow_status, 'raw') AS workflow_status,
+                   COALESCE(a.proposed_by, '') AS proposed_by,
+                   COALESCE(a.validated_by, '') AS validated_by
+            FROM articles a
+            WHERE {where_sql}
+            ORDER BY COALESCE(a.bulletin_order, 0) ASC, a.published_at DESC
+            """,
+            params,
+        ).fetchall()
 
-    run_rep = header_p.add_run("RÉPUBLIQUE DE DJIBOUTI\n")
-    run_rep.font.name = "Arial"
-    run_rep.font.size = Pt(11)
-    run_rep.font.bold = True
-    run_rep.font.color.rgb = RGBColor(15, 23, 42)
+        art_ids = [r["id"] for r in rows]
+        tags_by_art: Dict[int, List[Dict[str, Any]]] = {}
+        if art_ids:
+            ph = ",".join("?" for _ in art_ids)
+            t_rows = conn.execute(
+                f"""
+                SELECT at.article_id, t.name, t.color
+                FROM article_tags at
+                JOIN tags t ON at.tag_id = t.id
+                WHERE at.article_id IN ({ph})
+                """,
+                art_ids,
+            ).fetchall()
+            for tr in t_rows:
+                tags_by_art.setdefault(tr["article_id"], []).append({"name": tr["name"], "color": tr["color"]})
 
-    run_pol = header_p.add_run("DIRECTION GÉNÉRALE DE LA POLICE NATIONALE\n")
-    run_pol.font.name = "Arial"
-    run_pol.font.size = Pt(10)
-    run_pol.font.bold = True
-    run_pol.font.color.rgb = RGBColor(30, 41, 59)
+    articles: List[Dict[str, Any]] = []
+    for r in rows:
+        art = dict(r)
+        display_title = (art.get("bulletin_title_override") or art.get("title_fr") or art.get("title") or "").strip()
+        raw_body = (
+            art.get("bulletin_summary_override")
+            or art.get("content_fr")
+            or art.get("content_clean")
+            or art.get("summary")
+            or ""
+        ).strip()
 
-    run_sdat = header_p.add_run("SOUS-DIRECTION ANTI-TERRORISTE (SDAT)\n")
-    run_sdat.font.name = "Arial"
-    run_sdat.font.size = Pt(12)
-    run_sdat.font.bold = True
-    run_sdat.font.color.rgb = RGBColor(30, 58, 138)
+        rubrique = art.get("sdat_rubrique")
+        if rubrique not in SDAT_RUBRIQUES:
+            rubrique = auto_classify_rubrique(display_title, raw_body, art.get("keyword_term") or "")
 
-    run_cell = header_p.add_run("CELLULE DE VEILLE NUMÉRIQUE & STRATÉGIQUE")
-    run_cell.font.name = "Arial"
-    run_cell.font.size = Pt(9.5)
-    run_cell.font.bold = True
-    run_cell.font.color.rgb = RGBColor(100, 116, 139)
+        nato = normalize_nato_score(art.get("reliability_score"))
+        tags = tags_by_art.get(art["id"], [])
+        tag_names_lower = {t["name"].lower() for t in tags}
+        has_local_jpeg = _resolve_local_jpeg_abs_path(art.get("local_image_path")) is not None
 
-    # 2. Titre officiel du Bulletin
-    title_p = doc.add_paragraph()
-    title_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    title_p.paragraph_format.space_before = Pt(10)
-    title_p.paragraph_format.space_after = Pt(12)
+        art["display_title"] = display_title
+        art["display_content"] = raw_body
+        art["sdat_rubrique"] = rubrique
+        art["sdat_rubrique_short"] = SDAT_RUBRIQUES_SHORT.get(rubrique, rubrique)
+        art["reliability_score"] = nato
+        art["tags"] = tags
+        art["is_priority"] = bool(
+            {"prioritaire", "sécurité & défense", "sécurité maritime"}.intersection(tag_names_lower)
+        )
+        art["has_fulltext"] = len((art.get("content_clean") or art.get("content_fr") or "").strip()) >= 280
+        art["is_translated"] = art.get("translation_status") in ("completed", "french_native") or bool(art.get("title_fr"))
+        art["was_translated"] = art.get("translation_status") == "completed"
+        art["has_local_jpeg"] = has_local_jpeg
+        art["published_display"] = _format_published_display(art.get("published_at") or "")
+        art["safe_url"] = sanitize_safe_href(art.get("url"))
+        art["source_domain"] = urllib.parse.urlparse(art["safe_url"]).netloc or art.get("source_name") or ""
+        art["corroboration_sources"] = []
+        art["duplicate_warning"] = False
+        articles.append(art)
 
-    title_run = title_p.add_run(f"REVUE DE PRESSE DE LA {edition.upper()}\n")
-    title_run.font.name = "Arial"
-    title_run.font.size = Pt(15)
-    title_run.font.bold = True
-    title_run.font.color.rgb = RGBColor(15, 23, 42)
+    # Détection de doublons / corroboration au sein de la sélection (tokens pré-calculés une seule fois)
+    token_sets = [extract_semantic_tokens(a["display_title"]) for a in articles]
+    for i, a1 in enumerate(articles):
+        for j, a2 in enumerate(articles):
+            if i == j:
+                continue
+            same_cluster = bool(a1.get("ai_cluster_id") and a1["ai_cluster_id"] == a2.get("ai_cluster_id"))
+            overlap = len(token_sets[i].intersection(token_sets[j]))
+            if same_cluster or overlap >= 3:
+                a1["duplicate_warning"] = True
+                src2 = a2.get("source_name") or ""
+                if src2 and src2 != a1.get("source_name") and src2 not in a1["corroboration_sources"]:
+                    a1["corroboration_sources"].append(src2)
 
-    date_run = title_p.add_run(f"Édition du {date_str}  |  Réf : {code_ref}")
-    date_run.font.name = "Arial"
-    date_run.font.size = Pt(10)
-    date_run.font.italic = True
-    date_run.font.color.rgb = RGBColor(71, 85, 105)
+    return articles
 
-    # Récupération des articles
-    if articles_list is None:
-        articles = get_starred_articles_for_bulletin(period_filter=period_filter, include_excluded=False)
-    else:
-        articles = articles_list
 
-    if not articles:
-        empty_p = doc.add_paragraph("Aucune dépêche n'a été sélectionnée pour cette édition.")
-        empty_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-        bio = io.BytesIO()
-        doc.save(bio)
-        return bio.getvalue()
+def _group_and_number_articles(articles_input: List[Dict[str, Any]], density_mode: str = "complet") -> Tuple[List[Dict[str, Any]], List[Tuple[str, List[Dict[str, Any]]]]]:
+    """
+    Regroupe les dépêches selon l'ordre officiel des 5 `SDAT_RUBRIQUES` et assigne un numéro
+    séquentiel unique (`seq_num`) identique entre le Sommaire et le Corps (sans muter l'entrée).
+    """
+    max_paras = 2 if density_mode == "executif" else 6
+    by_rubrique: Dict[str, List[Dict[str, Any]]] = {r: [] for r in SDAT_RUBRIQUES}
 
-    # 2b. Encadré Point de situation du Chef de Quart (si renseigné)
-    if chief_note and chief_note.strip():
-        cn_table = doc.add_table(rows=1, cols=1)
-        cn_table.alignment = WD_TABLE_ALIGNMENT.CENTER
-        cn_cell = cn_table.rows[0].cells[0]
-        cn_cell.width = Inches(6.8)
-        set_cell_background(cn_cell, "F1F5F9")
-        set_cell_margins(cn_cell, top=140, bottom=140, left=180, right=180)
+    for raw in articles_input:
+        art = dict(raw)
+        rub = art.get("sdat_rubrique")
+        if rub not in by_rubrique:
+            rub = auto_classify_rubrique(art.get("display_title") or art.get("title") or "")
+            art["sdat_rubrique"] = rub
+        art["sdat_rubrique_short"] = SDAT_RUBRIQUES_SHORT.get(rub, rub)
 
-        cp = cn_cell.paragraphs[0]
-        cp.paragraph_format.space_after = Pt(4)
-        c_head = cp.add_run("🎙️ POINT DE SITUATION DU CHEF DE QUART\n")
-        c_head.font.name = "Arial"
-        c_head.font.size = Pt(10)
-        c_head.font.bold = True
-        c_head.font.color.rgb = RGBColor(30, 58, 138)
+        body = (art.get("display_content") or art.get("content_fr") or art.get("content_clean") or art.get("summary") or "").strip()
+        paras = [p.strip() for p in re.split(r"\n+", body) if p.strip()]
+        art["body_paragraphs"] = paras[:max_paras]
+        art["truncated_body"] = len(paras) > max_paras
 
-        c_body = cp.add_run(chief_note.strip())
-        c_body.font.name = "Arial"
-        c_body.font.size = Pt(9.5)
-        c_body.font.italic = True
-        c_body.font.color.rgb = RGBColor(15, 23, 42)
+        # Image HTML : priorité JPEG local validé, sinon image distante sûre
+        if _resolve_local_jpeg_abs_path(art.get("local_image_path")):
+            art["resolved_img_src"] = art["local_image_path"]
+        else:
+            cand = sanitize_safe_href(art.get("image_url"))
+            art["resolved_img_src"] = cand if cand != "#" else ""
 
-        doc.add_paragraph().paragraph_format.space_before = Pt(4)
+        art["safe_url"] = sanitize_safe_href(art.get("url"))
+        art["source_domain"] = urllib.parse.urlparse(art["safe_url"]).netloc or art.get("source_name") or ""
+        art["published_display"] = art.get("published_display") or _format_published_display(art.get("published_at") or "")
+        art["reliability_score"] = normalize_nato_score(art.get("reliability_score"))
+        by_rubrique[rub].append(art)
 
-    # 2c. Encadré Alertes & Signaux Prioritaires
-    alerts = [a for a in articles if a.get("is_priority") or a.get("is_maritime")]
-    if alerts:
-        al_table = doc.add_table(rows=1, cols=1)
-        al_table.alignment = WD_TABLE_ALIGNMENT.CENTER
-        al_cell = al_table.rows[0].cells[0]
-        al_cell.width = Inches(6.8)
-        set_cell_background(al_cell, "FEF2F2")
-        set_cell_margins(al_cell, top=120, bottom=120, left=180, right=180)
-
-        ap = al_cell.paragraphs[0]
-        ap.paragraph_format.space_after = Pt(3)
-        a_head = ap.add_run(f"🚨 ALERTES & SIGNAUX PRIORITAIRES ({len(alerts)})\n")
-        a_head.font.name = "Arial"
-        a_head.font.size = Pt(10)
-        a_head.font.bold = True
-        a_head.font.color.rgb = RGBColor(185, 28, 28)
-
-        for al in alerts:
-            al_rub = al.get("sdat_rubrique", "SDAT")
-            score_txt = f" [Cote {al['reliability_score']}]" if al.get("reliability_score") else ""
-            arun = ap.add_run(f"• [{al_rub}] {al['display_title']} ({al['source_name']}{score_txt})\n")
-            arun.font.name = "Arial"
-            arun.font.size = Pt(9)
-            arun.font.color.rgb = RGBColor(30, 41, 59)
-
-        doc.add_paragraph().paragraph_format.space_before = Pt(4)
-
-    # 2d. Tableau Sommaire Exécutif
-    somm_p = doc.add_paragraph()
-    somm_p.paragraph_format.space_before = Pt(6)
-    somm_p.paragraph_format.space_after = Pt(4)
-    somm_run = somm_p.add_run(f"TABLEAU SOMMAIRE EXÉCUTIF — {len(articles)} DÉPÊCHE(S) RETENUE(S)")
-    somm_run.font.name = "Arial"
-    somm_run.font.size = Pt(10.5)
-    somm_run.font.bold = True
-    somm_run.font.color.rgb = RGBColor(30, 58, 138)
-
-    table = doc.add_table(rows=1, cols=5)
-    table.alignment = WD_TABLE_ALIGNMENT.CENTER
-    table.autofit = False
-
-    headers = [("N°", Inches(0.4)), ("Théâtre", Inches(1.3)), ("Titre de la dépêche", Inches(2.7)), ("Source & Date", Inches(1.6)), ("Cote", Inches(0.7))]
-    hdr_cells = table.rows[0].cells
-    for idx, (title, width) in enumerate(headers):
-        hdr_cells[idx].width = width
-        set_cell_background(hdr_cells[idx], "1E3A8A")
-        set_cell_margins(hdr_cells[idx], top=80, bottom=80, left=80, right=80)
-        hp = hdr_cells[idx].paragraphs[0]
-        hp.alignment = WD_ALIGN_PARAGRAPH.CENTER if idx in (0, 4) else WD_ALIGN_PARAGRAPH.LEFT
-        hrun = hp.add_run(title)
-        hrun.font.name = "Arial"
-        hrun.font.size = Pt(8.5)
-        hrun.font.bold = True
-        hrun.font.color.rgb = RGBColor(255, 255, 255)
-
-    for i, a in enumerate(articles, 1):
-        row_cells = table.add_row().cells
-        bg_col = "F8FAFC" if i % 2 == 0 else "FFFFFF"
-        for idx, (title, width) in enumerate(headers):
-            row_cells[idx].width = width
-            set_cell_background(row_cells[idx], bg_col)
-            set_cell_margins(row_cells[idx], top=70, bottom=70, left=80, right=80)
-
-        # Col 0: N°
-        p0 = row_cells[0].paragraphs[0]
-        p0.alignment = WD_ALIGN_PARAGRAPH.CENTER
-        r0 = p0.add_run(str(i))
-        r0.font.name = "Arial"
-        r0.font.size = Pt(8)
-
-        # Col 1: Rubrique courte
-        p1 = row_cells[1].paragraphs[0]
-        rub_short = a.get("sdat_rubrique", "").split("&")[0].strip()
-        r1 = p1.add_run(rub_short[:22])
-        r1.font.name = "Arial"
-        r1.font.size = Pt(8)
-        r1.font.bold = True
-
-        # Col 2: Titre
-        p2 = row_cells[2].paragraphs[0]
-        t_trunc = a["display_title"][:75] + ("..." if len(a["display_title"]) > 75 else "")
-        r2 = p2.add_run(t_trunc)
-        r2.font.name = "Arial"
-        r2.font.size = Pt(8)
-
-        # Col 3: Source & Date
-        p3 = row_cells[3].paragraphs[0]
-        p_date = (a.get("published_at") or "")[:10]
-        r3 = p3.add_run(f"{a['source_name'][:18]}\n{p_date}")
-        r3.font.name = "Arial"
-        r3.font.size = Pt(7.5)
-        r3.font.color.rgb = RGBColor(100, 116, 139)
-
-        # Col 4: Cote
-        p4 = row_cells[4].paragraphs[0]
-        p4.alignment = WD_ALIGN_PARAGRAPH.CENTER
-        r4 = p4.add_run(a.get("reliability_score") or "—")
-        r4.font.name = "Arial"
-        r4.font.size = Pt(8)
-        r4.font.bold = True
-
-    doc.add_paragraph().paragraph_format.space_before = Pt(8)
-
-    # Regroupement par rubriques
-    rubriques_dict: Dict[str, List[Dict[str, Any]]] = {rub: [] for rub in SDAT_RUBRIQUES}
-    for art in articles:
-        if "sdat_rubrique" not in art or not art["sdat_rubrique"] or art["sdat_rubrique"] not in SDAT_RUBRIQUES:
-            art["sdat_rubrique"] = normalize_rubrique(art.get("sdat_rubrique"), art.get("keyword_term"))
-        if "display_title" not in art:
-            art["display_title"] = art.get("bulletin_title_override") or art.get("title_fr") or art.get("title", "")
-        if "source_name" not in art:
-            art["source_name"] = "Presse"
-        if "url" not in art:
-            art["url"] = "#"
-        rub = art["sdat_rubrique"]
-        if rub not in rubriques_dict:
-            rubriques_dict[rub] = []
-        rubriques_dict[rub].append(art)
-
-    # 3. Parcours des rubriques et dépêches détaillées
-    for rub_index, rub_name in enumerate(SDAT_RUBRIQUES, 1):
-        rub_articles = rubriques_dict.get(rub_name, [])
-        if not rub_articles:
+    ordered: List[Dict[str, Any]] = []
+    grouped: List[Tuple[str, List[Dict[str, Any]]]] = []
+    seq = 1
+    for rub in SDAT_RUBRIQUES:
+        items = by_rubrique[rub]
+        if not items:
             continue
+        for it in items:
+            it["seq_num"] = seq
+            seq += 1
+            ordered.append(it)
+        grouped.append((rub, items))
 
-        # Bandeau de rubrique
-        rub_p = doc.add_paragraph()
-        rub_p.paragraph_format.space_before = Pt(16)
-        rub_p.paragraph_format.space_after = Pt(8)
-        rub_p.paragraph_format.keep_with_next = True
+    return ordered, grouped
 
-        rub_run = rub_p.add_run(f"{rub_index}. {rub_name}")
-        rub_run.font.name = "Arial"
-        rub_run.font.size = Pt(13)
-        rub_run.font.bold = True
-        rub_run.font.color.rgb = RGBColor(30, 58, 138)
 
-        for art in rub_articles:
-            # Titre de la dépêche
-            art_title_p = doc.add_paragraph()
-            art_title_p.paragraph_format.space_before = Pt(8)
-            art_title_p.paragraph_format.space_after = Pt(2)
-            art_title_p.paragraph_format.keep_with_next = True
+def evaluate_bulletin_quality(period_filter: str = "all", validated_only: bool = False) -> Dict[str, Any]:
+    """
+    Vérificateur Qualité pré-export (Quality Gate SDAT V6.1).
+    Identifie avant clôture/archivage les anomalies corrigeables en 1 clic et le taux de validation Chef de Service.
+    """
+    articles = get_starred_articles_for_bulletin(
+        period_filter=period_filter, included_only=True, validated_only=validated_only
+    )
+    total = len(articles)
+    if total == 0:
+        return {
+            "total_included": 0,
+            "validated_count": 0,
+            "readiness_score": 0,
+            "status": "empty",
+            "checks": [
+                {"code": "EMPTY_SELECTION", "severity": "error", "message": "Aucune dépêche incluse dans la revue de presse.", "article_ids": []}
+            ],
+            "rubriques_coverage": {r: 0 for r in SDAT_RUBRIQUES},
+        }
 
-            bullet_run = art_title_p.add_run("▪ ")
-            bullet_run.font.bold = True
-            bullet_run.font.color.rgb = RGBColor(37, 99, 235)
+    missing_fulltext = [a["id"] for a in articles if not a["has_fulltext"]]
+    missing_translation = [a["id"] for a in articles if not a["is_translated"]]
+    missing_jpeg = [a["id"] for a in articles if not a["has_local_jpeg"] and a.get("image_url")]
+    missing_nato = [a["id"] for a in articles if not a["reliability_score"]]
+    missing_note = [a["id"] for a in articles if not (a.get("analyst_note") or "").strip()]
+    duplicates = [a["id"] for a in articles if a["duplicate_warning"]]
+    unvalidated = [a["id"] for a in articles if a.get("workflow_status") != "validated"]
+    validated_count = total - len(unvalidated)
 
-            t_run = art_title_p.add_run(art["display_title"])
-            t_run.font.name = "Arial"
-            t_run.font.size = Pt(11)
-            t_run.font.bold = True
-            t_run.font.color.rgb = RGBColor(15, 23, 42)
+    checks: List[Dict[str, Any]] = []
+    penalty = 0
 
-            # Métadonnées
-            meta_p = doc.add_paragraph()
-            meta_p.paragraph_format.space_after = Pt(4)
-            meta_p.paragraph_format.keep_with_next = True
+    if missing_translation:
+        penalty += min(30, 10 * len(missing_translation))
+        checks.append({
+            "code": "MISSING_TRANSLATION",
+            "severity": "error",
+            "message": f"{len(missing_translation)} dépêche(s) non encore traduite(s) en français.",
+            "article_ids": missing_translation,
+        })
+    if missing_fulltext:
+        penalty += min(25, 6 * len(missing_fulltext))
+        checks.append({
+            "code": "MISSING_FULLTEXT",
+            "severity": "warning",
+            "message": f"{len(missing_fulltext)} dépêche(s) au texte tronqué (< 280 car.). Lancez 'Préparer tout'.",
+            "article_ids": missing_fulltext,
+        })
+    if missing_jpeg:
+        penalty += min(15, 4 * len(missing_jpeg))
+        checks.append({
+            "code": "MISSING_LOCAL_JPEG",
+            "severity": "warning",
+            "message": f"{len(missing_jpeg)} illustration(s) non sanctuarisée(s) localement pour l'export Word.",
+            "article_ids": missing_jpeg,
+        })
+    if duplicates:
+        penalty += min(15, 5 * len(duplicates))
+        checks.append({
+            "code": "POTENTIAL_DUPLICATES",
+            "severity": "warning",
+            "message": f"{len(duplicates)} dépêche(s) couvrent un même événement (vérifiez la redondance ou gardez comme corroboration).",
+            "article_ids": duplicates,
+        })
+    if missing_nato:
+        penalty += min(15, 3 * len(missing_nato))
+        checks.append({
+            "code": "MISSING_NATO_RATING",
+            "severity": "info",
+            "message": f"{len(missing_nato)} dépêche(s) sans cotation OTAN (STANAG 2022).",
+            "article_ids": missing_nato,
+        })
+    if missing_note:
+        checks.append({
+            "code": "MISSING_ANALYST_NOTE",
+            "severity": "info",
+            "message": f"{len(missing_note)} dépêche(s) sans commentaire d'analyste SDAT.",
+            "article_ids": missing_note,
+        })
+    if unvalidated and not validated_only:
+        checks.append({
+            "code": "PENDING_CHIEF_VALIDATION",
+            "severity": "info",
+            "message": f"{validated_count}/{total} dépêche(s) validée(s) par le Chef de Service ({len(unvalidated)} en attente).",
+            "article_ids": unvalidated,
+        })
 
-            st_label = SOURCE_TYPE_LABELS.get(art.get("source_type", ""), "Presse")
-            pub_date = art.get("published_at", "")[:16].replace("T", " ")
-            meta_text = f"Source : {art['source_name']} ({st_label})  |  Date : {pub_date}  |  Lien : {art['url']}"
-            m_run = meta_p.add_run(meta_text)
-            m_run.font.name = "Arial"
-            m_run.font.size = Pt(8.5)
-            m_run.font.italic = True
-            m_run.font.color.rgb = RGBColor(100, 116, 139)
+    score = max(0, 100 - penalty)
+    status = "ready" if score >= 80 and not missing_translation else ("warning" if score >= 50 else "needs_work")
+    coverage = Counter(a["sdat_rubrique"] for a in articles)
 
-            # Recoupement multi-sources
-            if art.get("corroborated_sources"):
-                c_p = doc.add_paragraph()
-                c_p.paragraph_format.space_after = Pt(4)
-                c_run = c_p.add_run(f"🔗 Recoupement multi-sources : couvert également par {', '.join(art['corroborated_sources'])}")
-                c_run.font.name = "Arial"
-                c_run.font.size = Pt(8.5)
-                c_run.font.bold = True
-                c_run.font.color.rgb = RGBColor(21, 128, 61)
-
-            # Insertion de l'image (Strictement taille Inches(5.4), AUCUN QR Code)
-            if density_mode != "executif":
-                local_img = art.get("local_image_path")
-                if local_img:
-                    filename = os.path.basename(local_img)
-                    abs_path = os.path.join(MEDIA_DIR, filename)
-                    if os.path.exists(abs_path) and os.path.getsize(abs_path) > 500:
-                        try:
-                            doc.add_picture(abs_path, width=Inches(5.4))
-                            last_p = doc.paragraphs[-1]
-                            last_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-                            last_p.paragraph_format.space_after = Pt(6)
-                        except Exception as e:
-                            logger.warning(f"Impossible d'insérer l'image {abs_path} dans le docx: {e}")
-
-            # Corps d'article
-            body = (art.get("display_content") or "").strip()
-            if body:
-                paragraphs = [p.strip() for p in body.split("\n") if p.strip()]
-                limit_p = 2 if density_mode == "executif" else 6
-                for p_text in paragraphs[:limit_p]:
-                    bp = doc.add_paragraph()
-                    bp.paragraph_format.space_after = Pt(4)
-                    bp.paragraph_format.line_spacing = 1.15
-                    b_run = bp.add_run(p_text)
-                    b_run.font.name = "Arial"
-                    b_run.font.size = Pt(9.5)
-                    b_run.font.color.rgb = RGBColor(51, 65, 85)
-
-            # Note d'Analyste & Cotation de Fiabilité SDAT
-            analyst_note = (art.get("analyst_note") or "").strip()
-            rel_score = (art.get("reliability_score") or "").strip()
-            if analyst_note or rel_score:
-                note_p = doc.add_paragraph()
-                note_p.paragraph_format.space_before = Pt(4)
-                note_p.paragraph_format.space_after = Pt(6)
-                note_p.paragraph_format.left_indent = Inches(0.25)
-                header_label = "💡 COMMENTAIRE D'ANALYSE SDAT"
-                if rel_score:
-                    header_label += f" [Cotation OTAN : {rel_score}]"
-                lbl_run = note_p.add_run(f"{header_label} : ")
-                lbl_run.font.name = "Arial"
-                lbl_run.font.size = Pt(9.5)
-                lbl_run.font.bold = True
-                lbl_run.font.color.rgb = RGBColor(30, 58, 138)
-                if analyst_note:
-                    txt_run = note_p.add_run(analyst_note)
-                    txt_run.font.name = "Arial"
-                    txt_run.font.size = Pt(9.5)
-                    txt_run.font.italic = True
-                    txt_run.font.color.rgb = RGBColor(15, 23, 42)
-
-            # Séparateur entre articles
-            sep_sub = doc.add_paragraph()
-            sep_sub.paragraph_format.space_after = Pt(6)
-            s_run = sep_sub.add_run("· · ·")
-            s_run.font.color.rgb = RGBColor(203, 213, 225)
-            sep_sub.alignment = WD_ALIGN_PARAGRAPH.CENTER
-
-    # 4. Bloc final de clôture et signature
-    doc.add_paragraph().paragraph_format.space_before = Pt(14)
-    sign_table = doc.add_table(rows=1, cols=2)
-    sign_table.alignment = WD_TABLE_ALIGNMENT.CENTER
-    sign_table.autofit = False
-    c1 = sign_table.rows[0].cells[0]
-    c2 = sign_table.rows[0].cells[1]
-    c1.width = Inches(3.4)
-    c2.width = Inches(3.4)
-    set_cell_background(c1, "F8FAFC")
-    set_cell_background(c2, "F8FAFC")
-    set_cell_margins(c1, top=100, bottom=100, left=120, right=120)
-    set_cell_margins(c2, top=100, bottom=100, left=120, right=120)
-
-    p1 = c1.paragraphs[0]
-    r_c1 = p1.add_run("Document souverain émis par OpenVeille Desk\nCellule de Veille Stratégique — DGPN / SDAT\nSecret professionnel — Loi Sûreté Nationale")
-    r_c1.font.name = "Arial"
-    r_c1.font.size = Pt(8)
-    r_c1.font.color.rgb = RGBColor(100, 116, 139)
-
-    p2 = c2.paragraphs[0]
-    p2.alignment = WD_ALIGN_PARAGRAPH.RIGHT
-    r_c2 = p2.add_run("Visa du Chef de la Cellule de Veille SDAT :\n\n_________________________________")
-    r_c2.font.name = "Arial"
-    r_c2.font.size = Pt(8)
-    r_c2.font.bold = True
-    r_c2.font.color.rgb = RGBColor(30, 41, 59)
-
-    bio = io.BytesIO()
-    doc.save(bio)
-    return bio.getvalue()
+    return {
+        "total_included": total,
+        "validated_count": validated_count,
+        "readiness_score": score,
+        "status": status,
+        "checks": checks,
+        "rubriques_coverage": {r: coverage.get(r, 0) for r in SDAT_RUBRIQUES},
+    }
 
 
 def render_sdat_bulletin_html(
     edition: str = "Matinée",
-    custom_date: Optional[str] = None,
     period_filter: str = "all",
     density_mode: str = "complet",
     chief_note: str = "",
-    articles_list: Optional[List[Dict[str, Any]]] = None,
-    ref_code: Optional[str] = None
+    articles_override: Optional[List[Dict[str, Any]]] = None,
+    ref_code_override: Optional[str] = None,
+    edition_date_override: Optional[str] = None,
+    archive_id: Optional[int] = None,
+    validated_only: bool = False,
 ) -> str:
-    """
-    Rend la page HTML de la Revue de Presse SDAT avec styles A4 d'impression
-    prêts pour l'export PDF (via Ctrl+P / Impression du navigateur).
-    Photos en taille actuelle max-height: 280px (sans QR Code).
-    """
-    date_str = custom_date or datetime.now(timezone.utc).strftime("%d/%m/%Y")
-    date_slug = datetime.now(timezone.utc).strftime("%Y%m%d")
-    code_ref = ref_code or f"SDAT-RP-{date_slug}-{edition.upper().replace(' ', '')}"
+    """Rend l'aperçu A4 imprimable via le template Jinja2 autoescape `bulletin_a4.html`."""
+    articles_raw = (
+        articles_override
+        if articles_override is not None
+        else get_starred_articles_for_bulletin(period_filter=period_filter, included_only=True, validated_only=validated_only)
+    )
+    ordered, grouped = _group_and_number_articles(articles_raw, density_mode=density_mode)
+    priority_alerts = [a for a in ordered if a.get("is_priority")]
 
-    if articles_list is None:
-        articles = get_starred_articles_for_bulletin(period_filter=period_filter, include_excluded=False)
+    now_utc = datetime.now(timezone.utc)
+    date_str = edition_date_override or now_utc.strftime("%d/%m/%Y")
+    code_ref = ref_code_override or f"SDAT-{now_utc.strftime('%Y%m%d')}-{edition[:3].upper()}"
+
+    if archive_id is not None:
+        docx_download_url = f"/api/bulletin/archives/{int(archive_id)}/docx"
     else:
-        articles = articles_list
+        qs_params = {"edition": edition, "density": density_mode, "period": period_filter}
+        if validated_only:
+            qs_params["validated_only"] = "true"
+        qs = urllib.parse.urlencode(qs_params)
+        docx_download_url = f"/api/bulletin/export/docx?{qs}"
 
-    rubriques_dict: Dict[str, List[Dict[str, Any]]] = {rub: [] for rub in SDAT_RUBRIQUES}
-    for art in articles:
-        if "sdat_rubrique" not in art or not art["sdat_rubrique"] or art["sdat_rubrique"] not in SDAT_RUBRIQUES:
-            art["sdat_rubrique"] = normalize_rubrique(art.get("sdat_rubrique"), art.get("keyword_term"))
-        if "display_title" not in art:
-            art["display_title"] = art.get("bulletin_title_override") or art.get("title_fr") or art.get("title", "")
-        if "source_name" not in art:
-            art["source_name"] = "Presse"
-        if "url" not in art:
-            art["url"] = "#"
-        rub = art["sdat_rubrique"]
-        if rub not in rubriques_dict:
-            rubriques_dict[rub] = []
-        rubriques_dict[rub].append(art)
+    tpl = _jinja_env.get_template("bulletin_a4.html")
+    return tpl.render(
+        edition_label=format_edition_label(edition),
+        date_str=date_str,
+        code_ref=code_ref,
+        total_articles=len(ordered),
+        chief_note=(chief_note or "").strip(),
+        priority_alerts=priority_alerts,
+        ordered_articles=ordered,
+        grouped_rubriques=grouped,
+        density_mode=density_mode,
+        docx_download_url=docx_download_url,
+        is_archive=archive_id is not None,
+        generated_at=now_utc.strftime("%d/%m/%Y %H:%M"),
+    )
+
+
+def render_archived_bulletin_html(edition_id: int) -> Optional[str]:
+    """Rend l'aperçu A4 d'une édition archivée (retourne None si introuvable pour renvoyer HTTP 404)."""
+    from app.database import get_archived_bulletin_by_id
+
+    archive = get_archived_bulletin_by_id(edition_id)
+    if not archive:
+        return None
+    try:
+        snapshot = json.loads(archive.get("snapshot_json") or "[]")
+    except Exception:
+        snapshot = []
+
+    return render_sdat_bulletin_html(
+        edition=archive.get("edition") or "Matinée",
+        period_filter=archive.get("period_filter") or "all",
+        density_mode=archive.get("density_mode") or "complet",
+        chief_note=archive.get("chief_note") or "",
+        articles_override=snapshot,
+        ref_code_override=archive.get("ref_code"),
+        edition_date_override=archive.get("edition_date"),
+        archive_id=edition_id,
+    )
+
+
+def _set_cell_bg(cell, hex_color: str) -> None:
+    shading = parse_xml(f'<w:shd {nsdecls("w")} w:fill="{hex_color}"/>')
+    cell._tc.get_or_add_tcPr().append(shading)
+
+
+def _add_bounded_picture(doc: Document, image_path: str, max_width_in: float = 5.4, max_height_in: float = 4.0) -> None:
+    """Insère une image Word en bornant à la fois la largeur ET la hauteur (anti-débordement portrait)."""
+    try:
+        with Image.open(image_path) as im:
+            w, h = im.size
+        if w <= 0 or h <= 0:
+            return
+        ratio = w / h
+        target_w = max_width_in
+        target_h = target_w / ratio
+        if target_h > max_height_in:
+            target_h = max_height_in
+            target_w = target_h * ratio
+        p = doc.add_paragraph()
+        p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        p.add_run().add_picture(image_path, width=Inches(target_w))
+    except Exception as exc:
+        logger.debug(f"Insertion image Word ignorée ({image_path}): {exc}")
+
+
+def generate_sdat_bulletin_docx(
+    edition: str = "Matinée",
+    period_filter: str = "all",
+    density_mode: str = "complet",
+    chief_note: str = "",
+    articles_override: Optional[List[Dict[str, Any]]] = None,
+    ref_code_override: Optional[str] = None,
+    edition_date_override: Optional[str] = None,
+    validated_only: bool = False,
+) -> bytes:
+    """Génère le document Microsoft Word (.docx) institutionnel SDAT V6."""
+    articles_raw = (
+        articles_override
+        if articles_override is not None
+        else get_starred_articles_for_bulletin(period_filter=period_filter, included_only=True, validated_only=validated_only)
+    )
+    ordered, grouped = _group_and_number_articles(articles_raw, density_mode=density_mode)
+    priority_alerts = [a for a in ordered if a.get("is_priority")]
+
+    now_utc = datetime.now(timezone.utc)
+    date_str = edition_date_override or now_utc.strftime("%d/%m/%Y")
+    code_ref = ref_code_override or f"SDAT-{now_utc.strftime('%Y%m%d')}-{edition[:3].upper()}"
+
+    doc = Document()
+    for section in doc.sections:
+        section.top_margin = Inches(0.7)
+        section.bottom_margin = Inches(0.7)
+        section.left_margin = Inches(0.75)
+        section.right_margin = Inches(0.75)
+
+    # Bandeau classification
+    p_cls = doc.add_paragraph()
+    p_cls.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    r_cls = p_cls.add_run("CONFIDENTIEL POLICE NATIONALE • DIFFUSION RESTREINTE SDAT • LOI SÛRETÉ NATIONALE")
+    r_cls.bold = True
+    r_cls.font.size = Pt(8.5)
+    r_cls.font.color.rgb = RGBColor(0x99, 0x1B, 0x1B)
+
+    # En-tête officiel
+    p_hdr = doc.add_paragraph()
+    p_hdr.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    r1 = p_hdr.add_run("RÉPUBLIQUE DE DJIBOUTI — POLICE NATIONALE\n")
+    r1.bold = True
+    r1.font.size = Pt(10)
+    r2 = p_hdr.add_run("SOUS-DIRECTION ANTI-TERRORISTE (SDAT)\n")
+    r2.bold = True
+    r2.font.size = Pt(13)
+    r2.font.color.rgb = RGBColor(0x0F, 0x17, 0x2A)
+    r3 = p_hdr.add_run("Cellule de Veille Numérique & Stratégique")
+    r3.font.size = Pt(9.5)
+    r3.font.color.rgb = RGBColor(0x47, 0x55, 0x69)
+
+    # Titre édition
+    p_title = doc.add_paragraph()
+    p_title.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    rt = p_title.add_run(f"REVUE DE PRESSE — {format_edition_label(edition).upper()}\n")
+    rt.bold = True
+    rt.font.size = Pt(14)
+    rt.font.color.rgb = RGBColor(0x1E, 0x3A, 0x8A)
+    rs = p_title.add_run(f"Édition du {date_str} • Réf : {code_ref} • {len(ordered)} dépêche(s) retenue(s)")
+    rs.font.size = Pt(9.5)
+    rs.font.color.rgb = RGBColor(0x33, 0x41, 0x55)
+
+    # Note du Chef de Veille
+    if chief_note and chief_note.strip():
+        h_chief = doc.add_heading("NOTE D'ORIENTATION DU CHEF DE VEILLE", level=2)
+        h_chief.runs[0].font.color.rgb = RGBColor(0x1D, 0x4E, 0xD8)
+        for line in chief_note.strip().splitlines():
+            if line.strip():
+                p = doc.add_paragraph(line.strip())
+                p.paragraph_format.space_after = Pt(4)
 
     # Alertes prioritaires
-    alerts = [a for a in articles if a.get("is_priority") or a.get("is_maritime")]
-    alerts_html = ""
-    if alerts:
-        al_items = "".join([
-            f'<li style="margin:3px 0;"><strong>[{html_lib.escape(a.get("sdat_rubrique", "SDAT"))}]</strong> {html_lib.escape(a.get("display_title") or "")} <span style="color:#64748b;">({html_lib.escape(a.get("source_name") or "")}{" &bull; Cote " + html_lib.escape(a["reliability_score"]) if a.get("reliability_score") else ""})</span></li>'
-            for a in alerts
-        ])
-        alerts_html = f"""
-    <div style="background:#fef2f2;border:1px solid #fecaca;border-left:5px solid #dc2626;border-radius:6px;padding:12px 16px;margin-bottom:20px;">
-      <div style="font-size:12.5px;font-weight:800;color:#991b1b;text-transform:uppercase;letter-spacing:0.04em;margin-bottom:4px;">
-        🚨 Alertes &amp; Signaux Prioritaires ({len(alerts)})
-      </div>
-      <ul style="margin:4px 0 0 16px;padding:0;font-size:12px;color:#1e293b;">
-        {al_items}
-      </ul>
-    </div>"""
+    if priority_alerts:
+        h_al = doc.add_heading("ALERTES PRIORITAIRES & POINTS CHAUDS", level=2)
+        h_al.runs[0].font.color.rgb = RGBColor(0xB9, 0x1C, 0x1C)
+        for al in priority_alerts:
+            p = doc.add_paragraph(style="List Bullet")
+            r = p.add_run(al["display_title"])
+            r.bold = True
+            p.add_run(f" — {al['source_name']}" + (f" [{al['reliability_score']}]" if al.get("reliability_score") else ""))
 
-    # Point de situation du Chef de Quart
-    chief_html = ""
-    if chief_note and chief_note.strip():
-        chief_html = f"""
-    <div style="background:#f1f5f9;border:1px solid #cbd5e1;border-left:5px solid #1e3a8a;border-radius:6px;padding:12px 16px;margin-bottom:20px;">
-      <div style="font-size:12px;font-weight:800;color:#1e3a8a;text-transform:uppercase;letter-spacing:0.05em;margin-bottom:4px;">
-        🎙️ Point de Situation du Chef de Quart
-      </div>
-      <div style="font-size:13px;font-style:italic;color:#0f172a;line-height:1.5;">
-        "{html_lib.escape(chief_note.strip())}"
-      </div>
-    </div>"""
+    # Tableau récapitulatif (même ordre exact que le corps !)
+    if ordered:
+        doc.add_heading("TABLEAU RÉCAPITULATIF DES DÉPÊCHES", level=2)
+        table = doc.add_table(rows=1, cols=5)
+        table.alignment = WD_TABLE_ALIGNMENT.CENTER
+        table.style = "Table Grid"
+        headers = ["#", "Rubrique", "Titre de la Dépêche", "Source", "OTAN"]
+        widths = [Inches(0.4), Inches(1.5), Inches(3.2), Inches(1.2), Inches(0.6)]
+        for idx, h_text in enumerate(headers):
+            cell = table.rows[0].cells[idx]
+            cell.width = widths[idx]
+            _set_cell_bg(cell, "1E293B")
+            run = cell.paragraphs[0].add_run(h_text)
+            run.bold = True
+            run.font.size = Pt(8.5)
+            run.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
 
-    # Lignes du tableau sommaire exécutif
-    summary_table_rows = ""
-    for idx, a in enumerate(articles, 1):
-        rub_short = a.get("sdat_rubrique", "").split("&")[0].strip()
-        bg_tr = "#f8fafc" if idx % 2 == 0 else "#ffffff"
-        score_badge = f'<span style="background:#1e3a8a;color:#fff;font-weight:800;padding:1px 6px;border-radius:3px;font-size:10.5px;">{html_lib.escape(a["reliability_score"])}</span>' if a.get("reliability_score") else "—"
-        p_date = (a.get("published_at") or "")[:10]
-        summary_table_rows += f"""
-        <tr style="background:{bg_tr};">
-          <td style="padding:6px 8px;text-align:center;font-weight:700;border:1px solid #e2e8f0;font-size:11px;">{idx}</td>
-          <td style="padding:6px 8px;font-weight:700;color:#1e3a8a;border:1px solid #e2e8f0;font-size:11px;">{html_lib.escape(rub_short)}</td>
-          <td style="padding:6px 8px;color:#0f172a;border:1px solid #e2e8f0;font-size:11.5px;font-weight:600;">{html_lib.escape(a.get('display_title') or '')}</td>
-          <td style="padding:6px 8px;color:#475569;border:1px solid #e2e8f0;font-size:10.5px;">{html_lib.escape(a.get('source_name') or '')}<br><span style="color:#94a3b8;">{html_lib.escape(p_date)}</span></td>
-          <td style="padding:6px 8px;text-align:center;border:1px solid #e2e8f0;">{score_badge}</td>
-        </tr>"""
+        for art in ordered:
+            row_cells = table.add_row().cells
+            vals = [
+                str(art["seq_num"]),
+                art["sdat_rubrique_short"],
+                art["display_title"],
+                art["source_name"],
+                art.get("reliability_score") or "—",
+            ]
+            for idx, val in enumerate(vals):
+                row_cells[idx].width = widths[idx]
+                run = row_cells[idx].paragraphs[0].add_run(val)
+                run.font.size = Pt(8.5)
 
-    out_html = f"""<!DOCTYPE html>
-<html lang="fr">
-<head>
-  <meta charset="UTF-8">
-  <title>Revue de Presse SDAT — {edition} du {date_str}</title>
-  <style>
-    @page {{
-      size: A4;
-      margin: 16mm 14mm 16mm 14mm;
-    }}
-    * {{
-      box-sizing: border-box;
-      -webkit-print-color-adjust: exact !important;
-      print-color-adjust: exact !important;
-    }}
-    body {{
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-      color: #1e293b;
-      line-height: 1.45;
-      background: #f8fafc;
-      margin: 0;
-      padding: 24px;
-    }}
-    .bulletin-sheet {{
-      max-width: 820px;
-      margin: 0 auto;
-      background: #ffffff;
-      padding: 36px 40px;
-      box-shadow: 0 4px 20px rgba(0, 0, 0, 0.08);
-      border-radius: 8px;
-    }}
-    .classified-banner {{
-      background: #fee2e2;
-      border: 1px solid #f87171;
-      color: #991b1b;
-      font-size: 11px;
-      font-weight: 800;
-      text-align: center;
-      padding: 4px 0;
-      border-radius: 4px;
-      text-transform: uppercase;
-      letter-spacing: 0.08em;
-      margin-bottom: 16px;
-    }}
-    .bulletin-header {{
-      text-align: center;
-      border-bottom: 2px solid #0f172a;
-      padding-bottom: 14px;
-      margin-bottom: 20px;
-    }}
-    .official-republic {{
-      font-size: 12px;
-      font-weight: 800;
-      letter-spacing: 0.1em;
-      color: #0f172a;
-      text-transform: uppercase;
-      margin-bottom: 2px;
-    }}
-    .official-sdat {{
-      font-size: 15px;
-      font-weight: 900;
-      color: #1e3a8a;
-      letter-spacing: 0.08em;
-      text-transform: uppercase;
-      margin: 3px 0;
-    }}
-    .official-cell {{
-      font-size: 10.5px;
-      font-weight: 700;
-      color: #64748b;
-      letter-spacing: 0.08em;
-      text-transform: uppercase;
-    }}
-    .bulletin-title-box {{
-      text-align: center;
-      margin: 16px 0 24px;
-    }}
-    .bulletin-main-title {{
-      font-size: 20px;
-      font-weight: 900;
-      color: #0f172a;
-      text-transform: uppercase;
-      margin: 0 0 4px 0;
-    }}
-    .bulletin-sub-date {{
-      font-size: 13px;
-      font-weight: 600;
-      color: #475569;
-    }}
-    .rubrique-banner {{
-      background: #1e3a8a;
-      color: #ffffff;
-      font-size: 12.5px;
-      font-weight: 800;
-      text-transform: uppercase;
-      letter-spacing: 0.06em;
-      padding: 6px 14px;
-      border-radius: 4px;
-      margin: 24px 0 14px 0;
-      page-break-after: avoid;
-    }}
-    .article-entry {{
-      margin-bottom: 22px;
-      padding-bottom: 16px;
-      border-bottom: 1px dashed #cbd5e1;
-      page-break-inside: avoid;
-    }}
-    .article-entry:last-child {{
-      border-bottom: none;
-    }}
-    .article-title {{
-      font-size: 15px;
-      font-weight: 800;
-      color: #0f172a;
-      margin: 0 0 4px 0;
-      line-height: 1.3;
-    }}
-    .article-meta {{
-      font-size: 11px;
-      color: #64748b;
-      margin-bottom: 8px;
-      font-style: italic;
-    }}
-    .article-meta a {{
-      color: #2563eb;
-      text-decoration: none;
-    }}
-    .article-image-wrap {{
-      margin: 10px 0;
-      text-align: center;
-    }}
-    .article-image-wrap img {{
-      max-width: 100%;
-      max-height: 280px;
-      border-radius: 6px;
-      object-fit: cover;
-      box-shadow: 0 2px 8px rgba(0,0,0,0.12);
-    }}
-    .article-body {{
-      font-size: 12.5px;
-      color: #334155;
-      line-height: 1.5;
-    }}
-    .article-body p {{
-      margin: 5px 0;
-    }}
-    .toolbar-actions {{
-      position: sticky;
-      top: 15px;
-      max-width: 820px;
-      margin: 0 auto 16px auto;
-      display: flex;
-      justify-content: flex-end;
-      gap: 10px;
-      z-index: 100;
-    }}
-    .btn-action {{
-      padding: 8px 16px;
-      font-size: 13px;
-      font-weight: 700;
-      border-radius: 6px;
-      cursor: pointer;
-      border: none;
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      box-shadow: 0 2px 6px rgba(0,0,0,0.15);
-      text-decoration: none;
-    }}
-    .btn-print {{ background: #2563eb; color: #fff; }}
-    .btn-print:hover {{ background: #1d4ed8; }}
-    .btn-docx {{ background: #059669; color: #fff; }}
-    .btn-docx:hover {{ background: #047857; }}
-    @media print {{
-      body {{ background: #fff; padding: 0; }}
-      .bulletin-sheet {{ box-shadow: none; padding: 0; max-width: 100%; }}
-      .toolbar-actions {{ display: none !important; }}
-    }}
-  </style>
-</head>
-<body>
-  <div class="toolbar-actions">
-    <button class="btn-action btn-print" onclick="window.print()">🖨️ Imprimer en PDF (A4)</button>
-    <a class="btn-action btn-docx" href="/api/bulletin/export/docx?edition={edition}&density={density_mode}&period={period_filter}">📥 Télécharger Word (.docx)</a>
-  </div>
+    # Sections détaillées par rubrique
+    for rubrique, items in grouped:
+        h_rub = doc.add_heading(f"{rubrique} ({len(items)})", level=2)
+        h_rub.runs[0].font.color.rgb = RGBColor(0x0F, 0x17, 0x2A)
+        for art in items:
+            p_at = doc.add_paragraph()
+            p_at.paragraph_format.space_before = Pt(8)
+            p_at.paragraph_format.space_after = Pt(2)
+            r_at = p_at.add_run(f"{art['seq_num']}. {art['display_title']}")
+            r_at.bold = True
+            r_at.font.size = Pt(11)
 
-  <div class="bulletin-sheet">
-    <div class="classified-banner">
-      CONFIDENTIEL POLICE NATIONALE &bull; DIFFUSION RESTREINTE SDAT &bull; LOI SÛRETÉ NATIONALE
-    </div>
+            meta_parts = [f"Source : {art['source_name']}", art["published_display"]]
+            if art.get("reliability_score"):
+                meta_parts.append(f"Cote OTAN : {art['reliability_score']}")
+            if art.get("source_domain"):
+                meta_parts.append(f"Réf : {art['source_domain']}")
+            p_meta = doc.add_paragraph(" • ".join(p for p in meta_parts if p))
+            p_meta.runs[0].font.size = Pt(8.5)
+            p_meta.runs[0].font.color.rgb = RGBColor(0x47, 0x55, 0x69)
 
-    <div class="bulletin-header">
-      <div class="official-republic">République de Djibouti — Police Nationale</div>
-      <div class="official-sdat">Sous-Direction Anti-Terroriste (SDAT)</div>
-      <div class="official-cell">Cellule de Veille Numérique &amp; Stratégique</div>
-    </div>
+            if art.get("corroboration_sources"):
+                p_cor = doc.add_paragraph(
+                    f"Corroboration multi-sources : recoupé par {', '.join(art['corroboration_sources'])}."
+                )
+                p_cor.runs[0].italic = True
+                p_cor.runs[0].font.size = Pt(9)
+                p_cor.runs[0].font.color.rgb = RGBColor(0x16, 0x65, 0x34)
 
-    <div class="bulletin-title-box">
-      <h1 class="bulletin-main-title">Revue de Presse de la {edition}</h1>
-      <div class="bulletin-sub-date">Édition du {date_str} &bull; Réf : <strong>{code_ref}</strong> &bull; {len(articles)} dépêche(s) retenue(s)</div>
-    </div>
+            abs_img = _resolve_local_jpeg_abs_path(art.get("local_image_path"))
+            if abs_img:
+                _add_bounded_picture(doc, abs_img, max_width_in=5.4, max_height_in=4.0)
 
-    {chief_html}
-    {alerts_html}
+            for para in art["body_paragraphs"]:
+                p_b = doc.add_paragraph(para)
+                p_b.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
+                p_b.paragraph_format.space_after = Pt(4)
+                p_b.runs[0].font.size = Pt(9.5)
 
-    <div style="margin-bottom:24px;">
-      <div style="font-size:12.5px;font-weight:800;color:#1e3a8a;text-transform:uppercase;letter-spacing:0.04em;margin-bottom:8px;">
-        📋 Tableau Sommaire Exécutif
-      </div>
-      <table style="width:100%;border-collapse:collapse;border:1px solid #cbd5e1;font-size:12px;">
-        <thead>
-          <tr style="background:#1e3a8a;color:#ffffff;text-align:left;">
-            <th style="padding:6px 8px;width:30px;text-align:center;">N°</th>
-            <th style="padding:6px 8px;width:120px;">Théâtre</th>
-            <th style="padding:6px 8px;">Titre de la dépêche</th>
-            <th style="padding:6px 8px;width:140px;">Source &amp; Date</th>
-            <th style="padding:6px 8px;width:60px;text-align:center;">Cote</th>
-          </tr>
-        </thead>
-        <tbody>
-          {summary_table_rows}
-        </tbody>
-      </table>
-    </div>
-"""
+            if art.get("truncated_body"):
+                p_tr = doc.add_paragraph(f"[…] Synthèse condensée (mode {density_mode}).")
+                p_tr.runs[0].italic = True
+                p_tr.runs[0].font.size = Pt(8.5)
 
-    has_content = False
-    for rub_index, rub_name in enumerate(SDAT_RUBRIQUES, 1):
-        rub_articles = rubriques_dict.get(rub_name, [])
-        if not rub_articles:
-            continue
-        has_content = True
-        out_html += f"""
-    <div class="rubrique-banner">{rub_index}. {html_lib.escape(rub_name)}</div>
-"""
-        for art in rub_articles:
-            st_label = SOURCE_TYPE_LABELS.get(art.get("source_type", ""), "Presse")
-            pub_date = art.get("published_at", "")[:16].replace("T", " ")
-            local_url = get_article_local_image_url(art.get("local_image_path"))
-            img_html = ""
-            if density_mode != "executif":
-                if local_url:
-                    img_html = f'<div class="article-image-wrap"><img src="{safe_html_url(local_url)}" alt="Illustration"></div>'
-                elif is_valid_http_image_url(art.get("image_url")):
-                    clean_url = art["image_url"].strip()
-                    img_html = f'<div class="article-image-wrap"><img src="{safe_html_url(clean_url)}" alt="Illustration"></div>'
+            if art.get("analyst_note"):
+                p_note = doc.add_paragraph()
+                r_nl = p_note.add_run("Commentaire Analyste SDAT : ")
+                r_nl.bold = True
+                r_nl.font.size = Pt(9)
+                r_nl.font.color.rgb = RGBColor(0xB4, 0x53, 0x09)
+                r_nt = p_note.add_run(art["analyst_note"])
+                r_nt.font.size = Pt(9)
 
-            # Recoupement multi-sources
-            corrob_html = ""
-            if art.get("corroborated_sources"):
-                sources_str = ", ".join(art["corroborated_sources"])
-                corrob_html = f'<div style="font-size:11px;font-weight:700;color:#166534;background:#f0fdf4;border-left:3px solid:#22c55e;padding:3px 8px;border-radius:3px;margin:4px 0 8px 0;">🔗 Recoupement multi-sources : couvert également par {html_lib.escape(sources_str)}</div>'
+    p_foot = doc.add_paragraph(f"\nOpenVeille V6 — Cellule de Veille SDAT • Généré le {now_utc.strftime('%d/%m/%Y %H:%M')} UTC")
+    p_foot.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+    p_foot.runs[0].font.size = Pt(8)
+    p_foot.runs[0].font.color.rgb = RGBColor(0x64, 0x74, 0x8B)
 
-            body_html = ""
-            body = (art.get("display_content") or "").strip()
-            if body:
-                paragraphs = [p.strip() for p in body.split("\n") if p.strip()]
-                limit_p = 2 if density_mode == "executif" else 6
-                body_html = "".join([f"<p>{html_lib.escape(p)}</p>" for p in paragraphs[:limit_p]])
-
-            analyst_note = (art.get("analyst_note") or "").strip()
-            rel_score = (art.get("reliability_score") or "").strip()
-            note_html = ""
-            if analyst_note or rel_score:
-                score_badge = f'<span style="background:#1e3a8a;color:#fff;padding:1px 7px;border-radius:4px;font-size:10.5px;margin-left:6px;">Cotation OTAN : {html_lib.escape(rel_score)}</span>' if rel_score else ""
-                note_html = f"""
-      <div style="margin-top:10px;background:#eff6ff;border-left:4px solid #1d4ed8;padding:8px 12px;border-radius:4px;font-size:12px;color:#1e293b;">
-        <div style="font-weight:800;color:#1e3a8a;margin-bottom:2px;">💡 Commentaire d'Analyse SDAT {score_badge}</div>
-        <div style="font-style:italic;">{html_lib.escape(analyst_note) if analyst_note else "Cotation opérationnelle enregistrée."}</div>
-      </div>"""
-
-            safe_url = safe_html_url(art.get("url"))
-            out_html += f"""
-    <article class="article-entry">
-      <h2 class="article-title">{html_lib.escape(art.get('display_title') or '')}</h2>
-      <div class="article-meta">
-        Source : <strong>{html_lib.escape(art.get('source_name') or '')}</strong> ({html_lib.escape(st_label)}) &bull; Date : {html_lib.escape(pub_date)} &bull; <a href="{safe_url}" target="_blank" rel="noopener noreferrer">Lien d'origine</a>
-      </div>
-      {corrob_html}
-      {img_html}
-      <div class="article-body">
-        {body_html}
-      </div>{note_html}
-    </article>
-"""
-
-    if not has_content:
-        out_html += """
-    <p style="text-align: center; color: #64748b; padding: 40px 0;">
-      Aucune dépêche n'a été marquée comme retenue pour cette édition.
-    </p>
-"""
-
-    out_html += f"""
-    <div style="margin-top:32px;border-top:1px dashed #94a3b8;padding-top:14px;display:flex;justify-content:space-between;font-size:11px;color:#64748b;">
-      <div>
-        Édition souveraine OpenVeille Desk &bull; Cellule SDAT<br>
-        Document confidentiel soumis au secret professionnel — Loi Sûreté Nationale
-      </div>
-      <div style="text-align:right;">
-        Visa du Chef de la Cellule de Veille :<br>
-        <span style="display:inline-block;width:140px;border-bottom:1px solid #475569;margin-top:16px;"></span>
-      </div>
-    </div>
-  </div>
-</body>
-</html>
-"""
-    return out_html
+    buf = io.BytesIO()
+    doc.save(buf)
+    return buf.getvalue()
 
 
 def generate_bulletin_messaging_summary(
     edition: str = "Matinée",
-    custom_date: Optional[str] = None,
     period_filter: str = "all",
     chief_note: str = "",
-    articles_list: Optional[List[Dict[str, Any]]] = None
 ) -> str:
-    """Génère un sommaire exécutif structuré au format texte/émojis optimisé pour WhatsApp & Telegram."""
-    date_str = custom_date or datetime.now(timezone.utc).strftime("%d/%m/%Y")
-    date_slug = datetime.now(timezone.utc).strftime("%Y%m%d")
-    ref_code = f"SDAT-RP-{date_slug}-{edition.upper().replace(' ', '')}"
-    
-    if articles_list is None:
-        articles = get_starred_articles_for_bulletin(period_filter=period_filter, include_excluded=False)
-    else:
-        articles = articles_list
+    """Génère une synthèse prête à copier-coller pour WhatsApp / Telegram / Signal."""
+    settings = get_settings()
+    articles_raw = get_starred_articles_for_bulletin(period_filter=period_filter, included_only=True)
+    ordered, grouped = _group_and_number_articles(articles_raw, density_mode="executif")
+    now_str = datetime.now(timezone.utc).strftime("%d/%m/%Y")
 
-    lines = []
-    lines.append(f"🚨 *REVUE DE PRESSE SDAT — ÉDITION {edition.upper()}*")
-    lines.append(f"📅 *{date_str}* | Réf : `{ref_code}`")
-    lines.append("🔒 _CONFIDENTIEL POLICE NATIONALE — DIFFUSION RESTREINTE SDAT_")
-    lines.append("")
+    def _clean_md(txt: str) -> str:
+        return re.sub(r"[*_`~]", "", txt or "").strip()
 
+    lines = [
+        f"🛡️ *REVUE DE PRESSE SDAT — {format_edition_label(edition).upper()}*",
+        f"📅 {now_str} | {len(ordered)} dépêche(s) retenue(s)",
+        "━━━━━━━━━━━━━━━━━━━━━━━━",
+    ]
     if chief_note and chief_note.strip():
-        lines.append("🎙️ *POINT DE SITUATION DU CHEF DE QUART :*")
-        lines.append(f"_{chief_note.strip()}_")
+        lines.append(f"📌 *Orientation Chef de Veille :* {_clean_md(chief_note)}")
         lines.append("")
 
-    # Alertes prioritaires
-    alerts = [a for a in articles if a.get("is_priority") or a.get("is_maritime")]
+    alerts = [a for a in ordered if a.get("is_priority")]
     if alerts:
-        lines.append(f"⚠️ *SIGNAUX PRIORITAIRES ({len(alerts)}) :*")
-        for al in alerts:
-            score = f" [{al['reliability_score']}]" if al.get("reliability_score") else ""
-            lines.append(f"• *{al['display_title']}* — {al['source_name']}{score}")
+        lines.append("🚨 *ALERTES PRIORITAIRES*")
+        for al in alerts[:6]:
+            cote = f" [{al['reliability_score']}]" if al.get("reliability_score") else ""
+            lines.append(f"• {_clean_md(al['display_title'])} ({_clean_md(al['source_name'])}){cote}")
         lines.append("")
 
-    # Regroupement par rubriques
-    rubriques_dict: Dict[str, List[Dict[str, Any]]] = {rub: [] for rub in SDAT_RUBRIQUES}
-    for art in articles:
-        if "sdat_rubrique" not in art or not art["sdat_rubrique"] or art["sdat_rubrique"] not in SDAT_RUBRIQUES:
-            art["sdat_rubrique"] = normalize_rubrique(art.get("sdat_rubrique"), art.get("keyword_term"))
-        if "display_title" not in art:
-            art["display_title"] = art.get("bulletin_title_override") or art.get("title_fr") or art.get("title", "")
-        if "source_name" not in art:
-            art["source_name"] = "Presse"
-        if "url" not in art:
-            art["url"] = "#"
-        rub = art["sdat_rubrique"]
-        if rub not in rubriques_dict:
-            rubriques_dict[rub] = []
-        rubriques_dict[rub].append(art)
+    for rub, items in grouped:
+        lines.append(f"*{SDAT_RUBRIQUES_SHORT.get(rub, rub)}*")
+        for it in items:
+            cote = f" [{it['reliability_score']}]" if it.get("reliability_score") else ""
+            lines.append(f"{it['seq_num']}. {_clean_md(it['display_title'])} — {_clean_md(it['source_name'])}{cote}")
+            if it.get("analyst_note"):
+                lines.append(f"   ↳ {_clean_md(it['analyst_note'][:160])}")
+        lines.append("")
 
-    rub_icons = {
-        "DJIBOUTI & SÛRETÉ NATIONALE": "🇩🇯",
-        "SOMALIE & CORNE DE L'AFRIQUE": "🧭",
-        "ÉTHIOPIE & DIPLOMATIE RÉGIONALE": "🏛️",
-        "YÉMEN & MER ROUGE / BAB-EL-MANDEB": "⚓",
-        "ACTUALITÉ INTERNATIONALE & TERRORISME": "🌐"
-    }
-
-    lines.append(f"📋 *SOMMAIRE OPÉRATIONNEL ({len(articles)} dépêches retenues) :*")
-    for rub_name in SDAT_RUBRIQUES:
-        r_arts = rubriques_dict.get(rub_name, [])
-        if not r_arts:
-            continue
-        icon = rub_icons.get(rub_name, "📁")
-        lines.append(f"\n{icon} *{rub_name}* ({len(r_arts)})")
-        for a in r_arts:
-            score_txt = f" [{a['reliability_score']}]" if a.get("reliability_score") else ""
-            pub_time = (a.get("published_at") or "")[11:16]
-            time_txt = f" ({pub_time})" if pub_time else ""
-            lines.append(f"  ▪ *{a['display_title']}*{score_txt}")
-            lines.append(f"    _Source : {a['source_name']}{time_txt}_")
-            if a.get("analyst_note"):
-                lines.append(f"    💡 _{a['analyst_note'].strip()}_")
-
-    lines.append("")
-    lines.append("🔗 _Accès au Desk SDAT : http://127.0.0.1:8080_")
+    lines.append(f"🔗 Desk OpenVeille : {settings.app_base_url.rstrip('/')}")
     return "\n".join(lines)
 
 
-def render_archived_bulletin_html(archive_id: int) -> str:
-    """Rend la page HTML complète d'une édition de revue de presse archivée à partir de son snapshot_json."""
+def compare_archived_bulletins(left_id: int, right_id: int) -> Optional[Dict[str, Any]]:
+    """
+    Comparateur d'éditions archivées (V6) :
+    Compare deux bulletins archivés (`left_id` = référence antérieure, `right_id` = édition comparée)
+    et extrait les évolutions par rubrique, nouveaux faits, dossiers persistants et faits clôturés.
+    """
     from app.database import get_archived_bulletin_by_id
-    archive = get_archived_bulletin_by_id(archive_id)
-    if not archive:
-        return "<html><body><h1>Archive de revue de presse introuvable.</h1></body></html>"
+
+    left = get_archived_bulletin_by_id(left_id)
+    right = get_archived_bulletin_by_id(right_id)
+    if not left or not right:
+        return None
 
     try:
-        articles = json.loads(archive.get("snapshot_json") or "[]")
+        left_arts = json.loads(left.get("snapshot_json") or "[]")
+        right_arts = json.loads(right.get("snapshot_json") or "[]")
     except Exception:
-        articles = []
+        left_arts, right_arts = [], []
 
-    return render_sdat_bulletin_html(
-        edition=archive.get("edition", "Matinée"),
-        custom_date=archive.get("edition_date"),
-        period_filter=archive.get("period_filter", "all"),
-        density_mode=archive.get("density_mode", "complet"),
-        chief_note=archive.get("chief_note", ""),
-        articles_list=articles,
-        ref_code=archive.get("ref_code")
-    )
+    left_rubs = Counter(a.get("sdat_rubrique") or SDAT_RUBRIQUES[4] for a in left_arts)
+    right_rubs = Counter(a.get("sdat_rubrique") or SDAT_RUBRIQUES[4] for a in right_arts)
+
+    rubrique_deltas = [
+        {
+            "rubrique": r,
+            "short_label": SDAT_RUBRIQUES_SHORT.get(r, r),
+            "left_count": left_rubs.get(r, 0),
+            "right_count": right_rubs.get(r, 0),
+            "delta": right_rubs.get(r, 0) - left_rubs.get(r, 0),
+        }
+        for r in SDAT_RUBRIQUES
+    ]
+
+    left_tokens = [(a, extract_semantic_tokens(a.get("display_title") or a.get("title") or "")) for a in left_arts]
+    right_tokens = [(a, extract_semantic_tokens(a.get("display_title") or a.get("title") or "")) for a in right_arts]
+
+    persistent = []
+    new_items = []
+    matched_left_ids = set()
+
+    for r_art, r_tok in right_tokens:
+        r_title = r_art.get("display_title") or r_art.get("title") or ""
+        matched = None
+        for l_art, l_tok in left_tokens:
+            same_id = r_art.get("id") and r_art.get("id") == l_art.get("id")
+            same_cluster = bool(r_art.get("ai_cluster_id") and r_art.get("ai_cluster_id") == l_art.get("ai_cluster_id"))
+            overlap = len(r_tok.intersection(l_tok))
+            if same_id or same_cluster or overlap >= 3:
+                matched = l_art
+                break
+        if matched is not None:
+            matched_left_ids.add(matched.get("id"))
+            persistent.append({
+                "title": r_title,
+                "previous_title": matched.get("display_title") or matched.get("title") or "",
+                "source_name": r_art.get("source_name") or "",
+                "rubrique": SDAT_RUBRIQUES_SHORT.get(r_art.get("sdat_rubrique") or "", ""),
+            })
+        else:
+            new_items.append({
+                "title": r_title,
+                "source_name": r_art.get("source_name") or "",
+                "rubrique": SDAT_RUBRIQUES_SHORT.get(r_art.get("sdat_rubrique") or "", ""),
+                "reliability_score": normalize_nato_score(r_art.get("reliability_score")),
+            })
+
+    dropped_items = [
+        {
+            "title": l_art.get("display_title") or l_art.get("title") or "",
+            "source_name": l_art.get("source_name") or "",
+            "rubrique": SDAT_RUBRIQUES_SHORT.get(l_art.get("sdat_rubrique") or "", ""),
+        }
+        for l_art, _ in left_tokens
+        if l_art.get("id") not in matched_left_ids
+    ]
+
+    return {
+        "left": {
+            "id": left["id"],
+            "ref_code": left["ref_code"],
+            "edition": left["edition"],
+            "edition_date": left["edition_date"],
+            "articles_count": len(left_arts),
+        },
+        "right": {
+            "id": right["id"],
+            "ref_code": right["ref_code"],
+            "edition": right["edition"],
+            "edition_date": right["edition_date"],
+            "articles_count": len(right_arts),
+        },
+        "rubrique_deltas": rubrique_deltas,
+        "new_items": new_items,
+        "persistent_items": persistent,
+        "dropped_items": dropped_items,
+    }
 
 
-
-def render_single_article_fiche_html(article_id: int) -> str:
-    """
-    Génère une Fiche d'Incident / Renseignement unitaire A4 haute fidélité
-    normée pour la Direction Générale de la Police Nationale (DGPN/SDAT).
-    Prête pour impression immédiate ou archivage PDF (window.print).
-    """
+def render_single_article_fiche_html(article_id: int) -> Optional[str]:
+    """Rend la Fiche d'Incident A4 via Jinja2 autoescape (retourne None si article introuvable -> HTTP 404)."""
     with get_db_connection() as conn:
-        row = conn.execute("""
-            SELECT 
-                a.id, a.title, COALESCE(a.title_fr, a.title) as display_title,
-                a.url, a.source_name, COALESCE(s.source_type, 'presse_indep') as source_type,
-                a.published_at, a.summary, a.content_clean,
-                COALESCE(a.content_fr, a.content_clean, a.summary) as display_content,
-                a.image_url, a.local_image_path, a.is_sanctuarized,
-                a.keyword_term, a.sdat_rubrique, a.bulletin_order,
-                a.detected_entities_json,
-                COALESCE(a.analyst_note, '') as analyst_note,
-                COALESCE(a.reliability_score, '') as reliability_score,
-                COALESCE(a.engine, 'google') as engine,
-                a.created_at
-            FROM articles a
-            LEFT JOIN sources s ON a.source_id = s.id
-            WHERE a.id = ?
-        """, (article_id,)).fetchone()
-
+        row = conn.execute(
+            """
+            SELECT id, title, title_fr, url, source_name, published_at, summary, content_clean, content_fr,
+                   image_url, local_image_path, keyword_term, engine, sdat_rubrique, analyst_note,
+                   reliability_score, detected_entities_json, bulletin_title_override,
+                   bulletin_summary_override, ai_summary
+            FROM articles
+            WHERE id = ?
+            """,
+            (article_id,),
+        ).fetchone()
         if not row:
-            return "<html><body><h1>Fiche d'incident introuvable.</h1></body></html>"
+            return None
 
-        tags_rows = conn.execute("""
-            SELECT t.name, t.color, at.matched_term, r.name as rule_name
-            FROM tags t
-            JOIN article_tags at ON at.tag_id = t.id
-            LEFT JOIN rules r ON r.id = at.rule_id
+        tag_rows = conn.execute(
+            """
+            SELECT t.name, t.color, at.matched_term
+            FROM article_tags at
+            JOIN tags t ON at.tag_id = t.id
             WHERE at.article_id = ?
-            ORDER BY t.name ASC
-        """, (article_id,)).fetchall()
-        tags = [dict(t) for t in tags_rows]
+            """,
+            (article_id,),
+        ).fetchall()
 
     art = dict(row)
-    rubrique = normalize_rubrique(art.get("sdat_rubrique"), art.get("keyword_term"))
-    pub_date = (art.get("published_at") or "")[:16].replace("T", " à ")
-    gen_date = datetime.now().strftime("%d/%m/%Y à %H:%M")
-    st_label = SOURCE_TYPE_LABELS.get(art.get("source_type", ""), "Presse")
+    art["display_title"] = (art.get("bulletin_title_override") or art.get("title_fr") or art.get("title") or "").strip()
+    body = (
+        art.get("bulletin_summary_override")
+        or art.get("content_fr")
+        or art.get("content_clean")
+        or art.get("summary")
+        or ""
+    ).strip()
+    body_paragraphs = [p.strip() for p in re.split(r"\n+", body) if p.strip()][:12]
+    art["safe_url"] = sanitize_safe_href(art.get("url"))
+    art["published_display"] = _format_published_display(art.get("published_at") or "")
 
-    # Décodage des entités
-    entities = []
-    if art.get("detected_entities_json"):
-        try:
-            entities = json.loads(art["detected_entities_json"])
-        except Exception:
-            pass
+    tags = [
+        {"name": tr["name"], "color": sanitize_hex_color(tr["color"], "#3b82f6"), "matched_term": tr["matched_term"]}
+        for tr in tag_rows
+    ]
 
-    # Décodage cotation OTAN
-    score = (art.get("reliability_score") or "").upper().strip()
-    score_desc = ""
-    nato_source_map = {
-        "A": "Complètement fiable (aucun doute)",
-        "B": "Généralement fiable (antécédents vérifiés)",
-        "C": "Assez fiable (parfois biaisé)",
-        "D": "Rarement fiable (source douteuse)",
-        "E": "Non fiable (désinformation probable)",
-        "F": "Fiabilité non évaluable"
-    }
-    nato_info_map = {
-        "1": "Recoupée et confirmée par d'autres sources",
-        "2": "Probablement vraie (concordance d'indices)",
-        "3": "Possiblement vraie (non contredite)",
-        "4": "Douteuse (peu plausible)",
-        "5": "Improbable (semble erronée)",
-        "6": "Vérité non évaluable"
-    }
-    if len(score) >= 2:
-        s_part = nato_source_map.get(score[0], "Source qualifiée")
-        i_part = nato_info_map.get(score[1], "Information qualifiée")
-        score_desc = f"{s_part} &bull; {i_part}"
-    elif score:
-        score_desc = "Cotation opérationnelle enregistrée"
+    entities: List[Dict[str, str]] = []
+    try:
+        raw_ents = json.loads(art.get("detected_entities_json") or "[]")
+        if isinstance(raw_ents, list):
+            for e in raw_ents[:8]:
+                if isinstance(e, dict) and e.get("name"):
+                    entities.append({
+                        "name": str(e["name"]),
+                        "category": str(e.get("category") or "Entité"),
+                        "color": sanitize_hex_color(e.get("color"), "#3b82f6"),
+                    })
+    except Exception:
+        pass
 
-    # Badges tags
-    tags_html = ""
-    if tags:
-        badges = []
-        for tg in tags:
-            c = html_lib.escape(tg.get("color") or "#3b82f6", quote=True)
-            t_name = html_lib.escape(tg.get("name") or "")
-            txt = f"#{t_name}"
-            if tg.get("matched_term"):
-                txt += f" (⚡ {html_lib.escape(tg.get('matched_term'))})"
-            badges.append(f'<span style="background:{c};color:#fff;padding:2px 8px;border-radius:10px;font-size:11px;font-weight:700;margin-right:6px;">{txt}</span>')
-        tags_html = " ".join(badges)
-
-    # Badges entités
-    ents_html = ""
-    if entities:
-        badges = []
-        for e in entities[:6]:
-            c = html_lib.escape(e.get("color") or "#475569", quote=True)
-            e_name = html_lib.escape(e.get("name") or "")
-            badges.append(f'<span style="background:#e2e8f0;color:#0f172a;border-left:3px solid {c};padding:2px 7px;border-radius:3px;font-size:11px;font-weight:600;margin-right:4px;">{e_name}</span>')
-        ents_html = " ".join(badges)
-
-    # Image
-    img_html = ""
-    local_url = get_article_local_image_url(art.get("local_image_path"))
-    if local_url:
-        img_html = f'<div style="text-align:center;margin:14px 0;"><img src="{safe_html_url(local_url)}" style="max-height:220px;max-width:100%;border-radius:6px;border:1px solid #cbd5e1;" alt="Illustration"></div>'
-    elif is_valid_http_image_url(art.get("image_url")):
-        clean_url = art["image_url"].strip()
-        img_html = f'<div style="text-align:center;margin:14px 0;"><img src="{safe_html_url(clean_url)}" style="max-height:220px;max-width:100%;border-radius:6px;border:1px solid #cbd5e1;" alt="Illustration"></div>'
-
-    # Paragraphes du corps
-    body = (art.get("display_content") or "").strip()
-    body_paragraphs = ""
-    if body:
-        paragraphs = [p.strip() for p in body.split("\n") if p.strip()]
-        body_paragraphs = "".join([f'<p style="margin:8px 0;line-height:1.6;font-size:13.5px;text-align:justify;color:#1e293b;">{html_lib.escape(p)}</p>' for p in paragraphs[:12]])
+    resolved_img = ""
+    if _resolve_local_jpeg_abs_path(art.get("local_image_path")):
+        resolved_img = art["local_image_path"]
     else:
-        body_paragraphs = '<p style="font-style:italic;color:#64748b;">Corps complet non disponible ou en attente d\'aspiration.</p>'
+        cand = sanitize_safe_href(art.get("image_url"))
+        if cand != "#":
+            resolved_img = cand
 
-    analyst_note = (art.get("analyst_note") or "").strip()
-    safe_url = safe_html_url(art.get("url"))
-    title_escaped = html_lib.escape(art.get("display_title") or "")
-    source_escaped = html_lib.escape(art.get("source_name") or "")
-    rubrique_escaped = html_lib.escape(rubrique)
-    engine_escaped = html_lib.escape(art.get('engine', 'google').upper())
-    pub_date_escaped = html_lib.escape(pub_date)
-    st_label_escaped = html_lib.escape(st_label)
-
-    return f"""<!DOCTYPE html>
-<html lang="fr">
-<head>
-  <meta charset="utf-8">
-  <title>Fiche SDAT #{art['id']:06d} — {title_escaped[:60]}</title>
-  <style>
-    @page {{
-      size: A4;
-      margin: 14mm 15mm 15mm 15mm;
-    }}
-    * {{
-      box-sizing: border-box;
-      -webkit-print-color-adjust: exact !important;
-      print-color-adjust: exact !important;
-    }}
-    body {{
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-      color: #0f172a;
-      background: #f1f5f9;
-      margin: 0;
-      padding: 20px;
-    }}
-    .fiche-container {{
-      max-width: 820px;
-      margin: 0 auto;
-      background: #fff;
-      padding: 32px 36px;
-      box-shadow: 0 4px 16px rgba(0,0,0,0.1);
-      border-radius: 8px;
-    }}
-    .toolbar {{
-      max-width: 820px;
-      margin: 0 auto 16px auto;
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-    }}
-    .btn {{
-      padding: 9px 18px;
-      border-radius: 6px;
-      font-weight: 700;
-      font-size: 13px;
-      cursor: pointer;
-      border: none;
-      text-decoration: none;
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-    }}
-    .btn-print {{ background: #1e3a8a; color: #fff; }}
-    .btn-print:hover {{ background: #1d4ed8; }}
-    .btn-back {{ background: #e2e8f0; color: #334155; }}
-    .btn-back:hover {{ background: #cbd5e1; }}
-    .header-table {{
-      width: 100%;
-      border-bottom: 2px solid #0f172a;
-      padding-bottom: 12px;
-      margin-bottom: 16px;
-    }}
-    .republic {{
-      font-size: 13px;
-      font-weight: 800;
-      text-transform: uppercase;
-      letter-spacing: 0.04em;
-      color: #0f172a;
-    }}
-    .sdat-title {{
-      font-size: 15px;
-      font-weight: 900;
-      color: #1e3a8a;
-      text-transform: uppercase;
-      letter-spacing: 0.05em;
-      margin-top: 2px;
-    }}
-    .cell-title {{
-      font-size: 12px;
-      font-weight: 700;
-      color: #475569;
-    }}
-    .fiche-badge {{
-      display: inline-block;
-      background: #dc2626;
-      color: #fff;
-      font-weight: 900;
-      font-size: 12px;
-      padding: 4px 12px;
-      border-radius: 4px;
-      text-transform: uppercase;
-      letter-spacing: 0.08em;
-    }}
-    .ref-box {{
-      text-align: right;
-      font-size: 11.5px;
-      color: #475569;
-    }}
-    .classified-banner {{
-      background: #fee2e2;
-      border: 1px solid #f87171;
-      color: #991b1b;
-      font-size: 11px;
-      font-weight: 800;
-      text-align: center;
-      padding: 4px 0;
-      border-radius: 4px;
-      text-transform: uppercase;
-      letter-spacing: 0.06em;
-      margin-bottom: 16px;
-    }}
-    .grid-meta {{
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 10px;
-      background: #f8fafc;
-      border: 1px solid #e2e8f0;
-      border-radius: 6px;
-      padding: 12px 14px;
-      font-size: 12px;
-      margin-bottom: 16px;
-    }}
-    .meta-item strong {{ color: #1e293b; }}
-    .nato-card {{
-      background: #eff6ff;
-      border: 1px solid #93c5fd;
-      border-left: 5px solid #2563eb;
-      border-radius: 6px;
-      padding: 10px 14px;
-      margin-bottom: 16px;
-    }}
-    .analyst-box {{
-      background: #fefce8;
-      border: 1px solid #fef08a;
-      border-left: 5px solid #eab308;
-      border-radius: 6px;
-      padding: 12px 16px;
-      margin-bottom: 18px;
-    }}
-    .footer-sign {{
-      margin-top: 28px;
-      border-top: 1px dashed #94a3b8;
-      padding-top: 12px;
-      display: flex;
-      justify-content: space-between;
-      font-size: 11px;
-      color: #64748b;
-    }}
-    @media print {{
-      body {{ background: #fff; padding: 0; }}
-      .fiche-container {{ box-shadow: none; padding: 0; max-width: 100%; }}
-      .toolbar {{ display: none !important; }}
-    }}
-  </style>
-</head>
-<body>
-  <div class="toolbar">
-    <button class="btn btn-back" onclick="window.history.back()">← Retour au Desk</button>
-    <button class="btn btn-print" onclick="window.print()">🖨️ Imprimer la Fiche A4 (PDF)</button>
-  </div>
-
-  <div class="fiche-container">
-    <div class="classified-banner">
-      CONFIDENTIEL POLICE NATIONALE &bull; USAGE INTERNE EXCLUSIF &bull; LOI SÛRETÉ NATIONALE
-    </div>
-
-    <table class="header-table">
-      <tr>
-        <td style="vertical-align: top;">
-          <div class="republic">République de Djibouti — Ministère de l'Intérieur</div>
-          <div class="sdat-title">Direction Générale de la Police Nationale &bull; Sous-Direction Anti-Terroriste (SDAT)</div>
-          <div class="cell-title">Cellule de Veille Stratégique &amp; Renseignement Cyber</div>
-        </td>
-        <td style="vertical-align: top; text-align: right;">
-          <span class="fiche-badge">FICHE DE RENSEIGNEMENT</span>
-          <div class="ref-box" style="margin-top: 6px;">
-            Réf : <strong>SDAT-FICHE-{art['id']:06d}</strong><br>
-            Émise le : {gen_date}
-          </div>
-        </td>
-      </tr>
-    </table>
-
-    <div style="font-size: 11.5px; font-weight: 800; color: #1e3a8a; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 4px;">
-      Théâtre : {rubrique_escaped}
-    </div>
-    <h1 style="font-size: 20px; font-weight: 900; line-height: 1.3; color: #0f172a; margin: 0 0 10px 0;">
-      {title_escaped}
-    </h1>
-
-    <div style="margin-bottom: 12px;">
-      {tags_html}
-    </div>
-
-    <div class="grid-meta">
-      <div class="meta-item"><strong>Source :</strong> {source_escaped} ({st_label_escaped})</div>
-      <div class="meta-item"><strong>Horodatage source :</strong> {pub_date_escaped}</div>
-      <div class="meta-item"><strong>Moteur d'acquisition :</strong> {engine_escaped}</div>
-      <div class="meta-item"><strong>Lien d'origine :</strong> <a href="{safe_url}" target="_blank" rel="noopener noreferrer" style="color:#2563eb;text-decoration:none;">Accéder à la publication &rarr;</a></div>
-      <div class="meta-item" style="grid-column: span 2;"><strong>Entités clés :</strong> {ents_html or "Non spécifiées"}</div>
-    </div>
-
-    <div class="nato-card">
-      <div style="display:flex;justify-content:space-between;align-items:center;">
-        <div>
-          <span style="font-size:12px;font-weight:800;color:#1e3a8a;text-transform:uppercase;">
-            Cotation Renseignement OTAN (Standard STANAG 2022) :
-          </span>
-          <span style="display:inline-block;background:#1e3a8a;color:#fff;font-weight:900;font-size:13px;padding:2px 8px;border-radius:4px;margin-left:6px;">
-            {html_lib.escape(score) if score else "NON COTÉ"}
-          </span>
-        </div>
-      </div>
-      <div style="font-size:11.5px;color:#334155;margin-top:4px;">
-        {html_lib.escape(score_desc) if score_desc else "Aucune cotation d'indice n'a encore été attribuée à cette source."}
-      </div>
-    </div>
-
-    <div class="analyst-box">
-      <div style="font-size:12.5px;font-weight:900;color:#854d0e;text-transform:uppercase;letter-spacing:0.04em;margin-bottom:4px;">
-        📝 Évaluation Analytique &amp; Synthèse de l'Officier de Veille
-      </div>
-      <div style="font-size:13.5px;color:#1c1917;line-height:1.5;">
-        {html_lib.escape(analyst_note) if analyst_note else "<em>Aucune observation particulière consignée par l'analyste.</em>"}
-      </div>
-    </div>
-
-    {img_html}
-
-    <div style="margin-top:14px;">
-      <div style="font-size:12.5px;font-weight:900;color:#1e3a8a;text-transform:uppercase;letter-spacing:0.04em;border-bottom:1px solid #cbd5e1;padding-bottom:4px;margin-bottom:8px;">
-        📄 Compte-Rendu Intégral des Faits
-      </div>
-      {body_paragraphs}
-    </div>
-
-    <div class="footer-sign">
-      <div>
-        Édité souverainement par OpenVeille Desk &bull; Cellule SDAT<br>
-        Document confidentiel soumis au secret professionnel
-      </div>
-      <div style="text-align:right;">
-        Visa de l'Officier de Veille :<br>
-        <span style="display:inline-block;width:120px;border-bottom:1px solid #475569;margin-top:14px;"></span>
-      </div>
-    </div>
-  </div>
-</body>
-</html>"""
+    tpl = _jinja_env.get_template("fiche_incident_a4.html")
+    return tpl.render(
+        article=art,
+        nato_info=decode_nato_score(art.get("reliability_score")),
+        tags=tags,
+        entities=entities,
+        resolved_img_src=resolved_img,
+        body_paragraphs=body_paragraphs,
+        generated_at=datetime.now(timezone.utc).strftime("%d/%m/%Y %H:%M"),
+    )

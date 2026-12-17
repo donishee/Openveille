@@ -276,7 +276,10 @@ CATEGORY_FOLDERS = {
 }
 
 def main():
-    conn = sqlite3.connect('/root/veille/data/veille.db', timeout=30.0)
+    import os
+    from pathlib import Path
+    db_path = os.environ.get("DATABASE_PATH") or str(Path(__file__).resolve().parent.parent / "data" / "veille.db")
+    conn = sqlite3.connect(db_path, timeout=30.0)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout = 30000;")
     cursor = conn.cursor()

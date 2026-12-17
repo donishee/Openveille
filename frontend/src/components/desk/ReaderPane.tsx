@@ -1,0 +1,871 @@
+import { Fragment, useEffect, useMemo, useState } from "react";
+import {
+  Briefcase,
+  CheckCircle2,
+  Copy,
+  ExternalLink,
+  FileDown,
+  FileText,
+  Languages,
+  Link2,
+  Loader2,
+  MapPin,
+  Maximize2,
+  Minimize2,
+  Printer,
+  RefreshCw,
+  ShieldCheck,
+  Sparkles,
+  Star,
+  Tag,
+  Volume2,
+  VolumeX,
+  X,
+} from "lucide-react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { api } from "../../api/client";
+import { useDeskStore } from "../../stores/useDeskStore";
+import type { DetectedEntity } from "../../types/api";
+import {
+  ENGINE_META,
+  NATO_OPTIONS,
+  detectTtsLang,
+  formatFullDate,
+  getCleanArticleUrl,
+  sanitizeHexColor,
+} from "../../utils/safe";
+
+/**
+ * Surlignage DOM 100 % sûr (aucun innerHTML) : découpe le texte brut en fragments React
+ * pour mettre en valeur les entités NER détectées dans le lecteur.
+ */
+function HighlightedParagraph({
+  text,
+  entities,
+  onClickEntity,
+}: {
+  text: string;
+  entities: DetectedEntity[];
+  onClickEntity: (name: string) => void;
+}) {
+  const parts = useMemo(() => {
+    const terms: Array<{ term: string; entity: DetectedEntity }> = [];
+    for (const ent of entities) {
+      if (ent.matched_alias && ent.matched_alias.length >= 3) {
+        terms.push({ term: ent.matched_alias, entity: ent });
+      }
+      if (ent.name && ent.name.length >= 3 && ent.name !== ent.matched_alias) {
+        terms.push({ term: ent.name, entity: ent });
+      }
+    }
+    if (terms.length === 0) return [{ str: text, entity: null as DetectedEntity | null }];
+    terms.sort((a, b) => b.term.length - a.term.length);
+    const escaped = terms.map((t) => t.term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+    const regex = new RegExp(`(${escaped.join("|")})`, "gi");
+    const lookup = new Map(terms.map((t) => [t.term.toLowerCase(), t.entity]));
+
+    return text.split(regex).map((chunk) => ({
+      str: chunk,
+      entity: lookup.get(chunk.toLowerCase()) || null,
+    }));
+  }, [text, entities]);
+
+  return (
+    <p className="text-sm leading-7 text-slate-200 mb-3.5 text-justify">
+      {parts.map((p, idx) =>
+        p.entity ? (
+          <button
+            key={idx}
+            type="button"
+            onClick={() => onClickEntity(p.entity!.name)}
+            title={`${p.entity.name} (${p.entity.category}) — Ouvrir la Fiche Cible`}
+            className="inline rounded px-1 py-0.2 font-semibold text-white hover:brightness-125 transition"
+            style={{
+              backgroundColor: `${sanitizeHexColor(p.entity.color)}33`,
+              borderBottom: `2px solid ${sanitizeHexColor(p.entity.color)}`,
+            }}
+          >
+            {p.str}
+          </button>
+        ) : (
+          <Fragment key={idx}>{p.str}</Fragment>
+        )
+      )}
+    </p>
+  );
+}
+
+export function ReaderPane() {
+  const selectedArticleId = useDeskStore((s) => s.selectedArticleId);
+  const selectArticle = useDeskStore((s) => s.selectArticle);
+  const readerFullscreen = useDeskStore((s) => s.readerFullscreen);
+  const setReaderFullscreen = useDeskStore((s) => s.setReaderFullscreen);
+  const openEntityDossier = useDeskStore((s) => s.openEntityDossier);
+  const setActiveSection = useDeskStore((s) => s.setActiveSection);
+  const analystRole = useDeskStore((s) => s.analystRole);
+  const autoTranslateEnabled = useDeskStore((s) => s.autoTranslateEnabled);
+  const showOriginalByArticle = useDeskStore((s) => s.showOriginalByArticle);
+  const toggleArticleOriginal = useDeskStore((s) => s.toggleArticleOriginal);
+  const setArticleOriginal = useDeskStore((s) => s.setArticleOriginal);
+  const pushToast = useDeskStore((s) => s.pushToast);
+
+  const queryClient = useQueryClient();
+
+  const [noteText, setNoteText] = useState("");
+  const [natoScore, setNatoScore] = useState("");
+  const [showTagPicker, setShowTagPicker] = useState(false);
+  const [showCasePicker, setShowCasePicker] = useState(false);
+  const [isSpeaking, setIsSpeaking] = useState(false);
+
+  const showOriginal = selectedArticleId !== null ? Boolean(showOriginalByArticle[selectedArticleId]) : false;
+
+  const articleQuery = useQuery({
+    queryKey: ["article", selectedArticleId],
+    enabled: selectedArticleId !== null,
+    queryFn: ({ signal }) => api.getArticle(selectedArticleId!, true, signal),
+  });
+
+  const { data: allTags = [] } = useQuery({
+    queryKey: ["tags"],
+    queryFn: ({ signal }) => api.getTags(signal),
+  });
+
+  const { data: allCases = [] } = useQuery({
+    queryKey: ["cases"],
+    enabled: showCasePicker,
+    queryFn: () => api.getCases(),
+  });
+
+  const article = articleQuery.data;
+
+  const translateMut = useMutation({
+    mutationFn: (force: boolean = false) => api.translateArticle(selectedArticleId!, force),
+    onSuccess: (res) => {
+      if (selectedArticleId !== null) setArticleOriginal(selectedArticleId, false);
+      queryClient.invalidateQueries({ queryKey: ["article", selectedArticleId] });
+      queryClient.invalidateQueries({ queryKey: ["articles"] });
+      if (res.status !== "french_native") {
+        pushToast("Traduction française (VF) prête.", "success");
+      }
+    },
+    onError: (e: Error) => pushToast(e.message, "error"),
+  });
+
+  useEffect(() => {
+    if (article) {
+      setNoteText(article.analyst_note || "");
+      setNatoScore(article.reliability_score || "");
+      queryClient.invalidateQueries({ queryKey: ["stats"] });
+      queryClient.invalidateQueries({ queryKey: ["folders"] });
+      // Auto-traduction à la volée si la dépêche ouverte n'est pas encore traduite
+      if (
+        autoTranslateEnabled &&
+        (!article.translation_status || article.translation_status === "none") &&
+        !article.title_fr &&
+        !translateMut.isPending
+      ) {
+        translateMut.mutate(false);
+      }
+    }
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+      setIsSpeaking(false);
+    }
+  }, [article?.id]);
+
+  const bookmarkMut = useMutation({
+    mutationFn: () => api.toggleBookmark(selectedArticleId!),
+    onSuccess: (res) => {
+      queryClient.invalidateQueries({ queryKey: ["article", selectedArticleId] });
+      queryClient.invalidateQueries({ queryKey: ["articles"] });
+      queryClient.invalidateQueries({ queryKey: ["stats"] });
+      queryClient.invalidateQueries({ queryKey: ["bulletin"] });
+      pushToast(res.message, res.is_bookmarked ? "success" : "info");
+    },
+  });
+
+  const readMut = useMutation({
+    mutationFn: (nextRead: boolean) => api.setArticleRead(selectedArticleId!, nextRead),
+    onSuccess: (res) => {
+      queryClient.invalidateQueries({ queryKey: ["article", selectedArticleId] });
+      queryClient.invalidateQueries({ queryKey: ["articles"] });
+      queryClient.invalidateQueries({ queryKey: ["stats"] });
+      pushToast(res.is_read ? "Marqué comme lu." : "Marqué comme non lu.", "info");
+    },
+  });
+
+  const fulltextMut = useMutation({
+    mutationFn: () => api.extractFulltext(selectedArticleId!),
+    onSuccess: (res) => {
+      queryClient.invalidateQueries({ queryKey: ["article", selectedArticleId] });
+      queryClient.invalidateQueries({ queryKey: ["articles"] });
+      pushToast(res.enriched ? "Texte intégral extrait et enrichi." : "Texte déjà optimal.", "success");
+    },
+    onError: (e: Error) => pushToast(e.message, "error"),
+  });
+
+  const saveNoteMut = useMutation({
+    mutationFn: () => api.updateNote(selectedArticleId!, { analyst_note: noteText, reliability_score: natoScore }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["article", selectedArticleId] });
+      queryClient.invalidateQueries({ queryKey: ["articles"] });
+      queryClient.invalidateQueries({ queryKey: ["bulletin"] });
+      pushToast("Note SDAT & cotation OTAN enregistrées.", "success");
+    },
+    onError: (e: Error) => pushToast(e.message, "error"),
+  });
+
+  const aiAnalyzeMut = useMutation({
+    mutationFn: () => api.analyzeArticleAi(selectedArticleId!),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["article", selectedArticleId] });
+      queryClient.invalidateQueries({ queryKey: ["articles"] });
+      pushToast("Analyse IA SDAT générée.", "success");
+    },
+    onError: (e: Error) => pushToast(e.message, "warning"),
+  });
+
+  const applyAiSuggestionsMut = useMutation({
+    mutationFn: () =>
+      api.updateBulletinMeta(selectedArticleId!, {
+        sdat_rubrique: article?.ai_rubrique_suggested,
+        reliability_score: article?.ai_nato_suggested,
+      }),
+    onSuccess: () => {
+      if (article?.ai_nato_suggested) setNatoScore(article.ai_nato_suggested);
+      queryClient.invalidateQueries({ queryKey: ["article", selectedArticleId] });
+      queryClient.invalidateQueries({ queryKey: ["articles"] });
+      pushToast("Suggestions IA appliquées (rubrique + cote OTAN).", "success");
+    },
+  });
+
+  const toggleTagMut = useMutation({
+    mutationFn: ({ tagId, hasTag }: { tagId: number; hasTag: boolean }) =>
+      hasTag ? api.removeArticleTag(selectedArticleId!, tagId) : api.addArticleTag(selectedArticleId!, tagId),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["article", selectedArticleId] });
+      queryClient.invalidateQueries({ queryKey: ["articles"] });
+      queryClient.invalidateQueries({ queryKey: ["tags"] });
+    },
+  });
+
+  const attachCaseMut = useMutation({
+    mutationFn: (caseId: number) => api.attachArticleToCase(caseId, selectedArticleId!),
+    onSuccess: () => {
+      setShowCasePicker(false);
+      queryClient.invalidateQueries({ queryKey: ["article", selectedArticleId] });
+      queryClient.invalidateQueries({ queryKey: ["cases"] });
+      pushToast("Dépêche épinglée au Dossier d'Enquête (protégée de la purge).", "success");
+    },
+    onError: (e: Error) => pushToast(e.message, "error"),
+  });
+
+  const workflowMut = useMutation({
+    mutationFn: (status: "raw" | "proposed" | "validated" | "rejected") =>
+      api.updateArticleWorkflow(selectedArticleId!, status),
+    onSuccess: (res) => {
+      queryClient.invalidateQueries({ queryKey: ["article", selectedArticleId] });
+      queryClient.invalidateQueries({ queryKey: ["articles"] });
+      queryClient.invalidateQueries({ queryKey: ["bulletin"] });
+      queryClient.invalidateQueries({ queryKey: ["stats"] });
+      const label =
+        res.workflow_status === "validated"
+          ? "Validée SDAT par le Chef de Service."
+          : res.workflow_status === "proposed"
+            ? "Proposée pour la Revue de Presse SDAT."
+            : res.workflow_status === "rejected"
+              ? "Écartée de la Revue SDAT."
+              : "Statut réinitialisé.";
+      pushToast(label, res.workflow_status === "rejected" ? "info" : "success");
+    },
+    onError: (e: Error) => pushToast(e.message, "error"),
+  });
+
+  const isViewingFrench = !showOriginal && Boolean(article?.title_fr || article?.content_fr);
+  const displayTitle = isViewingFrench ? article?.title_fr || article?.title || "" : article?.title || "";
+  const displayBody = isViewingFrench
+    ? article?.content_fr || article?.content_clean || article?.summary || ""
+    : article?.content_clean || article?.summary || "";
+  const paragraphs = displayBody
+    .split(/\n+/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  const safeHref = getCleanArticleUrl(article?.original_resolved_url || article?.url);
+  const imgSrc = article?.local_image_path || article?.image_url;
+
+  const handleToggleTts = () => {
+    if (!("speechSynthesis" in window)) {
+      pushToast("Synthèse vocale non supportée par ce navigateur.", "warning");
+      return;
+    }
+    if (isSpeaking) {
+      window.speechSynthesis.cancel();
+      setIsSpeaking(false);
+      return;
+    }
+    const spokenText = `${displayTitle}. ${displayBody}`.trim();
+    if (!spokenText) return;
+    const utt = new SpeechSynthesisUtterance(spokenText);
+    utt.lang = detectTtsLang(spokenText, isViewingFrench);
+    utt.onend = () => setIsSpeaking(false);
+    utt.onerror = () => setIsSpeaking(false);
+    window.speechSynthesis.cancel();
+    window.speechSynthesis.speak(utt);
+    setIsSpeaking(true);
+  };
+
+  const handleCopyFlash = async () => {
+    if (!article) return;
+    const lines = [
+      `⚡ FLASH RENSEIGNEMENT SDAT`,
+      `${displayTitle}`,
+      `Source : ${article.source_name} (${formatFullDate(article.published_at)})`,
+      article.reliability_score ? `Cotation OTAN : ${article.reliability_score}` : "",
+      article.analyst_note ? `Note analyste : ${article.analyst_note}` : "",
+      `Lien : ${safeHref}`,
+    ].filter(Boolean);
+    await navigator.clipboard.writeText(lines.join("\n"));
+    pushToast("Fiche Flash copiée dans le presse-papiers.", "success");
+  };
+
+  useEffect(() => {
+    if (selectedArticleId === null) return;
+    const onReaderAction = (ev: Event) => {
+      const action = (ev as CustomEvent<string>).detail;
+      if (action === "toggle-lang") {
+        if (!article?.title_fr && article?.translation_status !== "french_native") {
+          translateMut.mutate(false);
+        } else if (article?.translation_status === "completed") {
+          toggleArticleOriginal(selectedArticleId);
+        }
+      } else if (action === "extract-fulltext") {
+        fulltextMut.mutate();
+      } else if (action === "toggle-tags") {
+        setShowTagPicker((v) => !v);
+      } else if (action === "copy-flash") {
+        void handleCopyFlash();
+      }
+    };
+    window.addEventListener("openveille:reader-action", onReaderAction);
+    return () => window.removeEventListener("openveille:reader-action", onReaderAction);
+  }, [selectedArticleId, article?.id, article?.title_fr, displayTitle, safeHref]);
+
+  if (selectedArticleId === null) return null;
+
+  const containerClass = readerFullscreen
+    ? "fixed inset-0 z-50 bg-slate-950 flex flex-col"
+    : "w-full lg:w-[46%] xl:w-[44%] shrink-0 border-l border-slate-800 bg-slate-950/95 flex flex-col overflow-hidden";
+
+  return (
+    <aside aria-label="Volet de lecture détaillé" className={containerClass}>
+      {/* Barre d'outils lecteur */}
+      <div className="border-b border-slate-800 bg-slate-900/95 px-3 py-2 flex flex-wrap items-center justify-between gap-1.5">
+        <div className="flex flex-wrap items-center gap-1">
+          <button
+            type="button"
+            onClick={() => bookmarkMut.mutate()}
+            title="Retenir pour la Revue SDAT (s)"
+            aria-pressed={Boolean(article?.is_bookmarked)}
+            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-semibold ${
+              article?.is_bookmarked ? "bg-amber-500/20 text-amber-300" : "text-slate-300 hover:bg-slate-800"
+            }`}
+          >
+            <Star className={`h-3.5 w-3.5 ${article?.is_bookmarked ? "fill-amber-400" : ""}`} aria-hidden="true" />
+            <span className="hidden sm:inline">Revue</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => readMut.mutate(!article?.is_read)}
+            title="Basculer Lu / Non lu (m)"
+            className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
+          >
+            <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setShowTagPicker((v) => !v)}
+              title="Attribuer un tag (t)"
+              aria-expanded={showTagPicker}
+              className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
+            >
+              <Tag className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+            {showTagPicker && article && (
+              <div className="absolute left-0 top-full mt-1 z-30 w-52 rounded-xl border border-slate-700 bg-slate-900 p-2 shadow-2xl space-y-1">
+                {allTags.map((tg) => {
+                  const active = article.tags.some((t) => t.id === tg.id);
+                  return (
+                    <button
+                      key={tg.id}
+                      type="button"
+                      onClick={() => toggleTagMut.mutate({ tagId: tg.id, hasTag: active })}
+                      className={`w-full flex items-center justify-between rounded-lg px-2 py-1 text-xs ${
+                        active ? "bg-sky-500/20 text-sky-200 font-semibold" : "text-slate-300 hover:bg-slate-800"
+                      }`}
+                    >
+                      <span className="flex items-center gap-1.5">
+                        <span className="h-2 w-2 rounded-full" style={{ backgroundColor: sanitizeHexColor(tg.color) }} />
+                        #{tg.name}
+                      </span>
+                      {active && <span>✓</span>}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {article?.translation_status === "french_native" ? (
+            <span
+              title="Dépêche rédigée nativement en français"
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-900 px-2 py-1 text-[11px] font-semibold text-slate-400"
+            >
+              <Languages className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>FR natif</span>
+            </span>
+          ) : article?.translation_status === "completed" && article.title_fr ? (
+            <div className="inline-flex items-center gap-0.5">
+              <button
+                type="button"
+                onClick={() => toggleArticleOriginal(selectedArticleId)}
+                title={showOriginal ? "Revenir à la traduction française (f)" : "Afficher la langue originale (f)"}
+                className={`inline-flex items-center gap-1 rounded-l-lg border px-2 py-1.5 text-xs font-semibold transition-colors ${
+                  showOriginal
+                    ? "border-sky-500/40 bg-sky-500/20 text-sky-200 hover:bg-sky-500/30"
+                    : "border-emerald-500/40 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25"
+                }`}
+              >
+                <Languages className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{showOriginal ? "Voir VF" : "Voir VO"}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => translateMut.mutate(true)}
+                disabled={translateMut.isPending}
+                title="Forcer une nouvelle traduction française"
+                aria-label="Forcer une nouvelle traduction française"
+                className="inline-flex items-center rounded-r-lg border border-l-0 border-slate-700 bg-slate-900 px-1.5 py-1.5 text-xs text-slate-300 hover:bg-slate-800 hover:text-white disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${translateMut.isPending ? "animate-spin text-sky-400" : ""}`} aria-hidden="true" />
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => translateMut.mutate(false)}
+              disabled={translateMut.isPending}
+              title="Traduire cette dépêche en français (f)"
+              className="inline-flex items-center gap-1 rounded-lg border border-sky-500/50 bg-sky-600/25 px-2.5 py-1.5 text-xs font-semibold text-sky-100 hover:bg-sky-600/40 disabled:opacity-60 transition-colors"
+            >
+              {translateMut.isPending ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <Languages className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              <span>{translateMut.isPending ? "Traduction..." : "Traduire en FR"}</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => fulltextMut.mutate()}
+            disabled={fulltextMut.isPending}
+            title="Extraire le texte intégral + traduire (e)"
+            className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs text-slate-300 hover:bg-slate-800 disabled:opacity-50"
+          >
+            <FileDown className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => aiAnalyzeMut.mutate()}
+            disabled={aiAnalyzeMut.isPending}
+            title="Analyser cette dépêche avec le moteur IA hybride"
+            className="inline-flex items-center gap-1 rounded-lg border border-violet-500/40 bg-violet-500/15 px-2 py-1.5 text-xs font-semibold text-violet-200 hover:bg-violet-500/25 disabled:opacity-50"
+          >
+            <Sparkles className={`h-3.5 w-3.5 ${aiAnalyzeMut.isPending ? "animate-spin" : ""}`} aria-hidden="true" />
+            <span className="hidden sm:inline">IA</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleToggleTts}
+            title={isSpeaking ? "Arrêter la lecture vocale" : "Écouter la dépêche (langue active)"}
+            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs ${
+              isSpeaking ? "bg-emerald-500/20 text-emerald-300" : "text-slate-300 hover:bg-slate-800"
+            }`}
+          >
+            {isSpeaking ? <VolumeX className="h-3.5 w-3.5" aria-hidden="true" /> : <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />}
+          </button>
+
+          <button
+            type="button"
+            onClick={handleCopyFlash}
+            title="Copier Fiche Flash (c)"
+            className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
+          >
+            <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+
+          <a
+            href={`/api/articles/${selectedArticleId}/fiche`}
+            target="_blank"
+            rel="noopener noreferrer"
+            title="Ouvrir la Fiche d'Incident A4 officielle (p)"
+            className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
+          >
+            <Printer className="h-3.5 w-3.5" aria-hidden="true" />
+          </a>
+
+          {safeHref !== "#" && (
+            <a
+              href={safeHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              title="Ouvrir l'article original (v)"
+              className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
+            >
+              <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+            </a>
+          )}
+        </div>
+
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => setReaderFullscreen(!readerFullscreen)}
+            aria-label={readerFullscreen ? "Quitter le mode Zen" : "Mode Zen plein écran"}
+            title="Mode Zen plein écran (z)"
+            className="rounded-lg p-1.5 text-slate-300 hover:bg-slate-800"
+          >
+            {readerFullscreen ? <Minimize2 className="h-4 w-4" aria-hidden="true" /> : <Maximize2 className="h-4 w-4" aria-hidden="true" />}
+          </button>
+          <button
+            type="button"
+            onClick={() => selectArticle(null)}
+            aria-label="Fermer le volet de lecture"
+            title="Fermer (Échap)"
+            className="rounded-lg p-1.5 text-slate-300 hover:bg-slate-800 hover:text-white"
+          >
+            <X className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+
+      {/* Contenu */}
+      <div className="flex-1 overflow-y-auto px-5 py-5 max-w-4xl mx-auto w-full">
+        {articleQuery.isLoading || !article ? (
+          <div className="space-y-3 animate-pulse">
+            <div className="h-6 w-3/4 rounded bg-slate-800" />
+            <div className="h-44 rounded-xl bg-slate-800/70" />
+            <div className="h-24 rounded bg-slate-800/60" />
+          </div>
+        ) : (
+          <>
+            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400 mb-2">
+              <span className="font-bold text-sky-300">{article.source_name}</span>
+              <span>•</span>
+              <span>{formatFullDate(article.published_at)}</span>
+              <span>•</span>
+              <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[11px] text-slate-200">
+                {ENGINE_META[article.engine]?.label || article.engine}
+              </span>
+            </div>
+
+            <h2 className="text-lg font-extrabold text-white leading-snug mb-3">{displayTitle}</h2>
+
+            {/* Bannière d'état de traduction FR / VO */}
+            {article.translation_status === "completed" && article.title_fr && (
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-500/25 bg-emerald-950/20 px-3 py-1.5 text-[11px]">
+                <span className="inline-flex items-center gap-1.5 text-emerald-200">
+                  <Languages className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  {showOriginal
+                    ? "Affichage de la langue originale (VO)."
+                    : "Traduction automatique en français (VF) activée."}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => toggleArticleOriginal(article.id)}
+                  className="font-semibold text-sky-300 hover:text-sky-200 underline underline-offset-2"
+                >
+                  {showOriginal ? "Revenir à la traduction française (VF)" : "Afficher le texte original (VO)"}
+                </button>
+              </div>
+            )}
+
+            {/* Tags & Entités cliquables */}
+            {(article.tags.length > 0 || article.entities.length > 0) && (
+              <div className="flex flex-wrap items-center gap-1.5 mb-4">
+                {article.tags.map((t) => (
+                  <span
+                    key={t.id}
+                    className="rounded-full px-2.5 py-0.5 text-[11px] font-semibold text-white"
+                    style={{ backgroundColor: sanitizeHexColor(t.color) }}
+                  >
+                    #{t.name}
+                  </span>
+                ))}
+                {article.entities.map((ent) => (
+                  <button
+                    key={ent.name}
+                    type="button"
+                    onClick={() => openEntityDossier(ent.name)}
+                    className="rounded-full border border-slate-700 bg-slate-900 px-2.5 py-0.5 text-[11px] font-medium text-slate-200 hover:border-sky-500 hover:text-sky-200"
+                  >
+                    {ent.name} <span className="text-slate-400">({ent.category})</span>
+                  </button>
+                ))}
+                {(article.geo_mentions || []).slice(0, 4).map((g) => (
+                  <button
+                    key={g.name}
+                    type="button"
+                    onClick={() => setActiveSection("map")}
+                    title={`Voir ${g.name} sur la Carte Tactique`}
+                    className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-950/30 px-2.5 py-0.5 text-[11px] font-medium text-emerald-200 hover:bg-emerald-900/40"
+                  >
+                    <MapPin className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    {g.name}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {/* Barre Workflow SDAT (Analyste -> Chef de Service) + Épinglage Dossier */}
+            <div className="mb-4 rounded-xl border border-slate-800 bg-slate-900/75 p-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                <span className="font-bold text-slate-400 uppercase tracking-wider">Circuit SDAT :</span>
+                {article.workflow_status === "validated" ? (
+                  <span className="inline-flex items-center gap-1 rounded-md bg-emerald-500/20 border border-emerald-500/40 px-2 py-0.5 font-bold text-emerald-200">
+                    <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                    Validé par {article.validated_by || "Chef de Service"}
+                  </span>
+                ) : article.workflow_status === "proposed" ? (
+                  <span className="rounded-md bg-sky-500/20 border border-sky-500/40 px-2 py-0.5 font-bold text-sky-200">
+                    Proposé par {article.proposed_by || "Analyste"}
+                  </span>
+                ) : article.workflow_status === "rejected" ? (
+                  <span className="rounded-md bg-rose-500/20 border border-rose-500/40 px-2 py-0.5 font-bold text-rose-200">
+                    Écarté ({article.validated_by || "Chef"})
+                  </span>
+                ) : (
+                  <span className="text-slate-400">En attente de triage</span>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {article.workflow_status !== "proposed" && article.workflow_status !== "validated" && (
+                  <button
+                    type="button"
+                    onClick={() => workflowMut.mutate("proposed")}
+                    disabled={workflowMut.isPending}
+                    className="rounded-lg border border-sky-500/40 bg-sky-500/15 px-2.5 py-1 text-[11px] font-semibold text-sky-200 hover:bg-sky-500/25"
+                  >
+                    Proposer à la Revue
+                  </button>
+                )}
+                {analystRole === "chief" && article.workflow_status !== "validated" && (
+                  <button
+                    type="button"
+                    onClick={() => workflowMut.mutate("validated")}
+                    disabled={workflowMut.isPending}
+                    className="rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-emerald-500"
+                  >
+                    Valider SDAT
+                  </button>
+                )}
+                {analystRole === "chief" && article.workflow_status !== "rejected" && (
+                  <button
+                    type="button"
+                    onClick={() => workflowMut.mutate("rejected")}
+                    disabled={workflowMut.isPending}
+                    className="rounded-lg border border-rose-500/40 bg-rose-950/30 px-2 py-1 text-[11px] font-semibold text-rose-200 hover:bg-rose-900/50"
+                  >
+                    Écarter
+                  </button>
+                )}
+
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setShowCasePicker((v) => !v)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-[11px] font-semibold text-slate-200 hover:bg-slate-800"
+                  >
+                    <Briefcase className="h-3.5 w-3.5 text-sky-400" aria-hidden="true" />
+                    <span>Dossier{(article.cases?.length || 0) > 0 ? ` (${article.cases!.length})` : ""}</span>
+                  </button>
+                  {showCasePicker && (
+                    <div className="absolute right-0 top-full mt-1 z-30 w-60 rounded-xl border border-slate-700 bg-slate-900 p-2 shadow-2xl space-y-1">
+                      <div className="text-[10px] font-bold uppercase text-slate-400 px-2 py-1">
+                        Épingler dans un dossier d&apos;enquête
+                      </div>
+                      {allCases.length === 0 ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowCasePicker(false);
+                            setActiveSection("cases");
+                          }}
+                          className="w-full rounded-lg bg-sky-600/20 px-2 py-1.5 text-left text-xs text-sky-200 hover:bg-sky-600/30"
+                        >
+                          + Créer un dossier dans l&apos;onglet Dossiers
+                        </button>
+                      ) : (
+                        allCases.map((c) => {
+                          const linked = (article.cases || []).some((ac) => ac.id === c.id);
+                          return (
+                            <button
+                              key={c.id}
+                              type="button"
+                              onClick={() => attachCaseMut.mutate(c.id)}
+                              className={`w-full flex items-center justify-between rounded-lg px-2 py-1.5 text-left text-xs ${
+                                linked ? "bg-emerald-500/20 text-emerald-200 font-semibold" : "text-slate-200 hover:bg-slate-800"
+                              }`}
+                            >
+                              <span className="truncate">{c.code_ref} — {c.title}</span>
+                              {linked && <span>✓</span>}
+                            </button>
+                          );
+                        })
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* Encart Analyse IA SDAT */}
+            {article.ai_summary && (
+              <div className="mb-4 rounded-xl border border-violet-500/35 bg-violet-950/25 p-3.5">
+                <div className="flex items-center justify-between gap-2 mb-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-violet-300">
+                    <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                    Synthèse Assistée IA SDAT
+                  </span>
+                  {(article.ai_rubrique_suggested || article.ai_nato_suggested) && (
+                    <button
+                      type="button"
+                      onClick={() => applyAiSuggestionsMut.mutate()}
+                      className="rounded-md bg-violet-600/80 px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-violet-500"
+                    >
+                      Appliquer suggestions ({article.ai_nato_suggested || "Rubrique"})
+                    </button>
+                  )}
+                </div>
+                <div className="text-xs text-slate-200 whitespace-pre-line leading-relaxed">{article.ai_summary}</div>
+              </div>
+            )}
+
+            {/* Encart Note Analyste & Cotation OTAN unifiée */}
+            <div className="mb-4 rounded-xl border border-amber-500/30 bg-amber-950/15 p-3.5 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-amber-300">
+                  <FileText className="h-3.5 w-3.5" aria-hidden="true" />
+                  Qualification &amp; Note SDAT
+                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  {article.source_reliability_grade && !natoScore && (
+                    <button
+                      type="button"
+                      onClick={() => setNatoScore(`${article.source_reliability_grade}2`)}
+                      className="rounded-md border border-blue-500/40 bg-blue-500/15 px-2 py-0.5 text-[10px] font-bold text-blue-200 hover:bg-blue-500/25"
+                    >
+                      Source {article.source_reliability_grade} → Suggérer {article.source_reliability_grade}2
+                    </button>
+                  )}
+                  <label htmlFor="reader-nato-select" className="text-[11px] text-slate-300">
+                    Cotation OTAN :
+                  </label>
+                  <select
+                    id="reader-nato-select"
+                    value={natoScore}
+                    onChange={(e) => setNatoScore(e.target.value)}
+                    className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-100"
+                  >
+                    {NATO_OPTIONS.map((o) => (
+                      <option key={o.code} value={o.code}>
+                        {o.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+              <textarea
+                rows={2}
+                value={noteText}
+                onChange={(e) => setNoteText(e.target.value)}
+                placeholder="Commentaire de l'analyste, contexte opérationnel, recoupement terrain..."
+                className="w-full rounded-lg border border-slate-800 bg-slate-950/90 px-3 py-2 text-xs text-slate-100 placeholder:text-slate-500"
+              />
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => saveNoteMut.mutate()}
+                  disabled={saveNoteMut.isPending}
+                  className="rounded-lg bg-amber-600 px-3 py-1 text-xs font-semibold text-white hover:bg-amber-500 disabled:opacity-60"
+                >
+                  Enregistrer la qualification
+                </button>
+              </div>
+            </div>
+
+            {/* Corroboration multi-sources */}
+            {article.corroborated_articles && article.corroborated_articles.length > 0 && (
+              <div className="mb-4 rounded-xl border border-emerald-500/30 bg-emerald-950/20 p-3.5">
+                <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-emerald-300 mb-2">
+                  <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  Corroboration Multi-Sources ({article.corroborated_articles.length} autre(s) dépêche(s))
+                </div>
+                <ul className="space-y-1.5">
+                  {article.corroborated_articles.map((cor) => (
+                    <li key={cor.id} className="text-xs">
+                      <button
+                        type="button"
+                        onClick={() => selectArticle(cor.id)}
+                        className="text-left text-emerald-100 hover:text-sky-300 hover:underline"
+                      >
+                        <strong className="text-emerald-300">[{cor.source_name}]</strong> {cor.title}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {/* Image héro avec gestion d'erreur propre */}
+            {imgSrc && (
+              <img
+                src={imgSrc}
+                alt=""
+                onError={(e) => {
+                  e.currentTarget.style.display = "none";
+                }}
+                className="w-full max-h-72 object-cover rounded-xl mb-4 border border-slate-800"
+              />
+            )}
+
+            {/* Corps de texte avec surlignage DOM sûr des entités */}
+            <div className="mt-2">
+              {paragraphs.length > 0 ? (
+                paragraphs.map((para, idx) => (
+                  <HighlightedParagraph
+                    key={idx}
+                    text={para}
+                    entities={article.entities || []}
+                    onClickEntity={(name) => openEntityDossier(name)}
+                  />
+                ))
+              ) : (
+                <p className="text-xs italic text-slate-400">
+                  Aucun corps de texte extrait. Cliquez sur le bouton d'extraction plein texte ci-dessus ou ouvrez la source originale.
+                </p>
+              )}
+            </div>
+          </>
+        )}
+      </div>
+    </aside>
+  );
+}

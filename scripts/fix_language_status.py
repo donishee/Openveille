@@ -1,5 +1,7 @@
+import os
 import sqlite3
 import re
+from pathlib import Path
 
 FRENCH_ACCENTS = re.compile(r'[éèêëàâîïôùûçœæÉÈÊËÀÂÎÏÔÙÛÇ]')
 FRENCH_ELISIONS = re.compile(r"\b[cjdlsmnqu]['’][a-zA-Z\u00C0-\u017F]", re.I)
@@ -40,7 +42,8 @@ def detect_lang(text, source_name=''):
     return best
 
 def main():
-    conn = sqlite3.connect('/root/veille/data/veille.db')
+    db_path = os.environ.get("DATABASE_PATH") or str(Path(__file__).resolve().parent.parent / "data" / "veille.db")
+    conn = sqlite3.connect(db_path, timeout=30.0)
     cur = conn.cursor()
     cur.execute('SELECT id, title, summary, source_name, title_fr, translation_status FROM articles')
     rows = cur.fetchall()

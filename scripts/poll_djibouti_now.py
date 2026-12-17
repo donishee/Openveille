@@ -1,6 +1,8 @@
 import asyncio
 import sys
-sys.path.insert(0, '/root/veille')
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app.collector import poll_direct_source
 

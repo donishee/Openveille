@@ -1,7 +1,10 @@
+import os
 import sqlite3
+from pathlib import Path
 
 def purge_sources():
-    conn = sqlite3.connect('/root/veille/data/veille.db', timeout=30.0)
+    db_path = os.environ.get("DATABASE_PATH") or str(Path(__file__).resolve().parent.parent / "data" / "veille.db")
+    conn = sqlite3.connect(db_path, timeout=30.0)
     cursor = conn.cursor()
 
     # Identifiants ou motifs des sources internationales / maritimes généralistes à supprimer

@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Fiche de Renseignement SDAT #{{ article.id }} — {{ article.display_title }}</title>
+  <style>
+    @page { size: A4; margin: 16mm 14mm; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 24px;
+      background: #e2e8f0;
+      color: #0f172a;
+      font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 13px;
+      line-height: 1.6;
+    }
+    .toolbar { max-width: 210mm; margin: 0 auto 14px auto; display: flex; justify-content: flex-end; gap: 10px; }
+    .btn-print { background: #1e3a8a; color: #fff; border: none; border-radius: 8px; padding: 9px 16px; font-weight: 600; cursor: pointer; }
+    .sheet { max-width: 210mm; margin: 0 auto; background: #fff; padding: 18mm 16mm; box-shadow: 0 12px 32px rgba(15,23,42,0.14); border-radius: 4px; }
+    .banner { text-align: center; font-size: 10px; font-weight: 800; letter-spacing: 1.4px; color: #991b1b; border-top: 2px solid #991b1b; border-bottom: 2px solid #991b1b; padding: 5px 0; margin-bottom: 16px; }
+    .header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #0f172a; padding-bottom: 10px; margin-bottom: 16px; }
+    .header-left { font-size: 12px; color: #334155; }
+    .header-left strong { display: block; font-size: 15px; color: #0f172a; }
+    .header-right { text-align: right; font-size: 11.5px; color: #475569; }
+    .title { margin: 0 0 12px 0; font-size: 18px; font-weight: 800; color: #0f172a; }
+    .meta-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px 16px; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 6px; padding: 12px; margin-bottom: 14px; font-size: 12px; }
+    .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+    .chip { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; color: #fff; }
+    .nato-box { background: #eff6ff; border-left: 4px solid #1d4ed8; padding: 10px 12px; margin-bottom: 14px; font-size: 12.5px; }
+    .note-box { background: #fffbeb; border-left: 4px solid #d97706; padding: 10px 12px; margin-bottom: 14px; font-size: 12.5px; }
+    .ai-box { background: #f5f3ff; border-left: 4px solid #7c3aed; padding: 10px 12px; margin-bottom: 14px; font-size: 12.5px; }
+    .hero { max-width: 100%; max-height: 280px; object-fit: cover; border-radius: 4px; margin-bottom: 14px; display: block; }
+    .body p { margin: 0 0 10px 0; text-align: justify; }
+    .footer { margin-top: 24px; padding-top: 10px; border-top: 1px solid #cbd5e1; font-size: 11px; color: #475569; display: flex; justify-content: space-between; }
+    @media print {
+      body { background: #fff; padding: 0; }
+      .sheet { box-shadow: none; padding: 0; max-width: 100%; }
+      .toolbar { display: none !important; }
+    }
+  </style>
+</head>
+<body>
+  <div class="toolbar">
+    <button type="button" class="btn-print" onclick="window.print()">🖨️ Imprimer / Enregistrer en PDF (A4)</button>
+  </div>
+  <div class="sheet">
+    <div class="banner">CONFIDENTIEL POLICE NATIONALE &bull; FICHE D'INCIDENT SDAT &bull; DIFFUSION RESTREINTE</div>
+    <div class="header">
+      <div class="header-left">
+        République de Djibouti — Police Nationale
+        <strong>Sous-Direction Anti-Terroriste (SDAT)</strong>
+        Cellule de Veille Numérique &amp; Stratégique
+      </div>
+      <div class="header-right">
+        <div><strong>Fiche N° SDAT-{{ article.id }}</strong></div>
+        <div>Éditée le {{ generated_at }} UTC</div>
+        {% if article.sdat_rubrique %}<div>{{ article.sdat_rubrique }}</div>{% endif %}
+      </div>
+    </div>
+
+    <h1 class="title">{{ article.display_title }}</h1>
+
+    <div class="meta-grid">
+      <div><strong>Source :</strong> {{ article.source_name }}</div>
+      <div><strong>Date publication :</strong> {{ article.published_display }}</div>
+      <div><strong>Théâtre / Mot-clé :</strong> {{ article.keyword_term or 'Général' }}</div>
+      <div><strong>Vecteur d'acquisition :</strong> {{ article.engine }}</div>
+      <div style="grid-column: 1 / -1;"><strong>Lien source :</strong> <a href="{{ article.safe_url }}" target="_blank" rel="noopener noreferrer">{{ article.safe_url }}</a></div>
+    </div>
+
+    {% if nato_info %}
+    <div class="nato-box">
+      <strong>Cotation OTAN (STANAG 2022) — {{ nato_info.code }} :</strong> {{ nato_info.source_desc }} • {{ nato_info.info_desc }}
+    </div>
+    {% endif %}
+
+    {% if tags %}
+    <div class="chips">
+      {% for tg in tags %}
+      <span class="chip" style="background: {{ tg.color }};">#{{ tg.name }}{% if tg.matched_term %} ({{ tg.matched_term }}){% endif %}</span>
+      {% endfor %}
+    </div>
+    {% endif %}
+
+    {% if entities %}
+    <div class="chips">
+      {% for ent in entities %}
+      <span class="chip" style="background: {{ ent.color }};">{{ ent.name }} ({{ ent.category }})</span>
+      {% endfor %}
+    </div>
+    {% endif %}
+
+    {% if article.analyst_note %}
+    <div class="note-box">
+      <strong>Note d'Analyse SDAT :</strong><br />{{ article.analyst_note }}
+    </div>
+    {% endif %}
+
+    {% if article.ai_summary %}
+    <div class="ai-box">
+      <strong>Synthèse Assistée IA :</strong><br />
+      {% for ln in article.ai_summary.splitlines() %}
+        {% if ln.strip() %}<div>{{ ln }}</div>{% endif %}
+      {% endfor %}
+    </div>
+    {% endif %}
+
+    {% if resolved_img_src %}
+    <img class="hero" src="{{ resolved_img_src }}" alt="Illustration incident" />
+    {% endif %}
+
+    <div class="body">
+      {% for p in body_paragraphs %}
+      <p>{{ p }}</p>
+      {% endfor %}
+    </div>
+
+    <div class="footer">
+      <span>OpenVeille V6 — Desk Intelligence SDAT</span>
+      <span>Document à diffusion strictement interne</span>
+    </div>
+  </div>
+</body>
+</html>

@@ -1,7 +1,12 @@
 # Configuration de développement avec rechargement à chaud (Hot Reload)
-# Utilisation : docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d
+# Utilisation : docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build
 services:
   openveille-desk:
     command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8080", "--reload"]
+    volumes:
+      - ./app:/app/app
+      - ./frontend/dist:/app/frontend/dist
+      - ./data:/data
+      - ./backups:/backups
     environment:
-      - DEBUG=1
+      - DEBUG=true

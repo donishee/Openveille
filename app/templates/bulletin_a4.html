@@ -1,0 +1,304 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Revue de Presse SDAT — {{ edition_label }} ({{ date_str }})</title>
+  <style>
+    @page { size: A4; margin: 16mm 14mm; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 24px;
+      background: #e2e8f0;
+      color: #0f172a;
+      font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 13px;
+      line-height: 1.55;
+    }
+    .toolbar-actions {
+      max-width: 210mm;
+      margin: 0 auto 16px auto;
+      display: flex;
+      gap: 10px;
+      justify-content: flex-end;
+      flex-wrap: wrap;
+    }
+    .btn-action {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 9px 16px;
+      border-radius: 8px;
+      border: none;
+      font-weight: 600;
+      font-size: 13px;
+      cursor: pointer;
+      text-decoration: none;
+      color: #ffffff;
+    }
+    .btn-print { background: #1e3a8a; }
+    .btn-docx { background: #0f766e; }
+    .bulletin-sheet {
+      max-width: 210mm;
+      margin: 0 auto;
+      background: #ffffff;
+      padding: 18mm 16mm;
+      box-shadow: 0 12px 32px rgba(15, 23, 42, 0.14);
+      border-radius: 4px;
+    }
+    .classified-banner {
+      text-align: center;
+      font-size: 10px;
+      font-weight: 800;
+      letter-spacing: 1.4px;
+      color: #991b1b;
+      border-top: 2px solid #991b1b;
+      border-bottom: 2px solid #991b1b;
+      padding: 5px 0;
+      margin-bottom: 16px;
+    }
+    .bulletin-header {
+      text-align: center;
+      margin-bottom: 18px;
+      padding-bottom: 12px;
+      border-bottom: 1px solid #cbd5e1;
+    }
+    .official-republic { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.8px; color: #334155; }
+    .official-sdat { font-size: 16px; font-weight: 800; color: #0f172a; margin-top: 2px; }
+    .official-cell { font-size: 12px; color: #475569; margin-top: 2px; }
+    .bulletin-title-box {
+      background: #0f172a;
+      color: #ffffff;
+      padding: 14px 18px;
+      border-radius: 6px;
+      margin-bottom: 18px;
+    }
+    .bulletin-main-title { margin: 0 0 4px 0; font-size: 19px; font-weight: 800; }
+    .bulletin-sub-date { font-size: 12px; color: #cbd5e1; }
+    .chief-box {
+      background: #f8fafc;
+      border-left: 4px solid #1d4ed8;
+      padding: 12px 14px;
+      margin-bottom: 16px;
+      border-radius: 0 6px 6px 0;
+    }
+    .chief-box h3 { margin: 0 0 6px 0; font-size: 12px; text-transform: uppercase; color: #1d4ed8; letter-spacing: 0.6px; }
+    .alerts-box {
+      background: #fef2f2;
+      border-left: 4px solid #dc2626;
+      padding: 12px 14px;
+      margin-bottom: 16px;
+      border-radius: 0 6px 6px 0;
+    }
+    .alerts-box h3 { margin: 0 0 8px 0; font-size: 12px; text-transform: uppercase; color: #b91c1c; }
+    .alerts-box ul { margin: 0; padding-left: 18px; }
+    .alerts-box li { margin-bottom: 4px; }
+    .summary-table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-bottom: 22px;
+      font-size: 11.5px;
+    }
+    .summary-table th {
+      background: #1e293b;
+      color: #ffffff;
+      text-align: left;
+      padding: 7px 8px;
+      font-weight: 700;
+    }
+    .summary-table td {
+      padding: 6px 8px;
+      border-bottom: 1px solid #e2e8f0;
+      vertical-align: top;
+    }
+    .rubrique-header {
+      background: #f1f5f9;
+      border-left: 4px solid #0f172a;
+      padding: 8px 12px;
+      margin: 22px 0 12px 0;
+      font-size: 13.5px;
+      font-weight: 800;
+      color: #0f172a;
+      page-break-after: avoid;
+    }
+    .article-block {
+      margin-bottom: 18px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid #e2e8f0;
+      page-break-inside: avoid;
+    }
+    .article-title { margin: 0 0 4px 0; font-size: 14.5px; font-weight: 700; color: #0f172a; }
+    .article-meta { font-size: 11px; color: #475569; margin-bottom: 8px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .nato-pill {
+      display: inline-block;
+      background: #1e3a8a;
+      color: #ffffff;
+      font-weight: 700;
+      font-size: 10.5px;
+      padding: 2px 7px;
+      border-radius: 4px;
+    }
+    .corrob-banner {
+      background: #f0fdf4;
+      border-left: 3px solid #22c55e;
+      color: #166534;
+      padding: 6px 10px;
+      font-size: 11.5px;
+      margin-bottom: 8px;
+      border-radius: 0 4px 4px 0;
+    }
+    .article-hero {
+      max-width: 100%;
+      max-height: 280px;
+      object-fit: cover;
+      border-radius: 4px;
+      margin: 8px 0 10px 0;
+      display: block;
+    }
+    .article-body p { margin: 0 0 8px 0; text-align: justify; }
+    .analyst-note {
+      background: #fffbeb;
+      border-left: 3px solid #d97706;
+      padding: 8px 10px;
+      margin-top: 8px;
+      font-size: 12px;
+    }
+    .source-link { font-size: 11px; color: #2563eb; text-decoration: none; word-break: break-all; }
+    .signature-footer {
+      margin-top: 28px;
+      padding-top: 12px;
+      border-top: 1px solid #cbd5e1;
+      display: flex;
+      justify-content: space-between;
+      font-size: 11px;
+      color: #475569;
+    }
+    @media print {
+      body { background: #ffffff; padding: 0; }
+      .bulletin-sheet { box-shadow: none; padding: 0; max-width: 100%; }
+      .toolbar-actions { display: none !important; }
+    }
+  </style>
+</head>
+<body>
+  <div class="toolbar-actions">
+    <button type="button" class="btn-action btn-print" onclick="window.print()">🖨️ Imprimer / PDF (A4)</button>
+    <a class="btn-action btn-docx" href="{{ docx_download_url }}">📥 Télécharger Word (.docx)</a>
+  </div>
+
+  <div class="bulletin-sheet">
+    <div class="classified-banner">
+      CONFIDENTIEL POLICE NATIONALE &bull; DIFFUSION RESTREINTE SDAT &bull; LOI SÛRETÉ NATIONALE
+    </div>
+
+    <div class="bulletin-header">
+      <div class="official-republic">République de Djibouti — Police Nationale</div>
+      <div class="official-sdat">Sous-Direction Anti-Terroriste (SDAT)</div>
+      <div class="official-cell">Cellule de Veille Numérique &amp; Stratégique</div>
+    </div>
+
+    <div class="bulletin-title-box">
+      <h1 class="bulletin-main-title">Revue de Presse — {{ edition_label }}</h1>
+      <div class="bulletin-sub-date">
+        Édition du {{ date_str }} &bull; Réf : <strong>{{ code_ref }}</strong> &bull; {{ total_articles }} dépêche(s) retenue(s)
+        {% if is_archive %} &bull; <strong>ARCHIVE FIGÉE</strong>{% endif %}
+      </div>
+    </div>
+
+    {% if chief_note %}
+    <div class="chief-box">
+      <h3>Note d'Orientation du Chef de Veille</h3>
+      {% for line in chief_note.splitlines() %}
+        {% if line.strip() %}<p style="margin: 0 0 6px 0;">{{ line }}</p>{% endif %}
+      {% endfor %}
+    </div>
+    {% endif %}
+
+    {% if priority_alerts %}
+    <div class="alerts-box">
+      <h3>Alertes Prioritaires &amp; Points Chauds</h3>
+      <ul>
+        {% for al in priority_alerts %}
+        <li><strong>{{ al.display_title }}</strong> — <em>{{ al.source_name }}</em>{% if al.reliability_score %} [{{ al.reliability_score }}]{% endif %}</li>
+        {% endfor %}
+      </ul>
+    </div>
+    {% endif %}
+
+    {% if ordered_articles %}
+    <table class="summary-table">
+      <thead>
+        <tr>
+          <th style="width: 32px;">#</th>
+          <th style="width: 24%;">Rubrique</th>
+          <th>Titre de la Dépêche</th>
+          <th style="width: 16%;">Source</th>
+          <th style="width: 58px;">OTAN</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for art in ordered_articles %}
+        <tr>
+          <td><strong>{{ art.seq_num }}</strong></td>
+          <td>{{ art.sdat_rubrique_short }}</td>
+          <td>{{ art.display_title }}</td>
+          <td>{{ art.source_name }}</td>
+          <td>{% if art.reliability_score %}<span class="nato-pill">{{ art.reliability_score }}</span>{% else %}—{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <p style="text-align:center;color:#64748b;padding:24px 0;">Aucune dépêche retenue pour cette édition.</p>
+    {% endif %}
+
+    {% for rubrique, items in grouped_rubriques %}
+    <div class="rubrique-header">{{ rubrique }} ({{ items|length }})</div>
+      {% for art in items %}
+      <article class="article-block">
+        <h2 class="article-title">{{ art.seq_num }}. {{ art.display_title }}</h2>
+        <div class="article-meta">
+          <span><strong>Source :</strong> {{ art.source_name }}</span>
+          <span>&bull; {{ art.published_display }}</span>
+          {% if art.reliability_score %}<span class="nato-pill">Cote {{ art.reliability_score }}</span>{% endif %}
+          {% if art.was_translated %}<span>• Traduit en VF</span>{% endif %}
+        </div>
+
+        {% if art.corroboration_sources %}
+        <div class="corrob-banner">
+          <strong>Corroboration multi-sources :</strong> recoupé également par {{ art.corroboration_sources|join(', ') }}.
+        </div>
+        {% endif %}
+
+        {% if art.resolved_img_src %}
+        <img class="article-hero" src="{{ art.resolved_img_src }}" alt="Illustration dépêche" />
+        {% endif %}
+
+        <div class="article-body">
+          {% for para in art.body_paragraphs %}
+          <p>{{ para }}</p>
+          {% endfor %}
+          {% if art.truncated_body %}<p style="color:#64748b;font-style:italic;">[…] Synthèse tronquée selon le mode de densité ({{ density_mode }}).</p>{% endif %}
+        </div>
+
+        {% if art.analyst_note %}
+        <div class="analyst-note">
+          <strong>Commentaire Analyste SDAT :</strong> {{ art.analyst_note }}
+        </div>
+        {% endif %}
+
+        <div style="margin-top:6px;">
+          <a class="source-link" href="{{ art.safe_url }}" target="_blank" rel="noopener noreferrer">Source : {{ art.source_domain }}</a>
+        </div>
+      </article>
+      {% endfor %}
+    {% endfor %}
+
+    <div class="signature-footer">
+      <span>OpenVeille V6 — Système Souverain SDAT</span>
+      <span>Généré le {{ generated_at }} UTC &bull; Diffusion Restreinte</span>
+    </div>
+  </div>
+</body>
+</html>
