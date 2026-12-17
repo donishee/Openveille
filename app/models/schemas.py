@@ -421,6 +421,25 @@ class ChiefPinUnlockPayload(BaseModel):
     actor_name: Optional[str] = Field(default=None, max_length=60)
 
 
+class EntityWatchRuleUpsertPayload(BaseModel):
+    canonical_name: str = Field(..., min_length=1, max_length=120)
+    is_active: bool = True
+    min_mentions_24h: int = Field(default=4, ge=1, le=200)
+    min_velocity_ratio: float = Field(default=2.0, ge=1.0, le=50.0)
+    min_distinct_sources: int = Field(default=2, ge=1, le=50)
+    cooldown_hours: int = Field(default=6, ge=1, le=168)
+    channel_ids: List[int] = Field(default_factory=list, max_length=20)
+
+
+class TranslationSettingsUpdatePayload(BaseModel):
+    provider: Optional[Literal["unofficial_legacy", "local_nllb", "ollama", "disabled"]] = None
+    allow_unofficial_fallback: Optional[bool] = None
+    disable_mymemory: Optional[bool] = None
+    two_speed: Optional[bool] = None
+    nllb_base_url: Optional[str] = Field(default=None, max_length=300)
+    nllb_model_dir: Optional[str] = Field(default=None, max_length=400)
+
+
 class SourceReliabilityPayload(BaseModel):
     reliability_grade: str = Field(default="", max_length=4)
 

@@ -10,6 +10,7 @@ Correctifs V6 majeurs :
 - Réévaluation automatique des entités NER et règles SDAT après traduction d'un article étranger
 """
 
+import hashlib
 import logging
 import re
 import threading
@@ -20,12 +21,15 @@ from typing import Any, Dict, List, Optional, Tuple
 import httpx
 
 from app.core.config import get_settings
-from app.database import get_db_connection
+from app.database import get_app_setting, get_db_connection, set_app_setting, utc_now_iso
+from app.services.local_nllb import get_local_nllb_status, translate_texts_embedded
 
 logger = logging.getLogger("openveille.translator")
 
-_TRANSLATION_SEMAPHORE = threading.BoundedSemaphore(3)
+_TRANSLATION_SEMAPHORE = threading.BoundedSemaphore(2)
+_LOCAL_CPU_SEMAPHORE = threading.BoundedSemaphore(1)
 MAX_TRANSLATION_ATTEMPTS = 3
+TRANSLATION_SETTINGS_KEY = "translation_config"
 
 # Circuit-breaker fournisseur legacy (pause temporaire en cas d'échecs répétés / HTTP 429-403)
 _CB_LOCK = threading.Lock()
@@ -95,10 +99,27 @@ SPANISH_EXCLUSIVE = {
 }
 
 SOMALI_STOP = {
-    "iyo", "ee", "ka", "ku", "oo", "ah", "waxaa", "ayaa", "madaxweyne", "madaxweynaha",
+    "iyo", "ee", "ka", "ku", "oo", "ah", "waxaa", "ayaa", "ayaa", "madaxweyne", "madaxweynaha",
     "dowladda", "gobolka", "dalka", "ciidanka", "ciidamada", "socdaalkii", "xasan", "sheekh",
     "caddeeyey", "mowqifka", "dowladdiisa", "xiisadda", "soomaaliya", "dagaal", "kuwaas",
+    "wasiirka", "wasaaradda", "golaha", "baarlamaanka", "xukuumadda", "shacabka", "magaalada",
+    "muqdisho", "hargeysa", "jabuuti", "itoobiya", "badda", "amniga", "qaran", "qaranka",
+    "sheegay", "sheegtay", "dhawaaqay", "la", "uu", "ay", "in", "loo", "lagu", "laga",
+    "kulan", "shirka", "heshiis", "heshiiska", "weerar", "qarax", "booliska", "milatariga",
+    "xiriirka", "arrimaha", "dibadda", "gudaha", "cusub", "wararka", "maanta", "shalay",
+    "go'aan", "warbixin", "xogta", "dhaqaalaha", "dekedda", "xuduudda",
 }
+
+_SOMALI_DOMAINS = (
+    "bbc.com/somali",
+    "voasomali",
+    "garoweonline",
+    "hiiraan.com",
+    "caasimada.net",
+    "radiodalsan",
+    "somaliguardian",
+    "somalidispatch",
+)
 
 _FRENCH_ONLY_DOMAINS = (
     "lanation.dj",
@@ -166,8 +187,10 @@ def detect_source_language(text: str, source_name: str = "", source_url: str = "
 
     words = set(re.findall(r"\b[a-zA-Z\u00C0-\u017F]{2,}\b", t.lower()))
 
-    # 4. Somali (très distinctif ; exclut 'somalia' anglais)
-    if len(words.intersection(SOMALI_STOP)) >= 2:
+    # 4. Somali (très distinctif ; exclut 'somalia' anglais ; inclut indices domaines médias somalis)
+    if len(words.intersection(SOMALI_STOP)) >= 2 or (
+        any(dom in url_l for dom in _SOMALI_DOMAINS) and len(words.intersection(SOMALI_STOP)) >= 1
+    ):
         return "so"
 
     # 5. Scoring pondéré FR / EN / ES
@@ -186,27 +209,110 @@ def detect_source_language(text: str, source_name: str = "", source_url: str = "
     return best
 
 
-def _translate_chunk_local_nllb(clean: str, src_lang: str, base_url: str) -> Tuple[str, bool]:
-    """Appelle un micro-service souverain local NLLB-200 CTranslate2 (Phase 2 T2.1)."""
-    if not base_url:
-        return clean, False
-    src_flores = _NLLB_LANG_MAP.get(src_lang, "eng_Latn")
+def get_effective_translation_config() -> Dict[str, Any]:
+    """Fusionne la configuration `.env` avec les surcharges persistées dans `app_settings`."""
+    settings = get_settings()
+    base = {
+        "provider": settings.translation_provider,
+        "allow_unofficial_fallback": settings.allow_unofficial_translate_fallback,
+        "disable_mymemory": settings.disable_mymemory,
+        "two_speed": settings.translation_two_speed,
+        "nllb_base_url": settings.nllb_base_url,
+        "nllb_model_dir": settings.nllb_model_dir,
+        "nllb_cpu_threads": settings.nllb_cpu_threads,
+        "batch_size": settings.translation_batch_size,
+    }
     try:
-        endpoint = f"{base_url.rstrip('/')}/translate"
-        with httpx.Client(timeout=25.0) as client:
-            resp = client.post(
-                endpoint,
-                json={"texts": [clean], "src_lang": src_flores, "tgt_lang": "fra_Latn"},
+        stored = get_app_setting(TRANSLATION_SETTINGS_KEY)
+        if isinstance(stored, dict):
+            for k in ("provider", "allow_unofficial_fallback", "disable_mymemory", "two_speed", "nllb_base_url", "nllb_model_dir"):
+                if k in stored and stored[k] is not None:
+                    base[k] = stored[k]
+    except Exception:
+        pass
+    return base
+
+
+def update_translation_config(updates: Dict[str, Any]) -> Dict[str, Any]:
+    """Enregistre les préférences du moteur de traduction dans `app_settings` sans redémarrage."""
+    current = get_effective_translation_config()
+    allowed = {"provider", "allow_unofficial_fallback", "disable_mymemory", "two_speed", "nllb_base_url", "nllb_model_dir"}
+    stored = get_app_setting(TRANSLATION_SETTINGS_KEY)
+    merged = dict(stored) if isinstance(stored, dict) else {}
+    for k, v in updates.items():
+        if k in allowed and v is not None:
+            merged[k] = v
+            current[k] = v
+    set_app_setting(TRANSLATION_SETTINGS_KEY, merged)
+    reset_translation_circuit_breaker()
+    return current
+
+
+def _cache_key(text: str, src_lang: str, provider: str) -> str:
+    return hashlib.sha256(f"{provider}|{src_lang}|{text}".encode("utf-8")).hexdigest()
+
+
+def _cache_get(text: str, src_lang: str, provider: str) -> Optional[str]:
+    try:
+        key = _cache_key(text, src_lang, provider)
+        with get_db_connection() as conn:
+            row = conn.execute("SELECT translated_text FROM translation_cache WHERE cache_key = ?", (key,)).fetchone()
+            return str(row["translated_text"]) if row and row["translated_text"] else None
+    except Exception:
+        return None
+
+
+def _cache_put(text: str, src_lang: str, provider: str, translated: str) -> None:
+    if not translated or len(text) > 1200:
+        return
+    try:
+        key = _cache_key(text, src_lang, provider)
+        with get_db_connection() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO translation_cache (cache_key, src_lang, provider, translated_text, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (key, src_lang, provider, translated, utc_now_iso()),
             )
-        if resp.status_code == 200:
-            data = resp.json()
-            translations = data.get("translations") or []
-            if translations and isinstance(translations[0], str):
-                res = translations[0].strip()
-                if res and res.casefold() != clean.casefold():
-                    return res, True
-    except Exception as exc:
-        logger.debug(f"Fournisseur local_nllb indisponible ({src_lang}->fr): {exc}")
+            conn.commit()
+    except Exception:
+        pass
+
+
+def _translate_chunk_local_nllb(clean: str, src_lang: str, cfg: Dict[str, Any]) -> Tuple[str, bool]:
+    """
+    Traduit via NLLB-200 CTranslate2 int8 CPU :
+    - Priorité au micro-service HTTP si `nllb_base_url` est renseigné (Docker / service dédié)
+    - Sinon moteur natif intégré `app/services/local_nllb.py` (idéal tour Windows / Mac sans Docker)
+    """
+    src_flores = _NLLB_LANG_MAP.get(src_lang, "eng_Latn")
+    base_url = (cfg.get("nllb_base_url") or "").strip()
+
+    if base_url:
+        try:
+            endpoint = f"{base_url.rstrip('/')}/translate"
+            with httpx.Client(timeout=25.0) as client:
+                resp = client.post(
+                    endpoint,
+                    json={"texts": [clean], "src_lang": src_flores, "tgt_lang": "fra_Latn"},
+                )
+            if resp.status_code == 200:
+                data = resp.json()
+                translations = data.get("translations") or []
+                if translations and isinstance(translations[0], str):
+                    res = translations[0].strip()
+                    if res and res.casefold() != clean.casefold():
+                        return res, True
+        except Exception as exc:
+            logger.debug(f"Fournisseur HTTP local_nllb indisponible ({src_lang}->fr): {exc}")
+        return clean, False
+
+    model_dir = (cfg.get("nllb_model_dir") or "").strip()
+    cpu_threads = int(cfg.get("nllb_cpu_threads") or 4)
+    embedded = translate_texts_embedded([clean], src_flores, "fra_Latn", model_dir=model_dir, cpu_threads=cpu_threads)
+    if embedded and embedded[0] and embedded[0].casefold() != clean.casefold():
+        return embedded[0], True
     return clean, False
 
 
@@ -242,7 +348,8 @@ def _translate_chunk_ollama(clean: str, src_lang: str, base_url: str, model: str
 def _translate_single_chunk(text: str, src_lang: str) -> Tuple[str, bool]:
     """
     Traduit un bloc de texte vers le français selon la politique souveraine configurée :
-    - `local_nllb` : micro-service CPU souverain local (Phase 2 T2.1)
+    - Cache SQLite `translation_cache` vérifié en priorité (0 ms CPU sur doublons agrégateurs)
+    - `local_nllb` : NLLB-200 CTranslate2 int8 CPU (natif ou HTTP)
     - `ollama` : LLM local souverain
     - `disabled` : aucun appel réseau sortant
     - `unofficial_legacy` (ou repli si `ALLOW_UNOFFICIAL_TRANSLATE_FALLBACK=true`) :
@@ -258,26 +365,35 @@ def _translate_single_chunk(text: str, src_lang: str) -> Tuple[str, bool]:
         return clean, True
 
     settings = get_settings()
-    provider = settings.translation_provider
+    cfg = get_effective_translation_config()
+    provider = str(cfg["provider"])
+    allow_fallback = bool(cfg["allow_unofficial_fallback"])
+    disable_mymemory = bool(cfg["disable_mymemory"])
 
     if provider == "disabled":
         return clean, False
 
+    cached = _cache_get(clean, src_lang, provider)
+    if cached:
+        return cached, True
+
     if provider == "local_nllb":
-        tr, ok = _translate_chunk_local_nllb(clean, src_lang, settings.nllb_base_url)
+        tr, ok = _translate_chunk_local_nllb(clean, src_lang, cfg)
         if ok:
+            _cache_put(clean, src_lang, "local_nllb", tr)
             return tr, True
-        if not settings.allow_unofficial_translate_fallback:
+        if not allow_fallback:
             return clean, False
 
     if provider == "ollama":
         tr, ok = _translate_chunk_ollama(clean, src_lang, settings.ollama_base_url, settings.ollama_model)
         if ok:
+            _cache_put(clean, src_lang, "ollama", tr)
             return tr, True
-        if not settings.allow_unofficial_translate_fallback:
+        if not allow_fallback:
             return clean, False
 
-    if provider != "unofficial_legacy" and not settings.allow_unofficial_translate_fallback:
+    if provider != "unofficial_legacy" and not allow_fallback:
         return clean, False
 
     # Circuit-breaker legacy : évite le martelage en cas de 429/403 prolongé
@@ -306,6 +422,7 @@ def _translate_single_chunk(text: str, src_lang: str) -> Tuple[str, bool]:
             if res and res.casefold() != clean.casefold():
                 with _CB_LOCK:
                     _LEGACY_CONSECUTIVE_FAILURES = 0
+                _cache_put(clean, src_lang, "unofficial_legacy", res)
                 return res, True
         elif resp.status_code in (403, 429):
             rate_limited = True
@@ -320,12 +437,13 @@ def _translate_single_chunk(text: str, src_lang: str) -> Tuple[str, bool]:
         if res and res.strip() and res.strip().casefold() != clean.casefold():
             with _CB_LOCK:
                 _LEGACY_CONSECUTIVE_FAILURES = 0
+            _cache_put(clean, src_lang, "unofficial_legacy", res.strip())
             return res.strip(), True
     except Exception as exc:
         logger.debug(f"Tier 2 deep-translator échoué ({src_lang}->fr): {exc}")
 
     # Tier 3 : MyMemory DÉSACTIVÉ PAR DÉFAUT (DISABLE_MYMEMORY=true) pour éviter toute fuite publique
-    if not settings.disable_mymemory and len(clean) <= 450:
+    if not disable_mymemory and len(clean) <= 450:
         try:
             encoded = urllib.parse.quote(clean)
             url = f"https://api.mymemory.translated.net/get?q={encoded}&langpair={src_lang}|fr"
@@ -361,7 +479,11 @@ def _translate_single_chunk(text: str, src_lang: str) -> Tuple[str, bool]:
 
 
 def translate_text_with_status(text: Optional[str], src_lang: Optional[str] = None) -> Tuple[str, bool]:
-    """Traduit un texte complet en français par blocs de <= 1800 caractères et renvoie `(texte, ok)`."""
+    """
+    Traduit un texte complet en français et renvoie `(texte, ok)`.
+    Respecte la limite stricte 512 tokens SentencePiece de NLLB-200 en mode `local_nllb`
+    (<= 450 car. AR/AM/ZH/RU, <= 600 car. EN/SO/ES/TR) pour éviter toute troncature silencieuse.
+    """
     if not text or not text.strip():
         return "", True
     clean_text = text.strip()
@@ -369,8 +491,11 @@ def translate_text_with_status(text: Optional[str], src_lang: Optional[str] = No
     if detected == "fr":
         return clean_text, True
 
-    # Limite plus courte pour arabe/amharique afin de rester fluide
-    max_chunk = 1400 if detected in ("ar", "am", "zh", "ru") else 2000
+    cfg = get_effective_translation_config()
+    if cfg["provider"] == "local_nllb":
+        max_chunk = 450 if detected in ("ar", "am", "zh", "ru") else 600
+    else:
+        max_chunk = 1400 if detected in ("ar", "am", "zh", "ru") else 2000
 
     if len(clean_text) <= max_chunk:
         return _translate_single_chunk(clean_text, detected)
@@ -456,10 +581,13 @@ def _post_translation_enrich(article_id: int, title_orig: str, title_fr: str, co
         logger.debug(f"Enrichissement post-traduction ignoré #{article_id}: {exc}")
 
 
-def translate_article_to_french(article_id: int, force: bool = False) -> Dict[str, Any]:
+def translate_article_to_french(article_id: int, force: bool = False, title_only: bool = False) -> Dict[str, Any]:
     """
-    Traduit le titre et le contenu d'un article étranger en français avec sémaphore anti-429.
-    Ne met en cache `completed` que si la traduction a réellement réussi.
+    Traduit le titre et le contenu d'un article étranger en français.
+    Supporte la stratégie 2 vitesses CPU (`T2.1`) :
+    - `title_only=True` (Passe 1 en arrière-plan) : traduit titre + chapô (300 car.) et marque `'title_only'`.
+    - `title_only=False` (Passe 2 à l'ouverture / étoilage / Préparer tout) : traduit tout le corps et marque `'completed'`.
+    Ne saute jamais `'title_only'` en Passe 2 !
     """
     with get_db_connection() as conn:
         row = conn.execute(
@@ -493,7 +621,7 @@ def translate_article_to_french(article_id: int, force: bool = False) -> Dict[st
             conn.execute(
                 """
                 UPDATE articles
-                SET title_fr = ?, content_fr = ?, translation_status = 'french_native'
+                SET title_fr = ?, content_fr = ?, translation_status = 'french_native', translation_provider = 'french_native'
                 WHERE id = ?
                 """,
                 (title_orig, content_orig, article_id),
@@ -508,25 +636,45 @@ def translate_article_to_french(article_id: int, force: bool = False) -> Dict[st
             "content_fr": row["content_fr"] or "",
             "status": "completed",
         }
+    if not force and title_only and row["title_fr"] and row["translation_status"] == "title_only":
+        return {
+            "id": article_id,
+            "title_fr": row["title_fr"],
+            "content_fr": row["content_fr"] or "",
+            "status": "title_only",
+        }
+
+    cfg = get_effective_translation_config()
+    active_provider = str(cfg["provider"])
+    sem = _LOCAL_CPU_SEMAPHORE if active_provider in ("local_nllb", "ollama") else _TRANSLATION_SEMAPHORE
 
     attempts = int(row["translation_attempts"] or 0) + 1
-    with _TRANSLATION_SEMAPHORE:
-        title_fr, title_ok = translate_text_with_status(title_orig, src_lang=src_lang)
+    body_to_translate = (row["summary"] or content_orig)[:300] if title_only else content_orig
+    is_partial = bool(title_only and len(content_orig.strip()) > 320)
+
+    with sem:
+        if not force and row["title_fr"] and row["translation_status"] == "title_only":
+            title_fr, title_ok = row["title_fr"], True
+        else:
+            title_fr, title_ok = translate_text_with_status(title_orig, src_lang=src_lang)
+
         content_fr, content_ok = (
-            translate_text_with_status(content_orig, src_lang=src_lang) if content_orig.strip() else ("", True)
+            translate_text_with_status(body_to_translate, src_lang=src_lang) if body_to_translate.strip() else ("", True)
         )
 
-    success = bool(title_ok and (content_ok or not content_orig.strip()))
+    success = bool(title_ok and (content_ok or not body_to_translate.strip()))
+    target_status = "title_only" if (success and is_partial) else ("completed" if success else "failed")
 
     with get_db_connection() as conn:
         if success:
             conn.execute(
                 """
                 UPDATE articles
-                SET title_fr = ?, content_fr = ?, translation_status = 'completed', translation_attempts = ?
+                SET title_fr = ?, content_fr = ?, translation_status = ?,
+                    translation_provider = ?, translation_attempts = ?
                 WHERE id = ?
                 """,
-                (title_fr, content_fr, attempts, article_id),
+                (title_fr, content_fr, target_status, active_provider, attempts, article_id),
             )
         else:
             conn.execute(
@@ -541,22 +689,35 @@ def translate_article_to_french(article_id: int, force: bool = False) -> Dict[st
 
     if success:
         _post_translation_enrich(article_id, title_orig, title_fr, content_orig, content_fr, src_name)
-        logger.info(f"Article #{article_id} traduit ({src_lang}->fr) : {title_fr[:45]}...")
-        return {"id": article_id, "title_fr": title_fr, "content_fr": content_fr, "status": "completed"}
+        logger.info(f"Article #{article_id} traduit [{target_status}/{active_provider}] ({src_lang}->fr) : {title_fr[:45]}...")
+        return {
+            "id": article_id,
+            "title_fr": title_fr,
+            "content_fr": content_fr,
+            "status": target_status,
+            "provider": active_provider,
+        }
 
     return {"id": article_id, "title_fr": title_orig, "content_fr": content_orig, "status": "failed"}
 
 
-def auto_translate_pending_batch(limit: int = 20) -> int:
+def auto_translate_pending_batch(limit: Optional[int] = None) -> int:
     """
     Traduit un lot d'articles étrangers en attente en respectant MAX_TRANSLATION_ATTEMPTS
-    (empêche la famine de file sur des articles en échec répété).
+    et la stratégie 2 vitesses CPU (`title_only` en Passe 1 pour les moteurs locaux).
     """
+    cfg = get_effective_translation_config()
+    if cfg["provider"] == "disabled":
+        return 0
+
+    batch_limit = int(limit if limit is not None else cfg.get("batch_size", 10))
+    use_two_speed = bool(cfg["two_speed"] and cfg["provider"] in ("local_nllb", "ollama"))
+
     with get_db_connection() as conn:
         rows = conn.execute(
             """
             SELECT a.id, a.title, a.url, a.summary, a.content_clean, a.published_at,
-                   COALESCE(s.name, a.source_name) AS source_name
+                   a.is_bookmarked, COALESCE(s.name, a.source_name) AS source_name
             FROM articles a
             LEFT JOIN sources s ON a.source_id = s.id
             WHERE (a.translation_status IS NULL OR a.translation_status IN ('none', 'pending', 'failed'))
@@ -565,7 +726,7 @@ def auto_translate_pending_batch(limit: int = 20) -> int:
             ORDER BY a.is_bookmarked DESC, a.published_at DESC
             LIMIT ?
             """,
-            (MAX_TRANSLATION_ATTEMPTS, limit),
+            (MAX_TRANSLATION_ATTEMPTS, batch_limit),
         ).fetchall()
 
     if not rows:
@@ -582,7 +743,7 @@ def auto_translate_pending_batch(limit: int = 20) -> int:
                     conn_w.execute(
                         """
                         UPDATE articles
-                        SET title_fr = ?, content_fr = ?, translation_status = 'french_native'
+                        SET title_fr = ?, content_fr = ?, translation_status = 'french_native', translation_provider = 'french_native'
                         WHERE id = ?
                         """,
                         (r["title"], r["content_clean"] or r["summary"] or "", art_id),
@@ -590,10 +751,13 @@ def auto_translate_pending_batch(limit: int = 20) -> int:
                     conn_w.commit()
                 continue
 
-            res = translate_article_to_french(art_id)
-            if res.get("status") in ("completed", "french_native"):
+            # Les dépêches étoilées passent toujours en traduction complète (Passe 2)
+            pass_title_only = use_two_speed and not bool(r["is_bookmarked"])
+            res = translate_article_to_french(art_id, title_only=pass_title_only)
+            if res.get("status") in ("completed", "title_only", "french_native"):
                 count += 1
-            time.sleep(0.35)  # Courtoisie anti-429
+            if cfg["provider"] == "unofficial_legacy":
+                time.sleep(0.35)  # Courtoisie anti-429 uniquement sur legacy externe
         except Exception as exc:
             logger.debug(f"Erreur auto-traduction article #{r['id']}: {exc}")
 
@@ -603,8 +767,8 @@ def auto_translate_pending_batch(limit: int = 20) -> int:
 
 
 def get_translation_stats_sync() -> Dict[str, Any]:
-    """Retourne les métriques de traduction et l'état du fournisseur actif pour `/api/stats`."""
-    settings = get_settings()
+    """Retourne les métriques complètes de traduction et le diagnostic NLLB CPU pour `/api/stats` et `/api/translation/status`."""
+    cfg = get_effective_translation_config()
     with get_db_connection() as conn:
         rows = conn.execute(
             """
@@ -613,25 +777,35 @@ def get_translation_stats_sync() -> Dict[str, Any]:
             GROUP BY st
             """
         ).fetchall()
+        try:
+            cache_entries = int(conn.execute("SELECT COUNT(*) FROM translation_cache").fetchone()[0])
+        except Exception:
+            cache_entries = 0
+
     counts = {r["st"]: int(r["cnt"]) for r in rows}
     completed = counts.get("completed", 0)
+    title_only = counts.get("title_only", 0)
     failed = counts.get("failed", 0)
     french_native = counts.get("french_native", 0)
     pending = counts.get("none", 0) + counts.get("pending", 0)
-    attempted = completed + failed
-    success_rate = round((completed / attempted) * 100.0, 1) if attempted > 0 else 100.0
+    attempted = completed + title_only + failed
+    success_rate = round(((completed + title_only) / attempted) * 100.0, 1) if attempted > 0 else 100.0
     with _CB_LOCK:
         cb_open = time.monotonic() < _LEGACY_COOLDOWN_UNTIL
     return {
-        "provider": settings.translation_provider,
-        "disable_mymemory": settings.disable_mymemory,
-        "allow_unofficial_fallback": settings.allow_unofficial_translate_fallback,
+        "provider": cfg["provider"],
+        "disable_mymemory": bool(cfg["disable_mymemory"]),
+        "allow_unofficial_fallback": bool(cfg["allow_unofficial_fallback"]),
+        "two_speed": bool(cfg["two_speed"]),
         "circuit_breaker_open": cb_open,
         "completed": completed,
+        "title_only": title_only,
         "failed": failed,
         "french_native": french_native,
         "pending": pending,
+        "cache_entries": cache_entries,
         "success_rate_pct": success_rate,
+        "nllb": get_local_nllb_status(cfg.get("nllb_model_dir", ""), cfg.get("nllb_base_url", "")),
     }
 
 

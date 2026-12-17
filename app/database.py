@@ -20,7 +20,7 @@ from app.core.security import normalize_nato_score, sanitize_hex_color
 
 logger = logging.getLogger("openveille.db")
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 # Aliases de rétrocompatibilité évalués au chargement (les fonctions lisent get_settings() à chaud)
 _initial_settings = get_settings()
@@ -514,6 +514,66 @@ def _create_base_schema(cursor: sqlite3.Cursor) -> None:
         );
     """)
 
+    # V6.2 (T2.3) : Historique de santé des sources (glissant 14 jours)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS source_health_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            source_id INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+            status TEXT NOT NULL,
+            http_status INTEGER NULL,
+            latency_ms INTEGER NULL,
+            articles_added INTEGER DEFAULT 0,
+            detail TEXT DEFAULT '',
+            created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now'))
+        );
+    """)
+
+    # V6.2 (T2.2 & T3.2) : Delta atomique anti-purge (exactitude vélocité 14j & rapports mensuels)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS daily_activity_metrics (
+            metric_date TEXT NOT NULL,
+            dimension TEXT NOT NULL,
+            dimension_key TEXT NOT NULL,
+            purged_total INTEGER DEFAULT 0,
+            purged_priority INTEGER DEFAULT 0,
+            purged_translated INTEGER DEFAULT 0,
+            purged_nato_graded INTEGER DEFAULT 0,
+            purged_validated INTEGER DEFAULT 0,
+            purged_rejected INTEGER DEFAULT 0,
+            updated_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now')),
+            PRIMARY KEY (metric_date, dimension, dimension_key)
+        );
+    """)
+
+    # V6.2 (T2.2) : Règles de surveillance de pics par cible canonique (alertes Telegram)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS entity_watch_rules (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            canonical_name TEXT NOT NULL UNIQUE,
+            is_active INTEGER DEFAULT 1,
+            min_mentions_24h INTEGER DEFAULT 4,
+            min_velocity_ratio REAL DEFAULT 2.0,
+            min_distinct_sources INTEGER DEFAULT 2,
+            cooldown_hours INTEGER DEFAULT 6,
+            channel_ids_json TEXT DEFAULT '[]',
+            last_alert_at TEXT NULL,
+            last_peak_value INTEGER DEFAULT 0,
+            created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now')),
+            updated_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now'))
+        );
+    """)
+
+    # V6.2 (T2.1) : Cache SQLite de traduction souveraine locale (évite retraduction CPU des doublons)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS translation_cache (
+            cache_key TEXT PRIMARY KEY,
+            src_lang TEXT NOT NULL,
+            provider TEXT NOT NULL,
+            translated_text TEXT NOT NULL,
+            created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now'))
+        );
+    """)
+
 
 def _ensure_columns_for_legacy_dbs(cursor: sqlite3.Cursor) -> None:
     """Ajoute les colonnes introduites au fil des versions V1..V6 si la base est pré-existante."""
@@ -560,6 +620,7 @@ def _ensure_columns_for_legacy_dbs(cursor: sqlite3.Cursor) -> None:
         ("validated_by", "TEXT DEFAULT ''"),
         ("validated_at", "TEXT NULL"),
         ("nato_rated_by", "TEXT DEFAULT ''"),
+        ("translation_provider", "TEXT DEFAULT ''"),
     ])
 
     _add_missing("sources", [
@@ -567,6 +628,14 @@ def _ensure_columns_for_legacy_dbs(cursor: sqlite3.Cursor) -> None:
         ("css_selector", "TEXT NULL"),
         ("poll_interval_min", "INTEGER DEFAULT 30"),
         ("reliability_grade", "TEXT DEFAULT ''"),
+        ("health_status", "TEXT DEFAULT 'unknown'"),
+        ("last_http_status", "INTEGER NULL"),
+        ("last_success_at", "TEXT NULL"),
+        ("last_article_at", "TEXT NULL"),
+        ("last_latency_ms", "INTEGER NULL"),
+        ("auto_healed_at", "TEXT NULL"),
+        ("auto_heal_count", "INTEGER DEFAULT 0"),
+        ("auto_heal_reason", "TEXT NULL"),
     ])
 
     _add_missing("keywords", [
@@ -628,6 +697,9 @@ def _ensure_indexes(cursor: sqlite3.Cursor) -> None:
         "CREATE INDEX IF NOT EXISTS idx_case_notes_case ON case_notes(case_id, created_at DESC);",
         "CREATE INDEX IF NOT EXISTS idx_page_monitor_events_mon ON page_monitor_events(monitor_id, created_at DESC);",
         "CREATE INDEX IF NOT EXISTS idx_audit_log_created ON audit_log(created_at DESC);",
+        "CREATE INDEX IF NOT EXISTS idx_source_health_events_src ON source_health_events(source_id, created_at DESC);",
+        "CREATE INDEX IF NOT EXISTS idx_daily_metrics_dim_date ON daily_activity_metrics(dimension, metric_date DESC);",
+        "CREATE INDEX IF NOT EXISTS idx_translation_cache_created ON translation_cache(created_at);",
     ]
     for ddl in indexes:
         cursor.execute(ddl)
@@ -814,6 +886,24 @@ def _run_versioned_migrations(cursor: sqlite3.Cursor) -> None:
         )
         cursor.execute(
             "UPDATE sources SET reliability_grade = 'B' WHERE reliability_grade IS NULL OR reliability_grade = ''"
+        )
+
+    # Migration 5 (V6.2 — Trio ⭐⭐⭐) : Initialisation santé sources + backfill last_article_at anti-purge
+    if current_version < 6:
+        cursor.execute("""
+            UPDATE sources
+            SET last_article_at = (
+                SELECT MAX(a.published_at) FROM articles a WHERE a.source_id = sources.id
+            )
+            WHERE last_article_at IS NULL
+        """)
+        cursor.execute("UPDATE sources SET health_status = 'disabled' WHERE is_active = 0")
+        cursor.execute("UPDATE sources SET health_status = 'circuit_open' WHERE is_active = 1 AND COALESCE(consecutive_errors, 0) >= 25")
+        cursor.execute("UPDATE sources SET health_status = 'blocked' WHERE is_active = 1 AND COALESCE(consecutive_errors, 0) >= 5 AND COALESCE(consecutive_errors, 0) < 25")
+        cursor.execute("UPDATE sources SET health_status = 'degraded' WHERE is_active = 1 AND COALESCE(consecutive_errors, 0) >= 1 AND COALESCE(consecutive_errors, 0) < 5")
+        cursor.execute(
+            "UPDATE sources SET health_status = 'healthy', last_success_at = COALESCE(last_success_at, last_polled_at) "
+            "WHERE is_active = 1 AND COALESCE(consecutive_errors, 0) = 0 AND last_polled_at IS NOT NULL"
         )
 
     cursor.execute(f"PRAGMA user_version = {SCHEMA_VERSION};")
@@ -1166,6 +1256,11 @@ def purge_old_articles(hours: Optional[int] = None, qualified_days: Optional[int
                 filename = os.path.basename(r["local_image_path"])
                 orphan_files.append(os.path.join(settings.media_dir, filename))
 
+        # Enregistrer le delta anti-purge DANS la même transaction SQLite juste avant DELETE
+        from app.services.activity_rollup import record_purged_articles_metrics
+
+        record_purged_articles_metrics(conn, del_ids)
+
         # Suppression par paquets de 500 (respect limite SQLITE_MAX_VARIABLE_NUMBER)
         deleted_count = 0
         for i in range(0, len(del_ids), 500):
@@ -1173,6 +1268,10 @@ def purge_old_articles(hours: Optional[int] = None, qualified_days: Optional[int
             placeholders = ",".join("?" for _ in batch)
             cursor.execute(f"DELETE FROM articles WHERE id IN ({placeholders})", batch)
             deleted_count += cursor.rowcount
+
+        # Entretien glissant des tables auxiliaires V6.2
+        cursor.execute("DELETE FROM source_health_events WHERE created_at < ?", (utc_offset_iso(days=14),))
+        cursor.execute("DELETE FROM translation_cache WHERE created_at < ?", (utc_offset_iso(days=30),))
         conn.commit()
 
     # Nettoyage disque hors transaction SQLite

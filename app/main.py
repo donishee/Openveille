@@ -125,10 +125,15 @@ async def lifespan(app: FastAPI):
             await asyncio.to_thread(vacuum_database)
 
         async def _job_auto_translate() -> None:
-            await asyncio.to_thread(auto_translate_pending_batch, 25)
+            await asyncio.to_thread(auto_translate_pending_batch, settings.translation_batch_size)
 
         async def _job_clustering() -> None:
             await asyncio.to_thread(rebuild_recent_clusters, 72)
+
+        async def _job_entity_spike_alerts() -> None:
+            from app.services.entity_alerts import evaluate_entity_watch_rules
+
+            await evaluate_entity_watch_rules(dry_run=False)
 
         scheduler.add_job(
             _job_retention_purge,
@@ -167,7 +172,7 @@ async def lifespan(app: FastAPI):
         scheduler.add_job(
             _job_auto_translate,
             "interval",
-            minutes=1,
+            minutes=2,
             id="auto_translate_job",
             replace_existing=True,
             **job_defaults,
@@ -189,6 +194,14 @@ async def lifespan(app: FastAPI):
             **job_defaults,
         )
         scheduler.add_job(
+            _job_entity_spike_alerts,
+            "interval",
+            minutes=20,
+            id="entity_spike_alerts_job",
+            replace_existing=True,
+            **job_defaults,
+        )
+        scheduler.add_job(
             _scheduled_digest_check,
             "cron",
             minute=0,
@@ -205,7 +218,7 @@ async def lifespan(app: FastAPI):
             **job_defaults,
         )
         scheduler.start()
-        logger.info("Ordonnanceur APScheduler OpenVeille V6.1 démarré (9 tâches async vérifiées).")
+        logger.info("Ordonnanceur APScheduler OpenVeille V6.2 démarré (10 tâches async vérifiées).")
         _track_task(asyncio.to_thread(backfill_geolocations, 1500))
 
         # Amorçage initial uniquement si la base est vide

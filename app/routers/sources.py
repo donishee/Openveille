@@ -3,7 +3,7 @@
 import asyncio
 import sqlite3
 import urllib.parse
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, BackgroundTasks, File, HTTPException, Query, UploadFile
 from fastapi.responses import Response
@@ -31,15 +31,43 @@ from app.services.web_feed_scraper import scrape_web_feed
 router = APIRouter(prefix="/api/sources", tags=["Sources, Web Feeds & OPML"])
 
 
+def _classify_effective_health(d: Dict[str, Any], silent_cutoff_iso: str) -> str:
+    """Classification déterministe de l'état de santé d'une source (T2.3)."""
+    if not d.get("is_active"):
+        return "disabled"
+    errs = int(d.get("consecutive_errors") or 0)
+    if errs >= 25:
+        return "circuit_open"
+    if errs >= 5:
+        return "blocked"
+    if errs >= 1:
+        return "degraded"
+    stored = (d.get("health_status") or "unknown").lower()
+    if stored == "auto_healed":
+        return "auto_healed"
+    if d.get("last_polled_at"):
+        last_art = d.get("last_article_at")
+        if not last_art or last_art < silent_cutoff_iso:
+            return "silent"
+        return "healthy"
+    return "unknown"
+
+
 def _list_sources_sync() -> List[Dict[str, Any]]:
     """Corrige le double-comptage V5 lorsqu'une source appartient à plusieurs dossiers."""
     c24 = utc_offset_iso(hours=24)
+    silent_cutoff = utc_offset_iso(days=7)
     with get_db_connection() as conn:
         rows = conn.execute(
             """
             SELECT s.id, s.name, s.feed_url, s.site_url, s.favicon_url, s.category, s.color,
                    s.is_active, s.last_polled_at, s.last_error, s.consecutive_errors,
-                   s.source_type, s.css_selector, s.poll_interval_min, COALESCE(s.reliability_grade, '') AS reliability_grade, s.created_at,
+                   s.source_type, s.css_selector, s.poll_interval_min,
+                   COALESCE(s.reliability_grade, '') AS reliability_grade,
+                   COALESCE(s.health_status, 'unknown') AS health_status,
+                   s.last_http_status, s.last_success_at, s.last_article_at, s.last_latency_ms,
+                   s.auto_healed_at, COALESCE(s.auto_heal_count, 0) AS auto_heal_count, s.auto_heal_reason,
+                   s.created_at,
                    (SELECT COUNT(*) FROM articles a WHERE a.source_id = s.id) AS articles_count,
                    (SELECT COUNT(*) FROM articles a WHERE a.source_id = s.id AND a.published_at >= ?) AS articles_24h,
                    (SELECT sf.folder_id FROM source_folders sf WHERE sf.source_id = s.id LIMIT 1) AS folder_id
@@ -54,13 +82,184 @@ def _list_sources_sync() -> List[Dict[str, Any]]:
             d["is_active"] = bool(d["is_active"])
             d["articles_count"] = d["articles_count"] or 0
             d["articles_24h"] = d["articles_24h"] or 0
+            d["effective_health_status"] = _classify_effective_health(d, silent_cutoff)
             out.append(d)
         return out
+
+
+def _get_sources_health_sync(status_filter: Optional[str] = None, source_type: Optional[str] = None) -> Dict[str, Any]:
+    all_sources = _list_sources_sync()
+    kpis = {
+        "total": len(all_sources),
+        "healthy": 0,
+        "auto_healed": 0,
+        "degraded": 0,
+        "silent": 0,
+        "blocked": 0,
+        "circuit_open": 0,
+        "disabled": 0,
+        "unknown": 0,
+        "failing_count": 0,
+    }
+    for s in all_sources:
+        st = s["effective_health_status"]
+        if st in kpis:
+            kpis[st] += 1
+        if st in ("blocked", "circuit_open"):
+            kpis["failing_count"] += 1
+
+    filtered = all_sources
+    if status_filter and status_filter != "all":
+        if status_filter == "failing":
+            filtered = [s for s in filtered if s["effective_health_status"] in ("blocked", "circuit_open", "degraded")]
+        else:
+            filtered = [s for s in filtered if s["effective_health_status"] == status_filter]
+    if source_type and source_type != "all":
+        filtered = [s for s in filtered if (s.get("source_type") or "").lower() == source_type.lower()]
+
+    # Tri par sévérité décroissante pour mettre les pannes en tête
+    severity_rank = {
+        "circuit_open": 0,
+        "blocked": 1,
+        "degraded": 2,
+        "auto_healed": 3,
+        "silent": 4,
+        "unknown": 5,
+        "healthy": 6,
+        "disabled": 7,
+    }
+    filtered.sort(key=lambda x: (severity_rank.get(x["effective_health_status"], 9), -(x.get("consecutive_errors") or 0), x["name"]))
+
+    with get_db_connection() as conn:
+        failing_monitors = [
+            dict(r)
+            for r in conn.execute(
+                """
+                SELECT id, name, url, category, last_checked_at, last_error
+                FROM page_monitors
+                WHERE is_active = 1 AND last_error IS NOT NULL AND trim(last_error) != ''
+                ORDER BY id DESC
+                """
+            ).fetchall()
+        ]
+
+    return {
+        "kpis": kpis,
+        "sources": filtered,
+        "failing_monitors": failing_monitors,
+    }
 
 
 @router.get("")
 async def list_sources() -> List[Dict[str, Any]]:
     return await asyncio.to_thread(_list_sources_sync)
+
+
+@router.get("/health")
+async def get_sources_health(
+    status: Optional[str] = Query(default=None),
+    source_type: Optional[str] = Query(default=None),
+) -> Dict[str, Any]:
+    """Tableau de bord Santé des sources (T2.3 : mortes, bloquées, silencieuses, coupe-circuit, Auto-Heal)."""
+    return await asyncio.to_thread(_get_sources_health_sync, status, source_type)
+
+
+@router.post("/health/recheck-failing")
+async def recheck_failing_sources() -> Dict[str, Any]:
+    """Relance immédiatement (bornée à 4 en parallèle) les sources actives en erreur ou coupe-circuit."""
+    with get_db_connection() as conn:
+        failing_ids = [
+            int(r["id"])
+            for r in conn.execute(
+                """
+                SELECT id FROM sources
+                WHERE is_active = 1 AND (COALESCE(consecutive_errors, 0) >= 1 OR health_status IN ('blocked', 'circuit_open', 'degraded'))
+                """
+            ).fetchall()
+        ]
+
+    if not failing_ids:
+        return {"checked": 0, "recovered": 0, "still_failing": 0, "added_total": 0}
+
+    sem = asyncio.Semaphore(4)
+
+    async def _check(sid: int):
+        async with sem:
+            return await poll_direct_source(sid)
+
+    results = await asyncio.gather(*(_check(sid) for sid in failing_ids), return_exceptions=True)
+    recovered = 0
+    still_failing = 0
+    added_total = 0
+    for r in results:
+        if isinstance(r, Exception):
+            still_failing += 1
+        else:
+            added, err = r
+            added_total += added
+            if err:
+                still_failing += 1
+            else:
+                recovered += 1
+
+    return {
+        "checked": len(failing_ids),
+        "recovered": recovered,
+        "still_failing": still_failing,
+        "added_total": added_total,
+    }
+
+
+@router.get("/{source_id}/health-history")
+async def get_source_health_history(
+    source_id: int,
+    limit: int = Query(default=30, ge=1, le=100),
+) -> List[Dict[str, Any]]:
+    def _fetch() -> List[Dict[str, Any]]:
+        with get_db_connection() as conn:
+            if not conn.execute("SELECT 1 FROM sources WHERE id = ?", (source_id,)).fetchone():
+                return []
+            rows = conn.execute(
+                """
+                SELECT id, source_id, status, http_status, latency_ms, articles_added, detail, created_at
+                FROM source_health_events
+                WHERE source_id = ?
+                ORDER BY created_at DESC, id DESC
+                LIMIT ?
+                """,
+                (source_id, limit),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    return await asyncio.to_thread(_fetch)
+
+
+@router.post("/{source_id}/reset-circuit")
+async def reset_source_circuit(source_id: int) -> Dict[str, Any]:
+    """Réarme le coupe-circuit d'une source (remet consecutive_errors=0) et lance un poll immédiat."""
+    def _reset() -> bool:
+        with get_db_connection() as conn:
+            cur = conn.execute(
+                """
+                UPDATE sources
+                SET consecutive_errors = 0, last_error = NULL, health_status = 'unknown'
+                WHERE id = ?
+                """,
+                (source_id,),
+            )
+            conn.commit()
+            return cur.rowcount > 0
+
+    if not await asyncio.to_thread(_reset):
+        raise HTTPException(status_code=404, detail="Source introuvable.")
+
+    added, err = await poll_direct_source(source_id)
+    return {
+        "source_id": source_id,
+        "added": added,
+        "error": err,
+        "message": f"Coupe-circuit réarmé ({added} dépêche(s) collectée(s))." if not err else f"Réarmé mais toujours en erreur : {err}",
+    }
 
 
 @router.post("/discover")

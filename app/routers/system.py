@@ -77,6 +77,8 @@ def _compute_stats_sync() -> Dict[str, Any]:
                 (SELECT COUNT(*) FROM keywords WHERE is_active = 1) AS keywords_active,
                 (SELECT COUNT(*) FROM sources WHERE is_active = 1) AS sources_active,
                 (SELECT COUNT(*) FROM sources) AS sources_total,
+                (SELECT COUNT(*) FROM sources WHERE is_active = 1 AND COALESCE(consecutive_errors, 0) >= 5) AS sources_failing_count,
+                (SELECT COUNT(*) FROM sources WHERE is_active = 1 AND health_status = 'auto_healed') AS sources_auto_healed_count,
                 (SELECT MAX(last_synced_at) FROM keywords) AS last_kw_sync,
                 (SELECT MAX(last_polled_at) FROM sources) AS last_src_sync
         """).fetchone()
@@ -96,6 +98,8 @@ def _compute_stats_sync() -> Dict[str, Any]:
         "keywords_active": meta["keywords_active"] or 0,
         "sources_active": meta["sources_active"] or 0,
         "sources_total": meta["sources_total"] or 0,
+        "sources_failing_count": meta["sources_failing_count"] or 0,
+        "sources_auto_healed_count": meta["sources_auto_healed_count"] or 0,
         "last_sync": last_sync,
         "by_engine": {
             "google": by_engine.get("google", 0),

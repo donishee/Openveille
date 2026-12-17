@@ -1,5 +1,6 @@
 # SQLite database files and runtime data
 data/
+models/
 veille.db
 *.db
 *.db-shm

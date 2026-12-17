@@ -149,6 +149,12 @@ export function TopHeader({ searchInputRef }: { searchInputRef: React.RefObject<
                     {badge}
                   </span>
                 )}
+                {tab.id === "sources" && (stats?.sources_failing_count ?? 0) > 0 && (
+                  <span
+                    className="h-2 w-2 rounded-full bg-rose-500"
+                    title={`${stats?.sources_failing_count} source(s) en panne ou coupe-circuit`}
+                  />
+                )}
                 {tab.id === "ai" && aiStatus?.available && (
                   <span className="h-2 w-2 rounded-full bg-emerald-400" title="IA active" />
                 )}

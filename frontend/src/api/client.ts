@@ -14,6 +14,7 @@ import type {
   EntityDirectoryItem,
   EntityDossier,
   EntityGraphResponse,
+  EntityWatchRuleItem,
   FolderItem,
   NotificationChannel,
   PageMonitorEvent,
@@ -22,9 +23,12 @@ import type {
   RuleItem,
   SavedViewItem,
   SitrepData,
+  SourceHealthEvent,
   SourceItem,
+  SourcesHealthResponse,
   TacticalMapResponse,
   TagItem,
+  TranslationStatusResponse,
 } from "../types/api";
 import { useDeskStore } from "../stores/useDeskStore";
 
@@ -165,6 +169,25 @@ export const api = {
 
   // Sources, Web Feeds, Telegram, Catalogue, OPML
   getSources: (signal?: AbortSignal) => apiFetch<SourceItem[]>("/api/sources", { signal }),
+  getSourcesHealth: (status?: string, sourceType?: string, signal?: AbortSignal) => {
+    const params = {
+      status: status && status !== "all" ? status : undefined,
+      source_type: sourceType && sourceType !== "all" ? sourceType : undefined,
+    };
+    return apiFetch<SourcesHealthResponse>(`/api/sources/health${buildQuery(params)}`, { signal });
+  },
+  recheckFailingSources: () =>
+    apiFetch<{ checked: number; recovered: number; still_failing: number; added_total: number }>(
+      "/api/sources/health/recheck-failing",
+      { method: "POST" }
+    ),
+  getSourceHealthHistory: (id: number, limit = 30) =>
+    apiFetch<SourceHealthEvent[]>(`/api/sources/${id}/health-history?limit=${limit}`),
+  resetSourceCircuit: (id: number) =>
+    apiFetch<{ source_id: number; added: number; error?: string | null; message: string }>(
+      `/api/sources/${id}/reset-circuit`,
+      { method: "POST" }
+    ),
   discoverFeed: (url: string) =>
     apiFetch<{
       success: boolean;
@@ -245,6 +268,26 @@ export const api = {
   rebuildClusters: () =>
     apiFetch<{ clusters_created: number; articles_clustered: number }>("/api/clusters/rebuild", { method: "POST" }),
   getEntitiesDirectory: (days = 14) => apiFetch<EntityDirectoryItem[]>(`/api/entities/directory?days=${days}`),
+  getEntityWatchRules: () => apiFetch<EntityWatchRuleItem[]>("/api/entities/watch-rules"),
+  upsertEntityWatchRule: (payload: {
+    canonical_name: string;
+    is_active?: boolean;
+    min_mentions_24h?: number;
+    min_velocity_ratio?: number;
+    min_distinct_sources?: number;
+    cooldown_hours?: number;
+    channel_ids?: number[];
+  }) => apiFetch<{ saved: boolean; rule: Record<string, unknown> }>("/api/entities/watch-rules", { method: "PUT", body: JSON.stringify(payload) }),
+  deleteEntityWatchRule: (ruleId: number) => apiFetch<{ message: string }>(`/api/entities/watch-rules/${ruleId}`, { method: "DELETE" }),
+  evaluateEntityWatchRules: (dryRun = true) =>
+    apiFetch<{
+      dry_run: boolean;
+      rules_evaluated: number;
+      triggered_count: number;
+      alerts_sent: number;
+      skipped_cooldown: string[];
+      triggered: Array<{ canonical_name: string; mentions_24h: number; velocity_ratio: number; distinct_sources: number }>;
+    }>(`/api/entities/watch-rules/evaluate?dry_run=${dryRun}`, { method: "POST" }),
   getEntityDossier: (name: string, days = 14) =>
     apiFetch<EntityDossier>(`/api/entities/dossier${buildQuery({ name, days })}`),
   getEntityAliases: () =>
@@ -288,10 +331,16 @@ export const api = {
   compareArchives: (left_id: number, right_id: number) =>
     apiFetch<BulletinCompareResponse>(`/api/bulletin/archives/compare?left_id=${left_id}&right_id=${right_id}`),
 
-  // IA Hybride
+  // IA Hybride & Traduction Souveraine
   getAiStatus: () => apiFetch<AiStatusResponse>("/api/ai/status"),
   updateAiSettings: (payload: Record<string, unknown>) =>
     apiFetch<{ updated: boolean; status: AiStatusResponse }>("/api/ai/settings", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  getTranslationStatus: () => apiFetch<TranslationStatusResponse>("/api/translation/status"),
+  updateTranslationSettings: (payload: Record<string, unknown>) =>
+    apiFetch<{ updated: boolean; status: TranslationStatusResponse }>("/api/translation/settings", {
       method: "PUT",
       body: JSON.stringify(payload),
     }),

@@ -1397,12 +1397,50 @@ async def _auto_heal_rss_via_google_news(feed_url: str, site_url: Optional[str],
         return []
 
 
+_AUTO_HEAL_ERROR_TOKENS = ("403", "404", "520", "521", "522", "502", "http/2", "curl: (92)")
+_HTTP_STATUS_EXTRACT_RE = re.compile(r"\bHTTP\s+([1-5]\d{2})\b", re.IGNORECASE)
+
+
+def _extract_http_status(error_text: Optional[str]) -> Optional[int]:
+    if not error_text:
+        return None
+    m = _HTTP_STATUS_EXTRACT_RE.search(error_text)
+    if m:
+        try:
+            return int(m.group(1))
+        except ValueError:
+            return None
+    return None
+
+
+def _record_source_health_event(
+    conn: sqlite3.Connection,
+    source_id: int,
+    status: str,
+    http_status: Optional[int],
+    latency_ms: Optional[int],
+    articles_added: int,
+    detail: str,
+) -> None:
+    try:
+        conn.execute(
+            """
+            INSERT INTO source_health_events (source_id, status, http_status, latency_ms, articles_added, detail, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (source_id, status, http_status, latency_ms, articles_added, (detail or "")[:300], utc_now_iso()),
+        )
+    except Exception as exc:
+        logger.debug(f"Écriture source_health_events ignorée #{source_id}: {exc}")
+
+
 async def poll_direct_source(source_id: int) -> Tuple[int, Optional[str]]:
     """
-    Polle une source abonnée (RSS/Atom direct, Canal Telegram OSINT ou Web Feed sans RSS).
+    Polle une source abonnée (RSS/Atom direct, Canal Telegram OSINT, YouTube ou Web Feed sans RSS).
     - Ne masque plus les erreurs via fallback silencieux
     - Respecte ETag / Last-Modified (HTTP 304)
     - Applique le coupe-circuit (>= 25 erreurs consécutives -> pause 6h)
+    - Instrumente la santé complète (T2.3 : latence, HTTP status, Auto-Heal tracé, last_article_at)
     """
     with get_db_connection() as conn:
         row = conn.execute("SELECT * FROM sources WHERE id = ?", (source_id,)).fetchone()
@@ -1417,9 +1455,11 @@ async def poll_direct_source(source_id: int) -> Tuple[int, Optional[str]]:
     if not src["is_active"]:
         return 0, "Source désactivée"
 
-    # Coupe-circuit (sauf si Auto-Heal est éligible sur une erreur HTTP 403/404/520/HTTP2)
+    prev_health = (src.get("health_status") or "unknown").lower()
+
+    # Coupe-circuit (sauf si Auto-Heal est éligible sur une erreur HTTP 403/404/520/521/522/502/HTTP2)
     last_err_str = (src.get("last_error") or "").lower()
-    auto_heal_eligible = any(code in last_err_str for code in ("403", "404", "520", "502", "http/2", "curl: (92)"))
+    auto_heal_eligible = any(code in last_err_str for code in _AUTO_HEAL_ERROR_TOKENS)
     if (src.get("consecutive_errors") or 0) >= 25 and src.get("last_polled_at") and not auto_heal_eligible:
         try:
             last_dt = datetime.fromisoformat(src["last_polled_at"].replace("Z", "+00:00"))
@@ -1428,23 +1468,30 @@ async def poll_direct_source(source_id: int) -> Tuple[int, Optional[str]]:
         except Exception:
             pass
 
+    t0 = time.monotonic()
     feed_url = (src["feed_url"] or "").strip()
     source_type = (src.get("source_type") or "").lower()
     entries: List[Any] = []
     new_etag = src.get("etag")
     new_last_mod = src.get("last_modified")
     poll_error: Optional[str] = None
+    http_status: Optional[int] = None
+    was_auto_healed = False
+    auto_heal_reason: Optional[str] = None
 
     # 1. Canal Telegram OSINT
     if "t.me/" in feed_url or "telegram.me/" in feed_url:
         entries, poll_error = await scrape_telegram_channel(feed_url)
+        http_status = 200 if not poll_error else _extract_http_status(poll_error)
 
     # 2. Chaîne YouTube officielle (+ extraction sous-titres)
     elif source_type == "youtube" or "youtube.com/feeds/videos.xml" in feed_url:
         yt = await fetch_youtube_channel_videos(feed_url, limit=12, fetch_captions=True)
         if not yt["success"]:
             poll_error = yt.get("error") or "Échec collecte YouTube"
+            http_status = _extract_http_status(poll_error)
         else:
+            http_status = 200
             for item in yt["items"]:
                 entries.append(
                     GenericFeedEntry(
@@ -1463,7 +1510,9 @@ async def poll_direct_source(source_id: int) -> Tuple[int, Optional[str]]:
         wf = await scrape_web_feed(feed_url, css_selector=src.get("css_selector"), limit=25)
         if not wf["success"]:
             poll_error = wf.get("error") or "Échec Web Feed"
+            http_status = _extract_http_status(poll_error)
         else:
+            http_status = 200
             for item in wf["items"]:
                 entries.append(
                     GenericFeedEntry(
@@ -1477,7 +1526,7 @@ async def poll_direct_source(source_id: int) -> Tuple[int, Optional[str]]:
                     )
                 )
 
-    # 3. Flux RSS / Atom direct avec HTTP conditionnel (ETag / If-Modified-Since)
+    # 4. Flux RSS / Atom direct avec HTTP conditionnel (ETag / If-Modified-Since)
     else:
         headers = get_feed_headers()
         if src.get("etag"):
@@ -1487,12 +1536,22 @@ async def poll_direct_source(source_id: int) -> Tuple[int, Optional[str]]:
 
         try:
             res = await safe_fetch(feed_url, headers=headers, timeout=12.0, use_curl_fallback=True)
+            http_status = res.status_code
             if res.status_code == 304:
+                latency_ms = int((time.monotonic() - t0) * 1000)
+                now_304 = utc_now_iso()
                 with get_db_connection() as conn:
                     conn.execute(
-                        "UPDATE sources SET last_polled_at = ?, consecutive_errors = 0, last_error = NULL WHERE id = ?",
-                        (utc_now_iso(), source_id),
+                        """
+                        UPDATE sources
+                        SET last_polled_at = ?, last_success_at = ?, consecutive_errors = 0, last_error = NULL,
+                            health_status = 'healthy', last_http_status = 304, last_latency_ms = ?
+                        WHERE id = ?
+                        """,
+                        (now_304, now_304, latency_ms, source_id),
                     )
+                    if prev_health != "healthy":
+                        _record_source_health_event(conn, source_id, "healthy", 304, latency_ms, 0, "HTTP 304 Not Modified")
                     conn.commit()
                 return 0, None
             if res.status_code != 200:
@@ -1507,28 +1566,36 @@ async def poll_direct_source(source_id: int) -> Tuple[int, Optional[str]]:
                     entries.append(e)
         except Exception as exc:
             poll_error = str(exc)[:240]
+            http_status = _extract_http_status(poll_error)
 
-        # Auto-Heal transparent si Cloudflare / 403 / 404 / 520 / 502 / HTTP/2 bloque le flux direct
+        # Auto-Heal transparent si Cloudflare / 403 / 404 / 520 / 521 / 522 / 502 / HTTP/2 bloque le flux direct
         if poll_error and "news.google.com" not in feed_url:
             err_l = poll_error.lower()
-            if any(tok in err_l for tok in ("403", "404", "520", "521", "522", "502", "http/2", "curl: (92)")):
+            if any(tok in err_l for tok in _AUTO_HEAL_ERROR_TOKENS):
                 healed_entries = await _auto_heal_rss_via_google_news(feed_url, src.get("site_url"), src["name"])
                 if healed_entries:
                     logger.info(f"Auto-Heal RSS réussi pour « {src['name']} » via Google News site: ({len(healed_entries)} dépêches).")
                     entries.extend(healed_entries)
+                    was_auto_healed = True
+                    auto_heal_reason = f"{poll_error} → secours Google News"[:240]
                     poll_error = None
 
+    latency_ms = int((time.monotonic() - t0) * 1000)
     now_iso = utc_now_iso()
     if poll_error:
+        new_errs = int(src.get("consecutive_errors") or 0) + 1
+        err_status = "circuit_open" if new_errs >= 25 else ("blocked" if new_errs >= 5 else "degraded")
         with get_db_connection() as conn:
             conn.execute(
                 """
                 UPDATE sources
-                SET last_polled_at = ?, consecutive_errors = COALESCE(consecutive_errors, 0) + 1, last_error = ?
+                SET last_polled_at = ?, consecutive_errors = ?, last_error = ?,
+                    health_status = ?, last_http_status = ?, last_latency_ms = ?
                 WHERE id = ?
                 """,
-                (now_iso, poll_error[:240], source_id),
+                (now_iso, new_errs, poll_error[:240], err_status, http_status, latency_ms, source_id),
             )
+            _record_source_health_event(conn, source_id, err_status, http_status, latency_ms, 0, poll_error[:240])
             conn.commit()
         return 0, poll_error
 
@@ -1558,16 +1625,52 @@ async def poll_direct_source(source_id: int) -> Tuple[int, Optional[str]]:
             enforce_relevance=False,
         )
 
+    final_status = "auto_healed" if was_auto_healed else "healthy"
     with get_db_connection() as conn:
-        conn.execute(
-            """
-            UPDATE sources
-            SET last_polled_at = ?, etag = ?, last_modified = ?, consecutive_errors = 0, last_error = NULL,
-                articles_count = (SELECT COUNT(*) FROM articles WHERE source_id = ?)
-            WHERE id = ?
-            """,
-            (now_iso, new_etag, new_last_mod, source_id, source_id),
-        )
+        if was_auto_healed:
+            conn.execute(
+                """
+                UPDATE sources
+                SET last_polled_at = ?, last_success_at = ?, etag = ?, last_modified = ?,
+                    consecutive_errors = 0, last_error = NULL,
+                    health_status = 'auto_healed', last_http_status = ?, last_latency_ms = ?,
+                    auto_healed_at = ?, auto_heal_count = COALESCE(auto_heal_count, 0) + 1,
+                    auto_heal_reason = ?,
+                    last_article_at = CASE WHEN ? > 0 THEN ? ELSE last_article_at END,
+                    articles_count = (SELECT COUNT(*) FROM articles WHERE source_id = ?)
+                WHERE id = ?
+                """,
+                (
+                    now_iso, now_iso, new_etag, new_last_mod,
+                    http_status, latency_ms,
+                    now_iso, auto_heal_reason,
+                    inserted, now_iso,
+                    source_id, source_id,
+                ),
+            )
+            _record_source_health_event(
+                conn, source_id, "auto_healed", http_status, latency_ms, inserted, auto_heal_reason or "Auto-Heal Google News"
+            )
+        else:
+            conn.execute(
+                """
+                UPDATE sources
+                SET last_polled_at = ?, last_success_at = ?, etag = ?, last_modified = ?,
+                    consecutive_errors = 0, last_error = NULL,
+                    health_status = 'healthy', last_http_status = ?, last_latency_ms = ?,
+                    last_article_at = CASE WHEN ? > 0 THEN ? ELSE last_article_at END,
+                    articles_count = (SELECT COUNT(*) FROM articles WHERE source_id = ?)
+                WHERE id = ?
+                """,
+                (
+                    now_iso, now_iso, new_etag, new_last_mod,
+                    http_status, latency_ms,
+                    inserted, now_iso,
+                    source_id, source_id,
+                ),
+            )
+            if prev_health != "healthy":
+                _record_source_health_event(conn, source_id, "healthy", http_status, latency_ms, inserted, "Source rétablie")
         conn.commit()
 
     return inserted, None

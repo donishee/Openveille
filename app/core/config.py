@@ -69,7 +69,7 @@ class Settings(BaseSettings):
     sdat_chief_session_secret: str = Field(default="", alias="SDAT_CHIEF_SESSION_SECRET")
     sdat_chief_session_hours: int = Field(default=12, ge=1, le=168, alias="SDAT_CHIEF_SESSION_HOURS")
 
-    # Traduction multilingue (Phase 0 T0.5 + Phase 2 T2.1 souveraine locale)
+    # Traduction multilingue (Phase 0 T0.5 + Phase 2 T2.1 souveraine locale CPU)
     translation_provider: Literal["unofficial_legacy", "local_nllb", "ollama", "disabled"] = Field(
         default="unofficial_legacy", alias="TRANSLATION_PROVIDER"
     )
@@ -78,7 +78,13 @@ class Settings(BaseSettings):
     )
     disable_mymemory: bool = Field(default=True, alias="DISABLE_MYMEMORY")
     nllb_base_url: str = Field(default="", alias="NLLB_BASE_URL")
-    translation_workers: int = Field(default=2, ge=1, le=8, alias="TRANSLATION_WORKERS")
+    nllb_model_dir: str = Field(
+        default="./models/nllb-200-distilled-600M-ct2-int8", alias="NLLB_MODEL_DIR"
+    )
+    nllb_cpu_threads: int = Field(default=4, ge=1, le=16, alias="NLLB_CPU_THREADS")
+    translation_two_speed: bool = Field(default=True, alias="TRANSLATION_TWO_SPEED")
+    translation_batch_size: int = Field(default=10, ge=1, le=50, alias="TRANSLATION_BATCH_SIZE")
+    translation_workers: int = Field(default=1, ge=1, le=8, alias="TRANSLATION_WORKERS")
 
     # IA Hybride
     ai_provider: Literal["disabled", "ollama", "gemini", "openai_compat"] = Field(

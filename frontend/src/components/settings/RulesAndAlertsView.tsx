@@ -4,9 +4,10 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../../api/client";
 import { useDeskStore } from "../../stores/useDeskStore";
 import { formatRelativeTime } from "../../utils/safe";
+import { EntityWatchRulesPanel } from "./EntityWatchRulesPanel";
 
 export function RulesAndAlertsView() {
-  const [tab, setTab] = useState<"rules" | "channels">("channels");
+  const [tab, setTab] = useState<"channels" | "targets" | "rules">("channels");
 
   // Nouvelle règle
   const [rName, setRName] = useState("");
@@ -181,7 +182,7 @@ export function RulesAndAlertsView() {
           </p>
         </div>
 
-        <div role="tablist" className="flex rounded-xl border border-slate-800 bg-slate-900 p-1 gap-1">
+        <div role="tablist" className="flex flex-wrap rounded-xl border border-slate-800 bg-slate-900 p-1 gap-1">
           <button
             type="button"
             role="tab"
@@ -196,6 +197,17 @@ export function RulesAndAlertsView() {
           <button
             type="button"
             role="tab"
+            aria-selected={tab === "targets"}
+            onClick={() => setTab("targets")}
+            className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
+              tab === "targets" ? "bg-rose-600 text-white" : "text-slate-300"
+            }`}
+          >
+            Surveillance Cibles (Pics)
+          </button>
+          <button
+            type="button"
+            role="tab"
             aria-selected={tab === "rules"}
             onClick={() => setTab("rules")}
             className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
@@ -206,6 +218,9 @@ export function RulesAndAlertsView() {
           </button>
         </div>
       </div>
+
+      {/* ONGLET 2 : SURVEILLANCE PAR CIBLES (T2.2) */}
+      {tab === "targets" && <EntityWatchRulesPanel />}
 
       {/* ONGLET 1 : CANAUX & DIGEST */}
       {tab === "channels" && (

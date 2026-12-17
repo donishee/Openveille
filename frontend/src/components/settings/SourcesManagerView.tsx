@@ -17,10 +17,11 @@ import { useDeskStore } from "../../stores/useDeskStore";
 import type { SourceItem } from "../../types/api";
 import { SOURCE_GRADE_OPTIONS } from "../../utils/safe";
 import { ModalDialog } from "../ui/ModalDialog";
+import { SourcesHealthPanel } from "./SourcesHealthPanel";
 import { PageMonitorsPanel, YouTubePanel } from "./YouTubeAndMonitorsPanels";
 
 export function SourcesManagerView() {
-  const [tab, setTab] = useState<"list" | "discover" | "webfeed" | "youtube" | "monitors" | "catalog" | "opml">("list");
+  const [tab, setTab] = useState<"health" | "list" | "discover" | "webfeed" | "youtube" | "monitors" | "catalog" | "opml">("health");
 
   // Auto-discovery RSS
   const [discUrl, setDiscUrl] = useState("");
@@ -169,6 +170,7 @@ export function SourcesManagerView() {
 
         <div role="tablist" className="flex flex-wrap rounded-xl border border-slate-800 bg-slate-900 p-1 gap-1">
           {[
+            { id: "health" as const, label: "Santé des sources" },
             { id: "list" as const, label: `Abonnements (${sources.length})` },
             { id: "discover" as const, label: "RSS & Telegram" },
             { id: "webfeed" as const, label: "Web Feeds" },
@@ -192,6 +194,9 @@ export function SourcesManagerView() {
           ))}
         </div>
       </div>
+
+      {/* ONGLET 0 : SANTÉ DES SOURCES (T2.3) */}
+      {tab === "health" && <SourcesHealthPanel />}
 
       {/* ONGLET 1 : TABLE DES SOURCES */}
       {tab === "list" && (

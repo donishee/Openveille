@@ -3,6 +3,7 @@ import { CheckCircle2, Cloud, Cpu, Lock, PowerOff, Server } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../../api/client";
 import { useDeskStore } from "../../stores/useDeskStore";
+import { TranslationSettingsPanel } from "./TranslationSettingsPanel";
 
 type ProviderMode = "disabled" | "ollama" | "gemini" | "openai_compat";
 
@@ -297,6 +298,9 @@ export function AiSettingsView() {
           </button>
         </div>
       </form>
+
+      {/* Moteur de Traduction Souverain CPU (T2.1) */}
+      <TranslationSettingsPanel />
     </main>
   );
 }

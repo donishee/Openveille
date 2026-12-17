@@ -243,7 +243,7 @@ def get_starred_articles_for_bulletin(
             {"prioritaire", "sécurité & défense", "sécurité maritime"}.intersection(tag_names_lower)
         )
         art["has_fulltext"] = len((art.get("content_clean") or art.get("content_fr") or "").strip()) >= 280
-        art["is_translated"] = art.get("translation_status") in ("completed", "french_native") or bool(art.get("title_fr"))
+        art["is_translated"] = art.get("translation_status") in ("completed", "french_native")
         art["was_translated"] = art.get("translation_status") == "completed"
         art["has_local_jpeg"] = has_local_jpeg
         art["published_display"] = _format_published_display(art.get("published_at") or "")

@@ -105,6 +105,8 @@ export interface DeskStats {
   keywords_active: number;
   sources_active: number;
   sources_total: number;
+  sources_failing_count?: number;
+  sources_auto_healed_count?: number;
   last_sync: string | null;
   by_engine: Record<string, number>;
   translation?: {
@@ -179,9 +181,53 @@ export interface SourceItem {
   css_selector?: string | null;
   poll_interval_min: number;
   reliability_grade?: string;
+  health_status?: string;
+  effective_health_status?: string;
+  last_http_status?: number | null;
+  last_success_at?: string | null;
+  last_article_at?: string | null;
+  last_latency_ms?: number | null;
+  auto_healed_at?: string | null;
+  auto_heal_count?: number;
+  auto_heal_reason?: string | null;
   articles_count: number;
   articles_24h: number;
   folder_id?: number | null;
+}
+
+export interface SourceHealthEvent {
+  id: number;
+  source_id: number;
+  status: string;
+  http_status?: number | null;
+  latency_ms?: number | null;
+  articles_added: number;
+  detail: string;
+  created_at: string;
+}
+
+export interface SourcesHealthResponse {
+  kpis: {
+    total: number;
+    healthy: number;
+    auto_healed: number;
+    degraded: number;
+    silent: number;
+    blocked: number;
+    circuit_open: number;
+    disabled: number;
+    unknown: number;
+    failing_count: number;
+  };
+  sources: SourceItem[];
+  failing_monitors: Array<{
+    id: number;
+    name: string;
+    url: string;
+    category: string;
+    last_checked_at?: string | null;
+    last_error?: string | null;
+  }>;
 }
 
 export interface RuleItem {
@@ -591,4 +637,49 @@ export interface AuditLogItem {
   target_id: string;
   detail: string;
   created_at: string;
+}
+
+export interface EntityWatchRuleItem {
+  id: number;
+  canonical_name: string;
+  is_active: boolean;
+  min_mentions_24h: number;
+  min_velocity_ratio: number;
+  min_distinct_sources: number;
+  cooldown_hours: number;
+  channel_ids: number[];
+  last_alert_at?: string | null;
+  last_peak_value: number;
+  category: string;
+  color: string;
+  entity_role: string;
+  mentions_24h: number;
+  distinct_sources: number;
+  avg_daily_14d: number;
+  velocity_ratio: number;
+  is_surging_now: boolean;
+}
+
+export interface TranslationStatusResponse {
+  provider: "unofficial_legacy" | "local_nllb" | "ollama" | "disabled";
+  disable_mymemory: boolean;
+  allow_unofficial_fallback: boolean;
+  two_speed: boolean;
+  circuit_breaker_open: boolean;
+  completed: number;
+  title_only: number;
+  failed: number;
+  french_native: number;
+  pending: number;
+  cache_entries: number;
+  success_rate_pct: number;
+  nllb: {
+    mode: "embedded_cpu" | "http_service" | "not_ready";
+    ready: boolean;
+    runtime_installed: boolean;
+    model_dir: string;
+    model_files_present: boolean;
+    http_base_url: string;
+    loaded_in_memory: boolean;
+  };
 }

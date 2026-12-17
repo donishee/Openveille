@@ -16,6 +16,7 @@ from app.models.schemas import (
     DigestSettingsPayload,
     NotificationChannelCreate,
     NotificationChannelUpdate,
+    TranslationSettingsUpdatePayload,
 )
 from app.routers.intelligence import _build_sitrep_sync
 from app.services.ai_engine import (
@@ -31,6 +32,7 @@ from app.services.notifier import (
     get_notification_logs,
     list_notification_channels,
 )
+from app.translator import get_translation_stats_sync, update_translation_config
 
 router = APIRouter(prefix="/api", tags=["IA Hybride & Diffusion Proactive"])
 
@@ -51,6 +53,24 @@ async def ai_update_settings_route(payload: AiSettingsUpdatePayload, request: Re
     require_chief_role(request, "Modification des paramètres moteur IA")
     updated = await asyncio.to_thread(update_ai_config, payload.model_dump(exclude_none=True))
     status = await get_ai_status()
+    return {"updated": True, "config": updated, "status": status}
+
+
+@router.get("/translation/status")
+async def translation_status_route() -> Dict[str, Any]:
+    """État du moteur de traduction souverain local CPU (NLLB-200 / Ollama) et statistiques DB (T2.1)."""
+    return await asyncio.to_thread(get_translation_stats_sync)
+
+
+@router.put("/translation/settings")
+async def translation_update_settings_route(
+    payload: TranslationSettingsUpdatePayload,
+    request: Request,
+) -> Dict[str, Any]:
+    """Met à jour la politique de traduction souveraine (réservé Chef de Service si PIN actif)."""
+    require_chief_role(request, "Modification du moteur de traduction souverain")
+    updated = await asyncio.to_thread(update_translation_config, payload.model_dump(exclude_none=True))
+    status = await asyncio.to_thread(get_translation_stats_sync)
     return {"updated": True, "config": updated, "status": status}
 
 

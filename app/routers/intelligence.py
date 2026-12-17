@@ -21,12 +21,18 @@ from app.entity_engine import (
     get_entity_matcher,
     list_canonical_entities_summary,
 )
-from app.models.schemas import CreateEntityAliasPayload
+from app.models.schemas import CreateEntityAliasPayload, EntityWatchRuleUpsertPayload
 from app.routers.keywords_theaters import _list_folders_sync
 from app.services.clustering import (
     get_multiday_trends,
     get_recent_clusters,
     rebuild_recent_clusters,
+)
+from app.services.entity_alerts import (
+    delete_entity_watch_rule_sync,
+    evaluate_entity_watch_rules,
+    list_entity_watch_rules_sync,
+    upsert_entity_watch_rule_sync,
 )
 
 router = APIRouter(prefix="/api", tags=["Intelligence, SITREP & Entités"])
@@ -241,6 +247,42 @@ async def reindex_entities_route(limit: int = Query(default=1500, ge=1, le=5000)
 @router.get("/entities/directory")
 async def list_entities_directory(days: int = Query(default=14, ge=1, le=90)) -> List[Dict[str, Any]]:
     return await asyncio.to_thread(list_canonical_entities_summary, days)
+
+
+@router.get("/entities/watch-rules")
+async def list_entity_watch_rules_route() -> List[Dict[str, Any]]:
+    """Liste les règles de surveillance par cible enrichies des métriques 24h et vélocité 14j (T2.2)."""
+    return await asyncio.to_thread(list_entity_watch_rules_sync)
+
+
+@router.put("/entities/watch-rules")
+async def upsert_entity_watch_rule_route(payload: EntityWatchRuleUpsertPayload) -> Dict[str, Any]:
+    """Crée ou met à jour une règle de surveillance de pic par cible (corps JSON compatible avec '/')."""
+    rule = await asyncio.to_thread(
+        upsert_entity_watch_rule_sync,
+        canonical_name=payload.canonical_name,
+        is_active=payload.is_active,
+        min_mentions_24h=payload.min_mentions_24h,
+        min_velocity_ratio=payload.min_velocity_ratio,
+        min_distinct_sources=payload.min_distinct_sources,
+        cooldown_hours=payload.cooldown_hours,
+        channel_ids=payload.channel_ids,
+    )
+    return {"saved": True, "rule": rule}
+
+
+@router.delete("/entities/watch-rules/{rule_id}")
+async def delete_entity_watch_rule_route(rule_id: int) -> Dict[str, str]:
+    ok = await asyncio.to_thread(delete_entity_watch_rule_sync, rule_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Règle de surveillance cible introuvable.")
+    return {"message": "Règle de surveillance cible supprimée."}
+
+
+@router.post("/entities/watch-rules/evaluate")
+async def evaluate_entity_watch_rules_route(dry_run: bool = Query(default=False)) -> Dict[str, Any]:
+    """Évalue immédiatement les pics sur les cibles surveillées (mode simulation `dry_run=true` supporté)."""
+    return await evaluate_entity_watch_rules(dry_run=dry_run)
 
 
 @router.get("/entities/dossier")

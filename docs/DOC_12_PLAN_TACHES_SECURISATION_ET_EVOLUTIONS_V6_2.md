@@ -55,9 +55,9 @@ L'inspection directe du code, des tests et de la base locale (en lecture seule `
 | **T1.1** | Phase 1 | 🧪 Pilote | Exploitation pilote en usage réel du service SDAT (J+1 à J+7) | T0.1–T0.6 | 3–7 j | `[ ]` |
 | **T1.2** | Phase 1 | 🧪 Pilote | Relevé quotidien des métriques terrain (CPU/RAM, SQLite, collecte, traduction, UX) | T1.1 | Continu | `[ ]` |
 | **T1.3** | Phase 1 | 🧪 Pilote | Porte Go / No-Go & lot de micro-correctifs issus du terrain | T1.2 | 0,5 j | `[ ]` |
-| **T2.1** | Phase 2 | ⭐⭐⭐ | Traduction souveraine locale sur CPU (NLLB-200 CTranslate2 `int8` + option Ollama) | T0.5, T1.3 | 2–3 j | `[ ]` |
-| **T2.2** | Phase 2 | ⭐⭐⭐ | Alertes de surveillance par cible sur Telegram (pics de mentions / vélocité fiable) | T1.3 | 1,5–2 j | `[ ]` |
-| **T2.3** | Phase 2 | ⭐⭐⭐ | Page « Santé des sources » (mortes, bloquées, silencieuses, réparées Auto-Heal) | T1.3 | 1,5–2 j | `[ ]` |
+| **T2.1** | Phase 2 | ⭐⭐⭐ | Traduction souveraine locale sur CPU (NLLB-200 CTranslate2 `int8` + option Ollama) | T0.5, T1.3 | 2–3 j | `[x]` |
+| **T2.2** | Phase 2 | ⭐⭐⭐ | Alertes de surveillance par cible sur Telegram (pics de mentions / vélocité fiable) | T1.3 | 1,5–2 j | `[x]` |
+| **T2.3** | Phase 2 | ⭐⭐⭐ | Page « Santé des sources » (mortes, bloquées, silencieuses, réparées Auto-Heal) | T1.3 | 1,5–2 j | `[x]` |
 | **T3.1** | Phase 3 | ⭐⭐ | SITREP automatique du matin à 07h00 EAT (synthèse + carte tactique PNG + signaux faibles) | T2.2, T2.3 | 2 j | `[ ]` |
 | **T3.2** | Phase 3 | ⭐⭐ | Rapport mensuel d'activité (Word `.docx` + Excel `.xlsx`, compteurs exacts anti-purge) | T2.2, T2.3 | 2–2,5 j | `[ ]` |
 | **T3.3** | Phase 3 | ⭐⭐ | Application mobile installable (PWA via Tailscale HTTPS `tailscale serve`) | T0.4, T1.3 | 1,5 j | `[ ]` |

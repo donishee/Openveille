@@ -33,6 +33,7 @@ const queryClient = new QueryClient({
 function OpenVeilleShell() {
   const activeSection = useDeskStore((s) => s.activeSection);
   const selectArticle = useDeskStore((s) => s.selectArticle);
+  const openEntityDossier = useDeskStore((s) => s.openEntityDossier);
   const setActiveSection = useDeskStore((s) => s.setActiveSection);
   const setSidebarOpen = useDeskStore((s) => s.setSidebarOpen);
   const setServerActorState = useDeskStore((s) => s.setServerActorState);
@@ -67,7 +68,7 @@ function OpenVeilleShell() {
     }
   }, [setSidebarOpen]);
 
-  // Support des liens profonds `?article=<id>` envoyés par Telegram / Email / Webhook
+  // Support des liens profonds `?article=<id>` et `?entity=<nom>` envoyés par Telegram / Email / Webhook
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const rawId = params.get("article");
@@ -78,7 +79,11 @@ function OpenVeilleShell() {
         selectArticle(id);
       }
     }
-  }, [selectArticle, setActiveSection]);
+    const rawEntity = params.get("entity");
+    if (rawEntity && rawEntity.trim()) {
+      openEntityDossier(rawEntity.trim());
+    }
+  }, [selectArticle, openEntityDossier, setActiveSection]);
 
   // Rafraîchissement non destructif uniquement après >60s d'absence (sans casser la pagination)
   useEffect(() => {

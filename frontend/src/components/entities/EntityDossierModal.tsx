@@ -1,6 +1,6 @@
 import { useState } from "react";
-import { Flame, Network, Newspaper } from "lucide-react";
-import { useQuery } from "@tanstack/react-query";
+import { BellRing, Flame, Network, Newspaper } from "lucide-react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { api } from "../../api/client";
 import { useDeskStore } from "../../stores/useDeskStore";
@@ -14,8 +14,27 @@ export function EntityDossierModal() {
   const selectArticle = useDeskStore((s) => s.selectArticle);
   const resetAllFilters = useDeskStore((s) => s.resetAllFilters);
   const patchFilters = useDeskStore((s) => s.patchFilters);
+  const pushToast = useDeskStore((s) => s.pushToast);
+  const queryClient = useQueryClient();
 
   const [days, setDays] = useState(14);
+
+  const watchMut = useMutation({
+    mutationFn: (canonicalName: string) =>
+      api.upsertEntityWatchRule({
+        canonical_name: canonicalName,
+        is_active: true,
+        min_mentions_24h: 4,
+        min_velocity_ratio: 2.0,
+        min_distinct_sources: 2,
+        cooldown_hours: 6,
+      }),
+    onSuccess: (_res, canonicalName) => {
+      queryClient.invalidateQueries({ queryKey: ["entity-watch-rules"] });
+      pushToast(`Alerte pic Telegram activée pour « ${canonicalName} ».`, "success");
+    },
+    onError: (e: Error) => pushToast(e.message, "error"),
+  });
 
   const dossierQuery = useQuery({
     queryKey: ["entity-dossier", activeEntityDossier, days],
@@ -88,6 +107,15 @@ export function EntityDossierModal() {
                   {v}j
                 </button>
               ))}
+              <button
+                type="button"
+                onClick={() => watchMut.mutate(d.canonical_name)}
+                disabled={watchMut.isPending}
+                className="inline-flex items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-500/15 px-2.5 py-1 text-xs font-semibold text-rose-200 hover:bg-rose-500/25 disabled:opacity-50"
+              >
+                <BellRing className="h-3.5 w-3.5" aria-hidden="true" />
+                Alerte pic
+              </button>
               <button
                 type="button"
                 onClick={() => {
