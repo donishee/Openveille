@@ -99,12 +99,12 @@ SPANISH_EXCLUSIVE = {
 }
 
 SOMALI_STOP = {
-    "iyo", "ee", "ka", "ku", "oo", "ah", "waxaa", "ayaa", "ayaa", "madaxweyne", "madaxweynaha",
+    "iyo", "ee", "ka", "ku", "oo", "ah", "waxaa", "ayaa", "madaxweyne", "madaxweynaha",
     "dowladda", "gobolka", "dalka", "ciidanka", "ciidamada", "socdaalkii", "xasan", "sheekh",
     "caddeeyey", "mowqifka", "dowladdiisa", "xiisadda", "soomaaliya", "dagaal", "kuwaas",
     "wasiirka", "wasaaradda", "golaha", "baarlamaanka", "xukuumadda", "shacabka", "magaalada",
     "muqdisho", "hargeysa", "jabuuti", "itoobiya", "badda", "amniga", "qaran", "qaranka",
-    "sheegay", "sheegtay", "dhawaaqay", "la", "uu", "ay", "in", "loo", "lagu", "laga",
+    "sheegay", "sheegtay", "dhawaaqay", "uu", "ay", "loo", "lagu", "laga",
     "kulan", "shirka", "heshiis", "heshiiska", "weerar", "qarax", "booliska", "milatariga",
     "xiriirka", "arrimaha", "dibadda", "gudaha", "cusub", "wararka", "maanta", "shalay",
     "go'aan", "warbixin", "xogta", "dhaqaalaha", "dekedda", "xuduudda",
@@ -187,9 +187,12 @@ def detect_source_language(text: str, source_name: str = "", source_url: str = "
 
     words = set(re.findall(r"\b[a-zA-Z\u00C0-\u017F]{2,}\b", t.lower()))
 
-    # 4. Somali (très distinctif ; exclut 'somalia' anglais ; inclut indices domaines médias somalis)
-    if len(words.intersection(SOMALI_STOP)) >= 2 or (
-        any(dom in url_l for dom in _SOMALI_DOMAINS) and len(words.intersection(SOMALI_STOP)) >= 1
+    # 4. Somali (distinctif ; exclut 'somalia' anglais et les éditions /en/ des médias somalis)
+    som_hits = len(words.intersection(SOMALI_STOP))
+    en_preview_hits = len(words.intersection(ENGLISH_STRONG_STOP))
+    is_en_edition = any(seg in url_l for seg in ("/en/", "/en", "english"))
+    if (som_hits >= 2 and som_hits > en_preview_hits) or (
+        not is_en_edition and any(dom in url_l for dom in _SOMALI_DOMAINS) and som_hits >= 1 and en_preview_hits < 2
     ):
         return "so"
 
@@ -407,7 +410,7 @@ def _translate_single_chunk(text: str, src_lang: str) -> Tuple[str, bool]:
     # Tier 0 : Google Translate clients5 (quota indépendant de translate.googleapis.com, POST propre EN/AR/SO/AM -> FR)
     try:
         c5_url = f"https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl={src_lang}&tl=fr"
-        with httpx.Client(timeout=8.0, verify=True) as client:
+        with httpx.Client(timeout=5.0, verify=True) as client:
             resp = client.post(
                 c5_url,
                 data={"q": clean[:2500]},
@@ -422,7 +425,7 @@ def _translate_single_chunk(text: str, src_lang: str) -> Tuple[str, bool]:
                     res = first.strip()
                 elif isinstance(first, list) and first and isinstance(first[0], str):
                     res = first[0].strip()
-            if res and res.casefold() != clean.casefold():
+            if res and (res.casefold() != clean.casefold() or len(clean) <= 35):
                 with _CB_LOCK:
                     _LEGACY_CONSECUTIVE_FAILURES = 0
                 _cache_put(clean, src_lang, "unofficial_legacy", res)
@@ -441,7 +444,7 @@ def _translate_single_chunk(text: str, src_lang: str) -> Tuple[str, bool]:
             url,
             data={"q": clean[:2500]},
             impersonate="chrome131",
-            timeout=8,
+            timeout=4,
         )
         if resp.status_code == 200:
             data = resp.json()
@@ -457,18 +460,19 @@ def _translate_single_chunk(text: str, src_lang: str) -> Tuple[str, bool]:
     except Exception as exc:
         logger.debug(f"Tier 1 GTX POST échoué ({src_lang}->fr): {exc}")
 
-    # Tier 2 : deep-translator GoogleTranslator
-    try:
-        from deep_translator import GoogleTranslator
+    # Tier 2 : deep-translator GoogleTranslator (uniquement si Google n'a pas déjà renvoyé 429/403, évite tout blocage 60s)
+    if not rate_limited:
+        try:
+            from deep_translator import GoogleTranslator
 
-        res = GoogleTranslator(source=src_lang, target="fr").translate(clean[:2500])
-        if res and res.strip() and res.strip().casefold() != clean.casefold():
-            with _CB_LOCK:
-                _LEGACY_CONSECUTIVE_FAILURES = 0
-            _cache_put(clean, src_lang, "unofficial_legacy", res.strip())
-            return res.strip(), True
-    except Exception as exc:
-        logger.debug(f"Tier 2 deep-translator échoué ({src_lang}->fr): {exc}")
+            res = GoogleTranslator(source=src_lang, target="fr").translate(clean[:2500])
+            if res and res.strip() and res.strip().casefold() != clean.casefold():
+                with _CB_LOCK:
+                    _LEGACY_CONSECUTIVE_FAILURES = 0
+                _cache_put(clean, src_lang, "unofficial_legacy", res.strip())
+                return res.strip(), True
+        except Exception as exc:
+            logger.debug(f"Tier 2 deep-translator échoué ({src_lang}->fr): {exc}")
 
     # Tier 3 : MyMemory DÉSACTIVÉ PAR DÉFAUT (DISABLE_MYMEMORY=true) pour éviter toute fuite publique
     if not disable_mymemory and len(clean) <= 450:
