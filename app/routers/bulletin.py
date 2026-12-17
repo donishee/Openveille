@@ -14,7 +14,7 @@ import unicodedata
 from datetime import datetime, timezone
 from typing import Any, Dict, List
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, Response
 
 from app.bulletin_engine import (
@@ -29,6 +29,7 @@ from app.bulletin_engine import (
 )
 from app.collector import enrich_article
 from app.core.config import get_settings
+from app.core.security import require_chief_role
 from app.database import (
     archive_bulletin_edition,
     delete_archived_bulletin,
@@ -359,7 +360,8 @@ async def download_archive_docx_route(edition_id: int) -> Response:
 
 
 @router.delete("/archives/{edition_id}")
-async def delete_archive_route(edition_id: int) -> Dict[str, str]:
+async def delete_archive_route(edition_id: int, request: Request) -> Dict[str, str]:
+    require_chief_role(request, f"Suppression archive Revue SDAT #{edition_id}")
     ok = await asyncio.to_thread(delete_archived_bulletin, edition_id)
     if not ok:
         raise HTTPException(status_code=404, detail="Édition archivée introuvable.")

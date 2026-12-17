@@ -19,12 +19,40 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
 
+from app.core.config import get_settings
 from app.database import get_db_connection
 
 logger = logging.getLogger("openveille.translator")
 
 _TRANSLATION_SEMAPHORE = threading.BoundedSemaphore(3)
 MAX_TRANSLATION_ATTEMPTS = 3
+
+# Circuit-breaker fournisseur legacy (pause temporaire en cas d'échecs répétés / HTTP 429-403)
+_CB_LOCK = threading.Lock()
+_LEGACY_CONSECUTIVE_FAILURES = 0
+_LEGACY_COOLDOWN_UNTIL = 0.0
+_LEGACY_CB_THRESHOLD = 5
+_LEGACY_CB_COOLDOWN_SEC = 180.0
+
+_NLLB_LANG_MAP = {
+    "ar": "arb_Arab",
+    "am": "amh_Ethi",
+    "so": "som_Latn",
+    "en": "eng_Latn",
+    "es": "spa_Latn",
+    "tr": "tur_Latn",
+    "ru": "rus_Cyrl",
+    "zh": "zho_Hans",
+    "fr": "fra_Latn",
+}
+
+
+def reset_translation_circuit_breaker() -> None:
+    """Réinitialise le circuit-breaker des fournisseurs de traduction (utile en tests ou après reprise)."""
+    global _LEGACY_CONSECUTIVE_FAILURES, _LEGACY_COOLDOWN_UNTIL
+    with _CB_LOCK:
+        _LEGACY_CONSECUTIVE_FAILURES = 0
+        _LEGACY_COOLDOWN_UNTIL = 0.0
 
 # Scripts non-latins
 _ARABIC_RE = re.compile(r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]")
@@ -158,16 +186,107 @@ def detect_source_language(text: str, source_name: str = "", source_url: str = "
     return best
 
 
+def _translate_chunk_local_nllb(clean: str, src_lang: str, base_url: str) -> Tuple[str, bool]:
+    """Appelle un micro-service souverain local NLLB-200 CTranslate2 (Phase 2 T2.1)."""
+    if not base_url:
+        return clean, False
+    src_flores = _NLLB_LANG_MAP.get(src_lang, "eng_Latn")
+    try:
+        endpoint = f"{base_url.rstrip('/')}/translate"
+        with httpx.Client(timeout=25.0) as client:
+            resp = client.post(
+                endpoint,
+                json={"texts": [clean], "src_lang": src_flores, "tgt_lang": "fra_Latn"},
+            )
+        if resp.status_code == 200:
+            data = resp.json()
+            translations = data.get("translations") or []
+            if translations and isinstance(translations[0], str):
+                res = translations[0].strip()
+                if res and res.casefold() != clean.casefold():
+                    return res, True
+    except Exception as exc:
+        logger.debug(f"Fournisseur local_nllb indisponible ({src_lang}->fr): {exc}")
+    return clean, False
+
+
+def _translate_chunk_ollama(clean: str, src_lang: str, base_url: str, model: str) -> Tuple[str, bool]:
+    """Traduit localement via Ollama CPU lorsque TRANSLATION_PROVIDER=ollama."""
+    if not base_url or not model:
+        return clean, False
+    try:
+        endpoint = f"{base_url.rstrip('/')}/api/chat"
+        prompt = (
+            f"Traduis fidèlement ce texte journalistique de la langue '{src_lang}' vers le français. "
+            "Retourne uniquement la traduction française sans commentaire ni préambule.\n\n"
+            f"{clean[:2200]}"
+        )
+        with httpx.Client(timeout=45.0) as client:
+            resp = client.post(
+                endpoint,
+                json={
+                    "model": model,
+                    "stream": False,
+                    "messages": [{"role": "user", "content": prompt}],
+                },
+            )
+        if resp.status_code == 200:
+            res = (resp.json().get("message", {}).get("content") or "").strip()
+            if res and res.casefold() != clean.casefold():
+                return res, True
+    except Exception as exc:
+        logger.debug(f"Fournisseur ollama traduction échoué ({src_lang}->fr): {exc}")
+    return clean, False
+
+
 def _translate_single_chunk(text: str, src_lang: str) -> Tuple[str, bool]:
     """
-    Traduit un bloc de texte vers le français en connaissant sa langue source.
+    Traduit un bloc de texte vers le français selon la politique souveraine configurée :
+    - `local_nllb` : micro-service CPU souverain local (Phase 2 T2.1)
+    - `ollama` : LLM local souverain
+    - `disabled` : aucun appel réseau sortant
+    - `unofficial_legacy` (ou repli si `ALLOW_UNOFFICIAL_TRANSLATE_FALLBACK=true`) :
+      Google GTX POST + deep-translator (MyMemory coupé par défaut via `DISABLE_MYMEMORY=true`).
     Retourne `(texte_traduit, succes_bool)` afin de ne jamais cacher un échec comme réussi.
     """
+    global _LEGACY_CONSECUTIVE_FAILURES, _LEGACY_COOLDOWN_UNTIL
+
     clean = (text or "").strip()
     if not clean:
         return "", True
     if src_lang == "fr":
         return clean, True
+
+    settings = get_settings()
+    provider = settings.translation_provider
+
+    if provider == "disabled":
+        return clean, False
+
+    if provider == "local_nllb":
+        tr, ok = _translate_chunk_local_nllb(clean, src_lang, settings.nllb_base_url)
+        if ok:
+            return tr, True
+        if not settings.allow_unofficial_translate_fallback:
+            return clean, False
+
+    if provider == "ollama":
+        tr, ok = _translate_chunk_ollama(clean, src_lang, settings.ollama_base_url, settings.ollama_model)
+        if ok:
+            return tr, True
+        if not settings.allow_unofficial_translate_fallback:
+            return clean, False
+
+    if provider != "unofficial_legacy" and not settings.allow_unofficial_translate_fallback:
+        return clean, False
+
+    # Circuit-breaker legacy : évite le martelage en cas de 429/403 prolongé
+    now_mono = time.monotonic()
+    with _CB_LOCK:
+        if now_mono < _LEGACY_COOLDOWN_UNTIL:
+            return clean, False
+
+    rate_limited = False
 
     # Tier 1 : Google Translate GTX en POST (évite HTTP 414 sur arabe/amharique UTF-8)
     try:
@@ -185,7 +304,11 @@ def _translate_single_chunk(text: str, src_lang: str) -> Tuple[str, bool]:
             parts = [p[0] for p in data[0] if p and p[0]]
             res = "".join(parts).strip()
             if res and res.casefold() != clean.casefold():
+                with _CB_LOCK:
+                    _LEGACY_CONSECUTIVE_FAILURES = 0
                 return res, True
+        elif resp.status_code in (403, 429):
+            rate_limited = True
     except Exception as exc:
         logger.debug(f"Tier 1 GTX POST échoué ({src_lang}->fr): {exc}")
 
@@ -195,12 +318,14 @@ def _translate_single_chunk(text: str, src_lang: str) -> Tuple[str, bool]:
 
         res = GoogleTranslator(source=src_lang, target="fr").translate(clean[:2500])
         if res and res.strip() and res.strip().casefold() != clean.casefold():
+            with _CB_LOCK:
+                _LEGACY_CONSECUTIVE_FAILURES = 0
             return res.strip(), True
     except Exception as exc:
         logger.debug(f"Tier 2 deep-translator échoué ({src_lang}->fr): {exc}")
 
-    # Tier 3 : MyMemory (uniquement blocs courts <= 450 car., via httpx sans dépendance requests)
-    if len(clean) <= 450:
+    # Tier 3 : MyMemory DÉSACTIVÉ PAR DÉFAUT (DISABLE_MYMEMORY=true) pour éviter toute fuite publique
+    if not settings.disable_mymemory and len(clean) <= 450:
         try:
             encoded = urllib.parse.quote(clean)
             url = f"https://api.mymemory.translated.net/get?q={encoded}&langpair={src_lang}|fr"
@@ -217,9 +342,20 @@ def _translate_single_chunk(text: str, src_lang: str) -> Tuple[str, bool]:
                     "IS AN INVALID",
                 )
                 if res and res.casefold() != clean.casefold() and not any(m in res_upper for m in invalid_markers):
+                    with _CB_LOCK:
+                        _LEGACY_CONSECUTIVE_FAILURES = 0
                     return res, True
         except Exception as exc:
             logger.debug(f"Tier 3 MyMemory échoué ({src_lang}->fr): {exc}")
+
+    with _CB_LOCK:
+        _LEGACY_CONSECUTIVE_FAILURES += 2 if rate_limited else 1
+        if _LEGACY_CONSECUTIVE_FAILURES >= _LEGACY_CB_THRESHOLD:
+            _LEGACY_COOLDOWN_UNTIL = time.monotonic() + _LEGACY_CB_COOLDOWN_SEC
+            logger.warning(
+                f"Circuit-breaker traduction legacy ouvert pour {int(_LEGACY_CB_COOLDOWN_SEC)}s "
+                f"après {_LEGACY_CONSECUTIVE_FAILURES} échecs consécutifs."
+            )
 
     return clean, False
 
@@ -426,7 +562,7 @@ def auto_translate_pending_batch(limit: int = 20) -> int:
             WHERE (a.translation_status IS NULL OR a.translation_status IN ('none', 'pending', 'failed'))
               AND COALESCE(a.translation_attempts, 0) < ?
               AND (a.title_fr IS NULL OR a.title_fr = '')
-            ORDER BY a.published_at DESC
+            ORDER BY a.is_bookmarked DESC, a.published_at DESC
             LIMIT ?
             """,
             (MAX_TRANSLATION_ATTEMPTS, limit),
@@ -464,3 +600,51 @@ def auto_translate_pending_batch(limit: int = 20) -> int:
     if count > 0:
         logger.info(f"Auto-traduction en arrière-plan : {count} article(s) étranger(s) traduit(s).")
     return count
+
+
+def get_translation_stats_sync() -> Dict[str, Any]:
+    """Retourne les métriques de traduction et l'état du fournisseur actif pour `/api/stats`."""
+    settings = get_settings()
+    with get_db_connection() as conn:
+        rows = conn.execute(
+            """
+            SELECT COALESCE(translation_status, 'none') AS st, COUNT(*) AS cnt
+            FROM articles
+            GROUP BY st
+            """
+        ).fetchall()
+    counts = {r["st"]: int(r["cnt"]) for r in rows}
+    completed = counts.get("completed", 0)
+    failed = counts.get("failed", 0)
+    french_native = counts.get("french_native", 0)
+    pending = counts.get("none", 0) + counts.get("pending", 0)
+    attempted = completed + failed
+    success_rate = round((completed / attempted) * 100.0, 1) if attempted > 0 else 100.0
+    with _CB_LOCK:
+        cb_open = time.monotonic() < _LEGACY_COOLDOWN_UNTIL
+    return {
+        "provider": settings.translation_provider,
+        "disable_mymemory": settings.disable_mymemory,
+        "allow_unofficial_fallback": settings.allow_unofficial_translate_fallback,
+        "circuit_breaker_open": cb_open,
+        "completed": completed,
+        "failed": failed,
+        "french_native": french_native,
+        "pending": pending,
+        "success_rate_pct": success_rate,
+    }
+
+
+def reset_failed_translations_sync() -> int:
+    """Remet en file d'attente tous les articles dont la traduction a échoué (reprise après changement moteur)."""
+    reset_translation_circuit_breaker()
+    with get_db_connection() as conn:
+        cur = conn.execute(
+            """
+            UPDATE articles
+            SET translation_status = 'none', translation_attempts = 0
+            WHERE translation_status = 'failed'
+            """
+        )
+        conn.commit()
+        return cur.rowcount

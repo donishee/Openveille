@@ -42,16 +42,16 @@ export async function apiFetch<T>(
   options: RequestInit & { signal?: AbortSignal } = {}
 ): Promise<T> {
   const isFormData = options.body instanceof FormData;
-  const { analystName, analystRole } = useDeskStore.getState();
+  const { analystName, analystRole, chiefPinRequired } = useDeskStore.getState();
   const headers: Record<string, string> = {
     Accept: "application/json",
     "X-SDAT-Analyst": encodeURIComponent(analystName || "Analyste SDAT"),
-    "X-SDAT-Role": analystRole || "analyst",
+    ...(chiefPinRequired ? {} : { "X-SDAT-Role": analystRole || "analyst" }),
     ...(isFormData ? {} : { "Content-Type": "application/json" }),
     ...(options.headers as Record<string, string> | undefined),
   };
 
-  const resp = await fetch(path, { ...options, headers });
+  const resp = await fetch(path, { credentials: "same-origin", ...options, headers });
   if (!resp.ok) {
     let detail = `Erreur HTTP ${resp.status}`;
     try {
@@ -86,6 +86,8 @@ export const api = {
   getStats: (signal?: AbortSignal) => apiFetch<DeskStats>("/api/stats", { signal }),
   triggerSync: () => apiFetch<{ message: string; status: string }>("/api/sync", { method: "POST" }),
   triggerBackup: () => apiFetch<{ message: string; backup_file: string }>("/api/backup", { method: "POST" }),
+  retryFailedTranslations: () =>
+    apiFetch<{ reset_count: number; message: string }>("/api/admin/translation/retry-failed", { method: "POST" }),
 
   // Articles
   getArticles: (params: Record<string, string | number | boolean | null | undefined>, signal?: AbortSignal) =>
@@ -244,7 +246,7 @@ export const api = {
     apiFetch<{ clusters_created: number; articles_clustered: number }>("/api/clusters/rebuild", { method: "POST" }),
   getEntitiesDirectory: (days = 14) => apiFetch<EntityDirectoryItem[]>(`/api/entities/directory?days=${days}`),
   getEntityDossier: (name: string, days = 14) =>
-    apiFetch<EntityDossier>(`/api/entities/${encodeURIComponent(name)}/dossier?days=${days}`),
+    apiFetch<EntityDossier>(`/api/entities/dossier${buildQuery({ name, days })}`),
   getEntityAliases: () =>
     apiFetch<Array<{ id: number; canonical_name: string; alias: string; category: string; color: string; entity_role: string }>>(
       "/api/entities/aliases"
@@ -413,7 +415,23 @@ export const api = {
   togglePageMonitor: (id: number) => apiFetch<{ id: number; is_active: boolean }>(`/api/monitors/${id}/toggle`, { method: "PATCH" }),
   deletePageMonitor: (id: number) => apiFetch<{ message: string }>(`/api/monitors/${id}`, { method: "DELETE" }),
 
-  getWhoami: () => apiFetch<{ actor: string; role: string; via_tailscale: boolean }>("/api/actor/whoami"),
+  getWhoami: () =>
+    apiFetch<{
+      actor: string;
+      role: "analyst" | "chief";
+      is_chief: boolean;
+      chief_pin_required: boolean;
+      via_tailscale: boolean;
+    }>("/api/actor/whoami"),
+  unlockChiefMode: (pin: string, actor_name?: string) =>
+    apiFetch<{ unlocked: boolean; role: "chief"; actor: string; session_hours: number }>("/api/actor/chief-unlock", {
+      method: "POST",
+      body: JSON.stringify({ pin, actor_name }),
+    }),
+  lockChiefMode: () =>
+    apiFetch<{ unlocked: boolean; role: "analyst"; actor: string }>("/api/actor/chief-lock", {
+      method: "POST",
+    }),
   updateArticleWorkflow: (articleId: number, workflow_status: "raw" | "proposed" | "validated" | "rejected", comment = "") =>
     apiFetch<{ id: number; workflow_status: string; actor: string }>(`/api/articles/${articleId}/workflow`, {
       method: "PATCH",

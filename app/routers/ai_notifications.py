@@ -4,11 +4,11 @@ import asyncio
 import json
 from typing import Any, Dict, List
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 
 from app.bulletin_engine import get_starred_articles_for_bulletin
 from app.core.config import get_settings
-from app.core.security import SSRFError, validate_external_url
+from app.core.security import SSRFError, require_chief_role, validate_external_url
 from app.database import get_app_setting, get_db_connection, set_app_setting
 from app.models.schemas import (
     AiDraftChiefNotePayload,
@@ -47,7 +47,8 @@ async def ai_status_route() -> Dict[str, Any]:
 
 
 @router.put("/ai/settings")
-async def ai_update_settings_route(payload: AiSettingsUpdatePayload) -> Dict[str, Any]:
+async def ai_update_settings_route(payload: AiSettingsUpdatePayload, request: Request) -> Dict[str, Any]:
+    require_chief_role(request, "Modification des paramètres moteur IA")
     updated = await asyncio.to_thread(update_ai_config, payload.model_dump(exclude_none=True))
     status = await get_ai_status()
     return {"updated": True, "config": updated, "status": status}

@@ -16,6 +16,7 @@ import { SitrepView } from "./components/sitrep/SitrepView";
 import { ErrorBoundary } from "./components/ui/ErrorBoundary";
 import { ShortcutsModal } from "./components/ui/ShortcutsModal";
 import { ToastRegion } from "./components/ui/ToastRegion";
+import { api } from "./api/client";
 import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
 import { useDeskStore } from "./stores/useDeskStore";
 
@@ -34,11 +35,30 @@ function OpenVeilleShell() {
   const selectArticle = useDeskStore((s) => s.selectArticle);
   const setActiveSection = useDeskStore((s) => s.setActiveSection);
   const setSidebarOpen = useDeskStore((s) => s.setSidebarOpen);
+  const setServerActorState = useDeskStore((s) => s.setServerActorState);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const lastHiddenAtRef = useRef<number | null>(null);
   const qc = useQueryClient();
 
   useKeyboardShortcuts(searchInputRef);
+
+  // Synchroniser le rôle réel validé côté serveur (cookie PIN Chef ou mode ouvert) au chargement
+  useEffect(() => {
+    let active = true;
+    api
+      .getWhoami()
+      .then((info) => {
+        if (active) {
+          setServerActorState(info.role === "chief" ? "chief" : "analyst", Boolean(info.chief_pin_required));
+        }
+      })
+      .catch(() => {
+        // Rester en mode analyste par défaut si hors-ligne
+      });
+    return () => {
+      active = false;
+    };
+  }, [setServerActorState]);
 
   // Sur petit écran, replier la sidebar au démarrage pour dégager le flux
   useEffect(() => {

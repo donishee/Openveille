@@ -107,6 +107,17 @@ export interface DeskStats {
   sources_total: number;
   last_sync: string | null;
   by_engine: Record<string, number>;
+  translation?: {
+    provider: string;
+    disable_mymemory: boolean;
+    allow_unofficial_fallback: boolean;
+    circuit_breaker_open: boolean;
+    completed: number;
+    failed: number;
+    french_native: number;
+    pending: number;
+    success_rate_pct: number;
+  };
 }
 
 export interface FolderSource {

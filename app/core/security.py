@@ -9,15 +9,22 @@ Module central de sécurité OpenVeille V6 :
 """
 
 import asyncio
+import base64
+import hashlib
+import hmac
 import ipaddress
+import json
 import logging
 import re
 import socket
+import threading
+import time
 import urllib.parse
 from dataclasses import dataclass
-from typing import Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
+from fastapi import HTTPException
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import Response
@@ -267,13 +274,107 @@ def normalize_source_grade(raw: Optional[str]) -> str:
     return c if c in ("A", "B", "C", "D", "E", "F") else ""
 
 
-def get_request_actor(request: Request) -> Dict[str, str]:
+CHIEF_SESSION_COOKIE_NAME = "sdat_chief_session"
+_CHIEF_PIN_WINDOW_SEC = 300.0
+_CHIEF_PIN_MAX_FAILURES = 5
+_CHIEF_PIN_FAILURES: Dict[str, List[float]] = {}
+_CHIEF_PIN_LOCK = threading.Lock()
+
+
+def _chief_signing_key() -> bytes:
+    """Retourne la clé HMAC-SHA256 utilisée pour signer le cookie HttpOnly de session Chef."""
+    settings = get_settings()
+    explicit = (settings.sdat_chief_session_secret or "").strip()
+    if explicit:
+        return hashlib.sha256(explicit.encode("utf-8")).digest()
+    pin = (settings.sdat_chief_pin or "").strip()
+    return hashlib.sha256(f"{pin}::openveille-sdat-chief-v6".encode("utf-8")).digest()
+
+
+def verify_chief_pin(candidate_pin: str) -> bool:
+    """Vérifie le code PIN Chef en temps constant (aucune fuite temporelle)."""
+    expected = (get_settings().sdat_chief_pin or "").strip()
+    if not expected:
+        return False
+    return hmac.compare_digest((candidate_pin or "").strip().encode("utf-8"), expected.encode("utf-8"))
+
+
+def check_chief_pin_rate_limit(client_key: str) -> Tuple[bool, int]:
+    """Vérifie si l'IP cliente est limitée suite à trop de tentatives PIN erronées."""
+    now = time.monotonic()
+    with _CHIEF_PIN_LOCK:
+        recent = [ts for ts in _CHIEF_PIN_FAILURES.get(client_key, []) if now - ts < _CHIEF_PIN_WINDOW_SEC]
+        _CHIEF_PIN_FAILURES[client_key] = recent
+        if len(recent) >= _CHIEF_PIN_MAX_FAILURES:
+            retry_after = max(1, int(_CHIEF_PIN_WINDOW_SEC - (now - recent[0])))
+            return False, retry_after
+    return True, 0
+
+
+def record_chief_pin_attempt(client_key: str, success: bool) -> None:
+    """Enregistre ou réinitialise les tentatives PIN pour l'anti-brute-force."""
+    now = time.monotonic()
+    with _CHIEF_PIN_LOCK:
+        if success:
+            _CHIEF_PIN_FAILURES.pop(client_key, None)
+        else:
+            recent = [ts for ts in _CHIEF_PIN_FAILURES.get(client_key, []) if now - ts < _CHIEF_PIN_WINDOW_SEC]
+            recent.append(now)
+            _CHIEF_PIN_FAILURES[client_key] = recent
+
+
+def clear_chief_pin_rate_limits() -> None:
+    """Réinitialise le compteur anti-brute-force (utile en tests automatisés)."""
+    with _CHIEF_PIN_LOCK:
+        _CHIEF_PIN_FAILURES.clear()
+
+
+def create_chief_session_token(actor_name: str, ttl_hours: Optional[int] = None) -> str:
+    """Génère un jeton signé HMAC-SHA256 stocké en cookie HttpOnly pour la session Chef."""
+    settings = get_settings()
+    hours = ttl_hours if ttl_hours is not None else settings.sdat_chief_session_hours
+    payload = {
+        "a": re.sub(r"[\r\n\t<>]", "", (actor_name or "Chef de Service").strip())[:60] or "Chef de Service",
+        "exp": int(time.time()) + int(hours) * 3600,
+        "v": 1,
+    }
+    raw_b64 = base64.urlsafe_b64encode(json.dumps(payload, separators=(",", ":")).encode("utf-8")).decode("ascii")
+    sig = hmac.new(_chief_signing_key(), raw_b64.encode("ascii"), hashlib.sha256).hexdigest()
+    return f"{raw_b64}.{sig}"
+
+
+def verify_chief_session_token(token: Optional[str]) -> Optional[Dict[str, Any]]:
+    """Valide signature HMAC et expiration d'un jeton de session Chef."""
+    if not token or "." not in token:
+        return None
+    if not (get_settings().sdat_chief_pin or "").strip():
+        return None
+    try:
+        raw_b64, sig = token.rsplit(".", 1)
+        expected_sig = hmac.new(_chief_signing_key(), raw_b64.encode("ascii"), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(sig, expected_sig):
+            return None
+        padded = raw_b64 + "=" * (-len(raw_b64) % 4)
+        payload = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8"))
+        if not isinstance(payload, dict) or int(payload.get("exp", 0)) <= int(time.time()):
+            return None
+        return payload
+    except Exception:
+        return None
+
+
+def get_request_actor(request: Request) -> Dict[str, Any]:
     """
-    Identifie l'analyste SDAT sans jamais imposer d'écran de login :
-    1. En-tête Tailscale automatique (`Tailscale-User-Name` / `Tailscale-User-Login`) si `tailscale serve` est actif.
-    2. Sinon, profil léger choisi dans le navigateur (`X-SDAT-Analyst` + `X-SDAT-Role`).
-    3. Fallback par défaut : Analyste SDAT.
+    Identifie l'opérateur SDAT sans jamais imposer d'écran de login :
+    - Nom d'affichage : en-tête `X-SDAT-Analyst` (ou en-tête Tailscale optionnel si présent), fallback 'Analyste SDAT'.
+    - Rôle :
+      * Si `SDAT_CHIEF_PIN` est configuré dans `.env` : SEUL un cookie `HttpOnly` signé valide (`sdat_chief_session`)
+        confère `role = 'chief'`. L'en-tête client `X-SDAT-Role` est strictement ignoré.
+      * Si `SDAT_CHIEF_PIN` est vide (mode ouvert / dev local) : le rôle léger `X-SDAT-Role` est accepté.
     """
+    settings = get_settings()
+    pin_required = bool((settings.sdat_chief_pin or "").strip())
+
     ts_name = urllib.parse.unquote((request.headers.get("tailscale-user-name") or "").strip())
     ts_login = urllib.parse.unquote((request.headers.get("tailscale-user-login") or "").strip())
     custom_actor = urllib.parse.unquote((request.headers.get("x-sdat-analyst") or "").strip())
@@ -281,13 +382,54 @@ def get_request_actor(request: Request) -> Dict[str, str]:
 
     actor = ts_name or ts_login or custom_actor or "Analyste SDAT"
     actor = re.sub(r"[\r\n\t<>]", "", actor)[:60] or "Analyste SDAT"
-    role = custom_role if custom_role in ("analyst", "chief") else "analyst"
     via_tailscale = bool(ts_name or ts_login)
+
+    if pin_required:
+        session_cookie = request.cookies.get(CHIEF_SESSION_COOKIE_NAME)
+        verified = verify_chief_session_token(session_cookie)
+        if verified:
+            role = "chief"
+            if actor == "Analyste SDAT" and verified.get("a"):
+                actor = str(verified["a"])
+        else:
+            role = "analyst"
+    else:
+        role = custom_role if custom_role in ("analyst", "chief") else "analyst"
+
     return {
         "actor": actor,
         "role": role,
+        "is_chief": role == "chief",
+        "chief_pin_required": pin_required,
         "via_tailscale": "true" if via_tailscale else "false",
     }
+
+
+def require_chief_role(request: Request, action_detail: str = "") -> Dict[str, Any]:
+    """
+    Contrôle d'autorisation serveur pour les actions réservées au Chef de Service.
+    Actif dès que `SDAT_CHIEF_PIN` est configuré ; journalise les refus 403 dans `audit_log`.
+    """
+    actor = get_request_actor(request)
+    if actor["chief_pin_required"] and not actor["is_chief"]:
+        try:
+            from app.database import record_audit_event
+
+            record_audit_event(
+                actor["actor"],
+                actor["role"],
+                "access_denied_chief_only",
+                "security",
+                None,
+                action_detail or f"Accès refusé sur {request.method} {request.url.path}",
+            )
+        except Exception:
+            pass
+        raise HTTPException(
+            status_code=403,
+            detail="Action réservée au Chef de Service. Déverrouillez le mode Chef avec le code PIN dans votre profil.",
+        )
+    return actor
 
 
 def sanitize_telegram_handle(raw: str) -> str:

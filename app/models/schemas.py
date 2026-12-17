@@ -416,6 +416,11 @@ class ArticleWorkflowPayload(BaseModel):
     comment: str = Field(default="", max_length=400)
 
 
+class ChiefPinUnlockPayload(BaseModel):
+    pin: str = Field(..., min_length=1, max_length=64)
+    actor_name: Optional[str] = Field(default=None, max_length=60)
+
+
 class SourceReliabilityPayload(BaseModel):
     reliability_grade: str = Field(default="", max_length=4)
 

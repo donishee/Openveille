@@ -243,7 +243,19 @@ async def list_entities_directory(days: int = Query(default=14, ge=1, le=90)) ->
     return await asyncio.to_thread(list_canonical_entities_summary, days)
 
 
-@router.get("/entities/{canonical_name}/dossier")
+@router.get("/entities/dossier")
+async def get_entity_dossier_query_route(
+    name: str = Query(..., min_length=1, max_length=120),
+    days: int = Query(default=14, ge=3, le=60),
+) -> Dict[str, Any]:
+    """Point d'entrée recommandé pour les fiches cibles (compatible avec les noms contenant '/')."""
+    dossier = await asyncio.to_thread(get_entity_dossier, name.strip(), days)
+    if not dossier:
+        raise HTTPException(status_code=404, detail=f"Cible '{name}' introuvable.")
+    return dossier
+
+
+@router.get("/entities/{canonical_name:path}/dossier")
 async def get_entity_dossier_route(
     canonical_name: str,
     days: int = Query(default=14, ge=3, le=60),

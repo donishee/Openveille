@@ -33,7 +33,20 @@ export function EntityDossierModal() {
       subtitle={d ? `${d.category}${d.entity_role ? ` • ${d.entity_role}` : ""}` : "Chargement du dossier..."}
       maxWidthClass="w-full max-w-4xl"
     >
-      {dossierQuery.isLoading || !d ? (
+      {dossierQuery.isError ? (
+        <div className="rounded-xl border border-rose-500/40 bg-rose-950/30 p-5 text-center space-y-3">
+          <p className="text-sm font-semibold text-rose-200">
+            Impossible de charger la fiche cible : {(dossierQuery.error as Error)?.message || "Erreur inconnue"}
+          </p>
+          <button
+            type="button"
+            onClick={() => dossierQuery.refetch()}
+            className="rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-100 hover:bg-slate-700"
+          >
+            Réessayer
+          </button>
+        </div>
+      ) : dossierQuery.isLoading || !d ? (
         <div className="h-48 animate-pulse rounded-xl bg-slate-800/50" />
       ) : (
         <div className="space-y-5">

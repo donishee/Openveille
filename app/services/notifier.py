@@ -266,6 +266,7 @@ async def dispatch_channel(
     text_body: str,
     html_body: str,
     webhook_payload: Dict[str, Any],
+    telegram_html: Optional[str] = None,
     attachment_bytes: Optional[bytes] = None,
     attachment_filename: Optional[str] = None,
 ) -> Tuple[bool, str]:
@@ -279,7 +280,7 @@ async def dispatch_channel(
         settings = get_settings()
         token = cfg.get("bot_token") or settings.telegram_bot_token
         chat_id = cfg.get("chat_id") or settings.telegram_chat_id
-        return await send_telegram_message(token, chat_id, html_body)
+        return await send_telegram_message(token, chat_id, telegram_html if telegram_html is not None else html_body)
     elif ctype == "email":
         return await send_email_notification(
             cfg,
@@ -418,9 +419,15 @@ async def broadcast_bulletin_digest(
         safe_ed = "".join(c for c in ascii_ed if c.isalnum() or c in ("-", "_")) or "Edition"
         docx_name = f"Revue_Presse_SDAT_{safe_ed}.docx"
 
-    html_body = (
+    email_html = (
         f"<h3>📰 REVUE DE PRESSE SDAT — Édition {html.escape(edition)}</h3>"
         f"<pre style='font-family:system-ui,sans-serif;white-space:pre-wrap;'>{html.escape(summary_text)}</pre>"
+    )
+    # Telegram Bot API HTML n'accepte pas <h3> ni style=... (uniquement <b>, <i>, <pre>, <a>)
+    tg_summary = summary_text[:3750] + ("\n[...]" if len(summary_text) > 3750 else "")
+    telegram_html = (
+        f"📰 <b>REVUE DE PRESSE SDAT — Édition {html.escape(edition)}</b>\n\n"
+        f"<pre>{html.escape(tg_summary)}</pre>"
     )
     subject = f"📰 Revue de Presse SDAT — Édition {edition} ({len(articles)} dépêche(s))"
     wh_payload = {
@@ -446,7 +453,8 @@ async def broadcast_bulletin_digest(
             ch,
             subject=subject,
             text_body=summary_text,
-            html_body=html_body,
+            html_body=email_html,
+            telegram_html=telegram_html,
             webhook_payload=wh_payload,
             attachment_bytes=docx_bytes,
             attachment_filename=docx_name,

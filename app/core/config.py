@@ -64,6 +64,22 @@ class Settings(BaseSettings):
     max_media_bytes: int = Field(default=15 * 1024 * 1024, alias="MAX_MEDIA_BYTES")
     max_opml_bytes: int = Field(default=5 * 1024 * 1024, alias="MAX_OPML_BYTES")
 
+    # Contrôle du rôle « Chef de Service » par code PIN (sans écran de login, sans Tailscale requis)
+    sdat_chief_pin: str = Field(default="", alias="SDAT_CHIEF_PIN")
+    sdat_chief_session_secret: str = Field(default="", alias="SDAT_CHIEF_SESSION_SECRET")
+    sdat_chief_session_hours: int = Field(default=12, ge=1, le=168, alias="SDAT_CHIEF_SESSION_HOURS")
+
+    # Traduction multilingue (Phase 0 T0.5 + Phase 2 T2.1 souveraine locale)
+    translation_provider: Literal["unofficial_legacy", "local_nllb", "ollama", "disabled"] = Field(
+        default="unofficial_legacy", alias="TRANSLATION_PROVIDER"
+    )
+    allow_unofficial_translate_fallback: bool = Field(
+        default=True, alias="ALLOW_UNOFFICIAL_TRANSLATE_FALLBACK"
+    )
+    disable_mymemory: bool = Field(default=True, alias="DISABLE_MYMEMORY")
+    nllb_base_url: str = Field(default="", alias="NLLB_BASE_URL")
+    translation_workers: int = Field(default=2, ge=1, le=8, alias="TRANSLATION_WORKERS")
+
     # IA Hybride
     ai_provider: Literal["disabled", "ollama", "gemini", "openai_compat"] = Field(
         default="disabled", alias="AI_PROVIDER"

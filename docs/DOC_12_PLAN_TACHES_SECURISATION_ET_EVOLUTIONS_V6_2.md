@@ -46,12 +46,12 @@ L'inspection directe du code, des tests et de la base locale (en lecture seule `
 
 | ID | Phase | Priorité | Intitulé de la tâche | Dépendances | Effort indicatif | Statut |
 | :---: | :---: | :---: | :--- | :---: | :---: | :---: |
-| **T0.1** | Phase 0 | 🔒 Bloquant | Commit Git propre (sans push) sur `feature/openveille-v6` | — | 0,5 h | `[ ]` |
-| **T0.2** | Phase 0 | 🔒 Bloquant | Scripts d'installation/lancement Windows (`install_windows.ps1`, `start_windows.bat`) + Docker optionnel | T0.1 | 1–2 h | `[ ]` |
-| **T0.3** | Phase 0 | 🔒 Bloquant | Recette manuelle navigateur + micro-correctifs urgents (`M0.1` Telegram HTML, `M0.2` 404 cibles `/`) | T0.1 | 1,5 h | `[ ]` |
-| **T0.4** | Phase 0 | 🔒 Bloquant | Restriction du rôle « Chef de Service » par code PIN serveur (`SDAT_CHIEF_PIN` + cookie `HttpOnly`, sans login) | T0.1 | 0,5 j | `[ ]` |
-| **T0.5** | Phase 0 | 🔒 Bloquant | Plan de sortie de Google GTX / MyMemory (coupure MyMemory, abstraction, télémétrie, retry-failed) | T0.1 | 0,5 j | `[ ]` |
-| **T0.6** | Phase 0 | 🔒 Bloquant | Sauvegardes chiffrées portables (`scripts/backup_encrypted.py` Windows/macOS/Linux → USB/NAS) + drill restauration | T0.1 | 0,5 j | `[ ]` |
+| **T0.1** | Phase 0 | 🔒 Bloquant | Commit Git propre (sans push) sur `feature/openveille-v6` | — | 0,5 h | `[x]` |
+| **T0.2** | Phase 0 | 🔒 Bloquant | Scripts d'installation/lancement Windows (`install_windows.ps1`, `start_windows.bat`) + Docker optionnel | T0.1 | 1–2 h | `[x]` |
+| **T0.3** | Phase 0 | 🔒 Bloquant | Recette manuelle navigateur + micro-correctifs urgents (`M0.1` Telegram HTML, `M0.2` 404 cibles `/`) | T0.1 | 1,5 h | `[~]` *(M0.1/M0.2 faits, recette visuelle à faire sur PC/tour)* |
+| **T0.4** | Phase 0 | 🔒 Bloquant | Restriction du rôle « Chef de Service » par code PIN serveur (`SDAT_CHIEF_PIN` + cookie `HttpOnly`, sans login) | T0.1 | 0,5 j | `[x]` |
+| **T0.5** | Phase 0 | 🔒 Bloquant | Plan de sortie de Google GTX / MyMemory (coupure MyMemory, abstraction, télémétrie, retry-failed) | T0.1 | 0,5 j | `[x]` *(Jalon A actif)* |
+| **T0.6** | Phase 0 | 🔒 Bloquant | Sauvegardes chiffrées portables (`scripts/backup_encrypted.py` Windows/macOS/Linux → USB/NAS) + drill restauration | T0.1 | 0,5 j | `[x]` |
 | **T1.1** | Phase 1 | 🧪 Pilote | Exploitation pilote en usage réel du service SDAT (J+1 à J+7) | T0.1–T0.6 | 3–7 j | `[ ]` |
 | **T1.2** | Phase 1 | 🧪 Pilote | Relevé quotidien des métriques terrain (CPU/RAM, SQLite, collecte, traduction, UX) | T1.1 | Continu | `[ ]` |
 | **T1.3** | Phase 1 | 🧪 Pilote | Porte Go / No-Go & lot de micro-correctifs issus du terrain | T1.2 | 0,5 j | `[ ]` |

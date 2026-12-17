@@ -4,7 +4,7 @@ import asyncio
 import os
 from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, BackgroundTasks, Query
+from fastapi import APIRouter, BackgroundTasks, Query, Request
 
 from app.collector import (
     run_sync_all_active_keywords,
@@ -12,6 +12,7 @@ from app.collector import (
     sanitize_existing_articles_in_db,
 )
 from app.core.config import get_settings
+from app.core.security import require_chief_role
 from app.database import (
     backup_database,
     get_db_connection,
@@ -21,6 +22,7 @@ from app.database import (
     vacuum_database,
 )
 from app.media_manager import cleanup_orphan_media
+from app.translator import get_translation_stats_sync, reset_failed_translations_sync
 
 router = APIRouter(prefix="/api", tags=["Système & Maintenance"])
 
@@ -104,7 +106,10 @@ def _compute_stats_sync() -> Dict[str, Any]:
             "direct": by_engine.get("direct", 0),
             "web_feed": by_engine.get("web_feed", 0),
             "rss_regional": by_engine.get("rss_regional", 0),
+            "youtube": by_engine.get("youtube", 0),
+            "page_monitor": by_engine.get("page_monitor", 0),
         },
+        "translation": get_translation_stats_sync(),
     }
 
 
@@ -133,9 +138,11 @@ async def trigger_manual_backup() -> Dict[str, Any]:
 
 @router.post("/purge")
 async def trigger_manual_purge(
+    request: Request,
     hours: int = Query(default=48, ge=1, le=8760),
     qualified_days: Optional[int] = Query(default=None, ge=1, le=3650),
 ) -> Dict[str, Any]:
+    require_chief_role(request, "Purge manuelle des articles")
     deleted = await asyncio.to_thread(purge_old_articles, hours, qualified_days)
     return {
         "message": f"Purge effectuée : {deleted} article(s) supprimé(s) (favoris préservés).",
@@ -144,9 +151,20 @@ async def trigger_manual_purge(
 
 
 @router.post("/admin/purge-retention")
-async def trigger_retention_purge() -> Dict[str, Any]:
+async def trigger_retention_purge(request: Request) -> Dict[str, Any]:
+    require_chief_role(request, "Exécution manuelle de la rétention")
     deleted = await asyncio.to_thread(purge_old_articles)
     return {"message": f"Rétention appliquée : {deleted} article(s) purgé(s).", "deleted_count": deleted}
+
+
+@router.post("/admin/translation/retry-failed")
+async def retry_failed_translations_route(request: Request) -> Dict[str, Any]:
+    require_chief_role(request, "Réinitialisation des traductions en échec")
+    reset_count = await asyncio.to_thread(reset_failed_translations_sync)
+    return {
+        "reset_count": reset_count,
+        "message": f"{reset_count} dépêche(s) en échec remise(s) en file de traduction.",
+    }
 
 
 @router.post("/maintenance/clean-garbage")

@@ -15,14 +15,26 @@ import asyncio
 import json
 import sqlite3
 import unicodedata
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, Response
 
 from app.bulletin_engine import auto_classify_rubrique
 from app.collector import poll_direct_source
-from app.core.security import SSRFError, get_request_actor, normalize_source_grade, validate_external_url
+from app.core.config import get_settings
+from app.core.security import (
+    CHIEF_SESSION_COOKIE_NAME,
+    SSRFError,
+    check_chief_pin_rate_limit,
+    create_chief_session_token,
+    get_request_actor,
+    normalize_source_grade,
+    record_chief_pin_attempt,
+    require_chief_role,
+    validate_external_url,
+    verify_chief_pin,
+)
 from app.database import get_db_connection, get_recent_audit_logs, record_audit_event, utc_now_iso
 from app.models.schemas import (
     ArchiveRagQueryPayload,
@@ -31,6 +43,7 @@ from app.models.schemas import (
     CaseCreatePayload,
     CaseNotePayload,
     CaseUpdatePayload,
+    ChiefPinUnlockPayload,
     PageMonitorCreatePayload,
     SourceReliabilityPayload,
     YouTubeAddPayload,
@@ -422,8 +435,88 @@ async def api_whoami(request: Request) -> Dict[str, Any]:
     return {
         "actor": actor["actor"],
         "role": actor["role"],
+        "is_chief": bool(actor["is_chief"]),
+        "chief_pin_required": bool(actor["chief_pin_required"]),
         "via_tailscale": actor["via_tailscale"] == "true",
     }
+
+
+@router.post("/actor/chief-unlock")
+async def api_chief_unlock(payload: ChiefPinUnlockPayload, request: Request, response: Response) -> Dict[str, Any]:
+    """Déverrouille ponctuellement le mode Chef de Service via code PIN (cookie HttpOnly signé, sans login)."""
+    settings = get_settings()
+    if not (settings.sdat_chief_pin or "").strip():
+        raise HTTPException(
+            status_code=400,
+            detail="Aucun code PIN Chef (SDAT_CHIEF_PIN) n'est configuré dans .env : le mode ouvert est actif.",
+        )
+
+    client_ip = request.client.host if request.client else "unknown"
+    allowed, retry_after = check_chief_pin_rate_limit(client_ip)
+    if not allowed:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Trop de tentatives PIN incorrectes. Réessayez dans {retry_after} s.",
+        )
+
+    actor_info = get_request_actor(request)
+    actor_name = (payload.actor_name or "").strip() or actor_info["actor"]
+    if not verify_chief_pin(payload.pin):
+        record_chief_pin_attempt(client_ip, success=False)
+        await asyncio.to_thread(
+            record_audit_event,
+            actor_name,
+            "analyst",
+            "chief_pin_failed",
+            "security",
+            None,
+            f"Code PIN Chef invalide depuis {client_ip}",
+        )
+        raise HTTPException(status_code=403, detail="Code PIN Chef de Service invalide.")
+
+    record_chief_pin_attempt(client_ip, success=True)
+    token = create_chief_session_token(actor_name)
+    response.set_cookie(
+        key=CHIEF_SESSION_COOKIE_NAME,
+        value=token,
+        httponly=True,
+        samesite="lax",
+        secure=(request.url.scheme == "https"),
+        max_age=settings.sdat_chief_session_hours * 3600,
+        path="/",
+    )
+    await asyncio.to_thread(
+        record_audit_event,
+        actor_name,
+        "chief",
+        "chief_pin_unlocked",
+        "security",
+        None,
+        f"Mode Chef déverrouillé ({settings.sdat_chief_session_hours}h) depuis {client_ip}",
+    )
+    return {
+        "unlocked": True,
+        "role": "chief",
+        "actor": actor_name,
+        "session_hours": settings.sdat_chief_session_hours,
+    }
+
+
+@router.post("/actor/chief-lock")
+async def api_chief_lock(request: Request, response: Response) -> Dict[str, Any]:
+    """Verrouille la session Chef de Service en 1 clic et revient au mode Analyste."""
+    actor = get_request_actor(request)
+    response.delete_cookie(key=CHIEF_SESSION_COOKIE_NAME, path="/")
+    await asyncio.to_thread(
+        record_audit_event,
+        actor["actor"],
+        actor["role"],
+        "chief_pin_locked",
+        "security",
+        None,
+        "Mode Chef verrouillé manuellement",
+    )
+    return {"unlocked": False, "role": "analyst", "actor": actor["actor"]}
 
 
 @router.patch("/articles/{article_id}/workflow")
@@ -432,14 +525,26 @@ async def api_article_workflow(article_id: int, payload: ArticleWorkflowPayload,
     now = utc_now_iso()
     st = payload.workflow_status
 
-    def _update() -> Optional[Dict[str, Any]]:
+    if st in ("validated", "rejected"):
+        actor = require_chief_role(request, f"Tentative de passer l'article #{article_id} en '{st}'")
+
+    def _update() -> Tuple[str, Optional[Dict[str, Any]]]:
         with get_db_connection() as conn:
             row = conn.execute(
-                "SELECT id, title, title_fr, summary, content_clean, keyword_term, sdat_rubrique FROM articles WHERE id = ?",
+                """
+                SELECT id, title, title_fr, summary, content_clean, keyword_term, sdat_rubrique,
+                       COALESCE(workflow_status, 'raw') AS workflow_status
+                FROM articles WHERE id = ?
+                """,
                 (article_id,),
             ).fetchone()
             if not row:
-                return None
+                return "not_found", None
+
+            current_st = row["workflow_status"] or "raw"
+            # Empêcher un analyste d'annuler ou rétrograder une décision déjà prise par le Chef de Service
+            if current_st in ("validated", "rejected") and actor["chief_pin_required"] and not actor["is_chief"]:
+                return "forbidden_downgrade", None
 
             if st == "proposed":
                 rub = row["sdat_rubrique"] or auto_classify_rubrique(
@@ -493,11 +598,25 @@ async def api_article_workflow(article_id: int, payload: ArticleWorkflowPayload,
                     (article_id,),
                 )
             conn.commit()
-            return {"id": article_id, "workflow_status": st, "actor": actor["actor"]}
+            return "ok", {"id": article_id, "workflow_status": st, "actor": actor["actor"]}
 
-    res = await asyncio.to_thread(_update)
-    if not res:
+    status_code, res = await asyncio.to_thread(_update)
+    if status_code == "not_found":
         raise HTTPException(status_code=404, detail="Article introuvable.")
+    if status_code == "forbidden_downgrade":
+        await asyncio.to_thread(
+            record_audit_event,
+            actor["actor"],
+            actor["role"],
+            "access_denied_chief_only",
+            "article",
+            article_id,
+            f"Tentative analyste de rétrograder un article déjà décidé vers '{st}'",
+        )
+        raise HTTPException(
+            status_code=403,
+            detail="Seul le Chef de Service peut modifier ou annuler une dépêche déjà validée ou écartée.",
+        )
 
     await asyncio.to_thread(
         record_audit_event,
@@ -508,7 +627,7 @@ async def api_article_workflow(article_id: int, payload: ArticleWorkflowPayload,
         article_id,
         payload.comment or f"Statut passé à {st}",
     )
-    return res
+    return res or {"id": article_id, "workflow_status": st, "actor": actor["actor"]}
 
 
 @router.patch("/sources/{source_id}/reliability")

@@ -4,24 +4,23 @@ export type AppSection = "desk" | "map" | "cases" | "sitrep" | "entities" | "bul
 export type LayoutMode = "cards" | "magazine" | "list";
 export type AnalystRole = "analyst" | "chief";
 
-function loadStoredActor(): { name: string; role: AnalystRole } {
-  if (typeof window === "undefined") return { name: "Analyste SDAT", role: "analyst" };
+function loadStoredActorName(): string {
+  if (typeof window === "undefined") return "Analyste SDAT";
   try {
     const raw = window.localStorage.getItem("openveille_sdat_actor");
     if (raw) {
       const parsed = JSON.parse(raw);
-      return {
-        name: typeof parsed?.name === "string" && parsed.name.trim() ? parsed.name.trim() : "Analyste SDAT",
-        role: parsed?.role === "chief" ? "chief" : "analyst",
-      };
+      if (typeof parsed?.name === "string" && parsed.name.trim()) {
+        return parsed.name.trim();
+      }
     }
   } catch {
     // ignore storage errors
   }
-  return { name: "Analyste SDAT", role: "analyst" };
+  return "Analyste SDAT";
 }
 
-const INITIAL_ACTOR = loadStoredActor();
+const INITIAL_ACTOR_NAME = loadStoredActorName();
 
 export interface ToastMessage {
   id: string;
@@ -84,7 +83,9 @@ interface DeskState {
   showOriginalByArticle: Record<number, boolean>;
   analystName: string;
   analystRole: AnalystRole;
-  setAnalystProfile: (name: string, role: AnalystRole) => void;
+  chiefPinRequired: boolean;
+  setAnalystProfile: (name: string, role?: AnalystRole) => void;
+  setServerActorState: (role: AnalystRole, chiefPinRequired: boolean) => void;
 
   setActiveSection: (section: AppSection) => void;
   setFilter: <K extends keyof DeskFilters>(key: K, value: DeskFilters[K]) => void;
@@ -118,20 +119,31 @@ export const useDeskStore = create<DeskState>((set) => ({
   toasts: [],
   autoTranslateEnabled: true,
   showOriginalByArticle: {},
-  analystName: INITIAL_ACTOR.name,
-  analystRole: INITIAL_ACTOR.role,
+  analystName: INITIAL_ACTOR_NAME,
+  analystRole: "analyst",
+  chiefPinRequired: false,
 
   setAnalystProfile: (name, role) => {
     const cleanName = name.trim() || "Analyste SDAT";
     if (typeof window !== "undefined") {
       try {
-        window.localStorage.setItem("openveille_sdat_actor", JSON.stringify({ name: cleanName, role }));
+        // Ne persister QUE le nom d'affichage (jamais le rôle privilégié dans localStorage)
+        window.localStorage.setItem("openveille_sdat_actor", JSON.stringify({ name: cleanName }));
       } catch {
         // ignore storage errors
       }
     }
-    set({ analystName: cleanName, analystRole: role });
+    set((state) => ({
+      analystName: cleanName,
+      analystRole: state.chiefPinRequired ? state.analystRole : role ?? state.analystRole,
+    }));
   },
+
+  setServerActorState: (role, chiefPinRequired) =>
+    set({
+      analystRole: role,
+      chiefPinRequired,
+    }),
 
   setActiveSection: (activeSection) => set({ activeSection }),
 
