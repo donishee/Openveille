@@ -933,7 +933,7 @@ def translate_articles_preview_batch_sync(article_ids: List[int]) -> List[Dict[s
                 for src_txt, tr_txt in cache_writes:
                     conn.execute(
                         """
-                        INSERT OR REPLACE INTO translation_cache (source_hash, src_lang, provider, translated_text, created_at)
+                        INSERT OR REPLACE INTO translation_cache (cache_key, src_lang, provider, translated_text, created_at)
                         VALUES (?, ?, 'unofficial_legacy', ?, ?)
                         """,
                         (_cache_key(src_txt, src_lang, "unofficial_legacy"), src_lang, tr_txt, utc_now_iso()),

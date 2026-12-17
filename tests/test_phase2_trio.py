@@ -421,3 +421,47 @@ async def test_smart_rss_discovery_weekly_window_and_html_auto_heal(isolated_env
         assert disc["success"] is True
         assert disc["discovered_feeds"][0]["type"] == "google_news_mirror"
         assert "site%3Acf-blocked.example.org" in disc["discovered_feeds"][0]["feed_url"]
+
+
+def test_translate_batch_multi_q_updates_cards_and_cache(client, isolated_env, monkeypatch):
+    from app.translator import detect_source_language
+
+    # Vérifier que les dépêches anglaises contenant 'in' ne sont plus classées en somali
+    assert detect_source_language(
+        "Iran's Revolutionary Guards say two tankers exploded in the Strait of Hormuz",
+        "Garowe Online",
+        "https://www.garoweonline.com/en/news/hormuz",
+    ) == "en"
+
+    now = utc_now_iso()
+    with get_db_connection() as conn:
+        a1 = conn.execute(
+            """
+            INSERT INTO articles (guid_hash, title, url, source_name, published_at, summary, content_clean, engine, created_at)
+            VALUES ('mq_1', 'Djibouti port signs maritime logistics agreement', 'https://example.org/mq1', 'Horn News', ?,
+                    'Djibouti port officials announced a new maritime corridor deal.', 'Djibouti port officials announced a new maritime corridor deal. ' || zeroblob(0), 'direct', ?)
+            """,
+            (now, now),
+        ).lastrowid
+        a2 = conn.execute(
+            """
+            INSERT INTO articles (guid_hash, title, url, source_name, published_at, summary, content_clean, engine, created_at)
+            VALUES ('mq_2', 'Red Sea security forces increase naval patrols', 'https://example.org/mq2', 'Horn News', ?,
+                    'Patrol vessels deployed near Bab el-Mandeb.', ?, 'direct', ?)
+            """,
+            (now, "Patrol vessels deployed near Bab el-Mandeb. " * 15, now),
+        ).lastrowid
+        conn.commit()
+
+    monkeypatch.setattr(
+        "app.translator._clients5_translate_many",
+        lambda texts, src_lang: [f"[FR] {t}" for t in texts],
+    )
+    resp = client.post("/api/articles/translate-batch", json={"article_ids": [a1, a2]})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["count"] == 2
+    by_id = {it["id"]: it for it in body["items"]}
+    assert by_id[a1]["title_fr"].startswith("[FR] Djibouti port")
+    assert by_id[a2]["status"] == "title_only"
+    assert by_id[a2]["content_fr"].startswith("[FR] Patrol vessels")
