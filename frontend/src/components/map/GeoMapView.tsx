@@ -15,22 +15,161 @@ const MAP_WINDOWS = [
 ];
 
 // Projection équirectangulaire locale centrée Corne de l'Afrique / Mer Rouge (pour mode SVG offline & export)
-const SVG_BOUNDS = { minLon: 24, maxLon: 55, minLat: -5, maxLat: 31 };
-const SVG_W = 860;
+const SVG_BOUNDS = { minLon: 24, maxLon: 57, minLat: -5, maxLat: 31 };
+const SVG_W = 880;
 const SVG_H = 560;
+
+// Contours terrestres 100 % offline (lat, lon) : Corne de l'Afrique, Mer Rouge, Péninsule Arabique, Socotra
+const AFRICA_HORN_POLY: Array<[number, number]> = [
+  [31.0, 24.0],
+  [31.0, 32.5],
+  [29.8, 32.5],
+  [27.8, 33.8],
+  [24.0, 35.5],
+  [22.0, 36.8],
+  [19.6, 37.3], // Port-Soudan
+  [18.0, 38.5],
+  [15.6, 39.5], // Massawa
+  [13.0, 42.7], // Assab
+  [12.6, 43.3], // Obock / Bab-el-Mandeb
+  [11.6, 43.15], // Djibouti
+  [11.4, 43.45], // Loyada / Zeila
+  [10.4, 45.0], // Berbera
+  [11.3, 49.2], // Bosaso
+  [11.8, 51.3], // Cap Guardafui
+  [9.5, 50.8],
+  [6.0, 48.9],
+  [2.0, 45.3], // Mogadiscio
+  [-0.4, 42.5], // Kismayo
+  [-1.7, 41.5],
+  [-4.0, 39.7], // Mombasa
+  [-5.0, 39.1],
+  [-5.0, 24.0],
+];
+
+const ARABIA_POLY: Array<[number, number]> = [
+  [31.0, 34.5],
+  [29.5, 35.0], // Aqaba
+  [28.0, 34.8],
+  [24.1, 38.0], // Yanbu
+  [21.5, 39.1], // Djeddah
+  [16.9, 42.5], // Jizan
+  [14.8, 42.95], // Hodeïda
+  [13.3, 43.25], // Mokha
+  [12.68, 43.46], // Bab-el-Mandeb (Yémen)
+  [12.8, 45.0], // Aden
+  [14.5, 49.1], // Mukalla
+  [16.6, 53.1], // Salalah
+  [19.5, 57.0],
+  [22.5, 57.0],
+  [24.5, 55.2],
+  [25.5, 55.5],
+  [24.0, 51.6],
+  [26.5, 50.0],
+  [29.4, 48.0],
+  [31.0, 48.5],
+];
+
+const SOCOTRA_POLY: Array<[number, number]> = [
+  [12.7, 53.3],
+  [12.65, 54.5],
+  [12.3, 54.3],
+  [12.35, 53.4],
+];
+
+const SVG_GEO_LABELS: Array<{ label: string; lat: number; lon: number; isSea?: boolean }> = [
+  { label: "MER ROUGE", lat: 20.5, lon: 38.0, isSea: true },
+  { label: "GOLFE D'ADEN", lat: 12.2, lon: 47.4, isSea: true },
+  { label: "OCÉAN INDIEN", lat: 4.5, lon: 52.0, isSea: true },
+  { label: "SOUDAN", lat: 15.8, lon: 30.2 },
+  { label: "ÉGYPTE", lat: 26.8, lon: 29.8 },
+  { label: "ÉRYTHRÉE", lat: 15.2, lon: 38.6 },
+  { label: "ÉTHIOPIE", lat: 8.6, lon: 39.2 },
+  { label: "DJIBOUTI", lat: 11.75, lon: 42.45 },
+  { label: "SOMALIE", lat: 5.5, lon: 46.2 },
+  { label: "KENYA", lat: 0.6, lon: 37.5 },
+  { label: "YÉMEN", lat: 15.4, lon: 46.4 },
+  { label: "ARABIE SAOUDITE", lat: 23.6, lon: 44.8 },
+  { label: "OMAN", lat: 20.4, lon: 55.2 },
+];
 
 function projectToSvg(lat: number, lon: number): [number, number] {
   const x = ((lon - SVG_BOUNDS.minLon) / (SVG_BOUNDS.maxLon - SVG_BOUNDS.minLon)) * SVG_W;
   const y = ((SVG_BOUNDS.maxLat - lat) / (SVG_BOUNDS.maxLat - SVG_BOUNDS.minLat)) * SVG_H;
-  return [Math.max(18, Math.min(SVG_W - 18, x)), Math.max(18, Math.min(SVG_H - 18, y))];
+  return [Math.max(16, Math.min(SVG_W - 16, x)), Math.max(16, Math.min(SVG_H - 16, y))];
 }
 
-type BasemapMode = "dark" | "satellite" | "osm" | "svg";
+function polyToSvgPoints(poly: Array<[number, number]>): string {
+  return poly.map(([la, lo]) => projectToSvg(la, lo).map((n) => n.toFixed(1)).join(",")).join(" ");
+}
+
+/** Calcule des positions d'étiquettes lisibles sans chevauchement ni coupure sur le bord droit. */
+function layoutSvgLabels(hotspots: GeoHotspot[]): Map<string, { lx: number; ly: number; anchor: "start" | "end"; needsLeader: boolean }> {
+  const placed: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
+  const result = new Map<string, { lx: number; ly: number; anchor: "start" | "end"; needsLeader: boolean }>();
+
+  // Trier par importance décroissante pour placer d'abord les foyers majeurs
+  const sorted = [...hotspots].sort((a, b) => b.articles_count - a.articles_count);
+
+  for (const hp of sorted) {
+    const [x, y] = projectToSvg(hp.lat, hp.lon);
+    const r = Math.min(22, 6 + Math.sqrt(hp.articles_count) * 4.0);
+    const textW = Math.min(180, (hp.name.length + 6) * 6.4);
+    const textH = 14;
+    const preferLeft = x > SVG_W - textW - 28;
+
+    const candidates: Array<{ dx: number; dy: number; anchor: "start" | "end" }> = preferLeft
+      ? [
+          { dx: -(r + 6), dy: 4, anchor: "end" },
+          { dx: -(r + 6), dy: -12, anchor: "end" },
+          { dx: -(r + 6), dy: 18, anchor: "end" },
+          { dx: -(r + 6), dy: -26, anchor: "end" },
+          { dx: -(r + 6), dy: 32, anchor: "end" },
+        ]
+      : [
+          { dx: r + 6, dy: 4, anchor: "start" },
+          { dx: r + 6, dy: -12, anchor: "start" },
+          { dx: r + 6, dy: 18, anchor: "start" },
+          { dx: -(r + 6), dy: 4, anchor: "end" },
+          { dx: -(r + 6), dy: -14, anchor: "end" },
+          { dx: r + 6, dy: -26, anchor: "start" },
+          { dx: r + 6, dy: 32, anchor: "start" },
+          { dx: -(r + 6), dy: 20, anchor: "end" },
+          { dx: r + 14, dy: -40, anchor: "start" },
+          { dx: r + 14, dy: 44, anchor: "start" },
+        ];
+
+    let chosen = candidates[0];
+    for (const cand of candidates) {
+      const lx = x + cand.dx;
+      const ly = Math.max(16, Math.min(SVG_H - 12, y + cand.dy));
+      const x1 = cand.anchor === "start" ? lx : lx - textW;
+      const x2 = cand.anchor === "start" ? lx + textW : lx;
+      const y1 = ly - textH + 2;
+      const y2 = ly + 3;
+      if (x1 < 6 || x2 > SVG_W - 6) continue;
+      const overlaps = placed.some((b) => !(x2 < b.x1 || x1 > b.x2 || y2 < b.y1 || y1 > b.y2));
+      if (!overlaps) {
+        chosen = cand;
+        placed.push({ x1, y1, x2, y2 });
+        break;
+      }
+    }
+
+    const lx = x + chosen.dx;
+    const ly = Math.max(16, Math.min(SVG_H - 12, y + chosen.dy));
+    const needsLeader = Math.abs(ly - y) > 14 || Math.abs(lx - x) > r + 10;
+    result.set(hp.name, { lx, ly, anchor: chosen.anchor, needsLeader });
+  }
+  return result;
+}
+
+type BasemapMode = "dark" | "satellite" | "topo" | "svg";
 
 const BASEMAP_OPTIONS: Array<{ id: BasemapMode; label: string }> = [
   { id: "dark", label: "Tactique Sombre" },
   { id: "satellite", label: "Satellite" },
-  { id: "osm", label: "OpenStreetMap" },
+  { id: "topo", label: "Topographique" },
   { id: "svg", label: "SVG Offline" },
 ];
 
@@ -72,6 +211,7 @@ export function GeoMapView() {
   const data = mapQuery.data;
   const hotspots = data?.hotspots ?? [];
   const corridors = data?.corridors ?? [];
+  const svgLabelLayout = useMemo(() => layoutSvgLabels(hotspots), [hotspots]);
 
   const selectedHotspot: GeoHotspot | null = useMemo(() => {
     if (!hotspots.length) return null;
@@ -144,12 +284,15 @@ export function GeoMapView() {
           opacity: 0.85,
         }
       ).addTo(tiles);
-    } else if (basemap === "osm") {
-      // OpenStreetMap standard libre (0 clé API)
-      L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
-        attribution: "&copy; OpenStreetMap contributors",
-        maxZoom: 18,
-      }).addTo(tiles);
+    } else if (basemap === "topo") {
+      // Esri World Topo Map (relief, frontières, routes et villes — 0 clé API, 0 blocage localhost/LAN)
+      L.tileLayer(
+        "https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}",
+        {
+          attribution: "Tiles &copy; Esri &mdash; Esri, Garmin, USGS, OpenStreetMap",
+          maxZoom: 17,
+        }
+      ).addTo(tiles);
     }
   }, [renderMode, basemap]);
 
@@ -195,23 +338,40 @@ export function GeoMapView() {
   }, [renderMode, hotspots, corridors, selectedHotspot?.name]);
 
   const handleExportSvg = () => {
-    // Génère un SVG tactique autonome propre (prêt à insérer dans la Revue SDAT / Word / PPT)
+    // Génère un SVG tactique autonome complet avec contours terrestres (prêt pour la Revue SDAT / Word / PPT)
     const lines = [
-      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${SVG_W} ${SVG_H}" width="${SVG_W}" height="${SVG_H}" style="background:#080d1a;font-family:system-ui,sans-serif">`,
-      `<rect width="${SVG_W}" height="${SVG_H}" fill="#080d1a"/>`,
-      `<text x="20" y="28" fill="#e2e8f0" font-size="14" font-weight="700">CARTE TACTIQUE SDAT — CORNE DE L'AFRIQUE &amp; MER ROUGE (${hours}h • ${hotspots.length} foyers)</text>`,
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${SVG_W} ${SVG_H}" width="${SVG_W}" height="${SVG_H}" style="background:#071324;font-family:system-ui,sans-serif">`,
+      `<rect width="${SVG_W}" height="${SVG_H}" fill="#071324"/>`,
+      `<polygon points="${polyToSvgPoints(AFRICA_HORN_POLY)}" fill="#132238" stroke="#334155" stroke-width="1.3"/>`,
+      `<polygon points="${polyToSvgPoints(ARABIA_POLY)}" fill="#132238" stroke="#334155" stroke-width="1.3"/>`,
+      `<polygon points="${polyToSvgPoints(SOCOTRA_POLY)}" fill="#132238" stroke="#334155" stroke-width="1.1"/>`,
     ];
+    for (const g of SVG_GEO_LABELS) {
+      const [gx, gy] = projectToSvg(g.lat, g.lon);
+      lines.push(
+        `<text x="${gx.toFixed(1)}" y="${gy.toFixed(1)}" text-anchor="middle" fill="${g.isSea ? "#38bdf8" : "#64748b"}" fill-opacity="${g.isSea ? "0.45" : "0.65"}" font-size="${g.isSea ? "10" : "9"}" font-weight="700" letter-spacing="1.5">${g.label}</text>`
+      );
+    }
+    lines.push(
+      `<text x="18" y="26" fill="#e2e8f0" font-size="13" font-weight="700">CARTE TACTIQUE SDAT — CORNE DE L'AFRIQUE &amp; MER ROUGE (${hours}h • ${hotspots.length} foyers)</text>`
+    );
     for (const cor of corridors) {
-      const pts = cor.points.map(([la, lo]) => projectToSvg(la, lo).join(",")).join(" ");
-      lines.push(`<polyline points="${pts}" fill="none" stroke="${sanitizeHexColor(cor.color)}" stroke-width="2" stroke-dasharray="6 4" opacity="0.6"/>`);
+      const pts = cor.points.map(([la, lo]) => projectToSvg(la, lo).map((n) => n.toFixed(1)).join(",")).join(" ");
+      lines.push(`<polyline points="${pts}" fill="none" stroke="${sanitizeHexColor(cor.color)}" stroke-width="2" stroke-dasharray="6 4" opacity="0.7"/>`);
     }
     for (const hp of hotspots) {
       const [x, y] = projectToSvg(hp.lat, hp.lon);
-      const r = Math.min(24, 6 + Math.sqrt(hp.articles_count) * 4);
+      const r = Math.min(22, 6 + Math.sqrt(hp.articles_count) * 4);
       const col = hp.urgent_count > 0 ? "#ef4444" : sanitizeHexColor(hp.color);
       const safeName = hp.name.replace(/[<>&"]/g, "");
+      const lbl = svgLabelLayout.get(hp.name);
       lines.push(`<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${r.toFixed(1)}" fill="${col}" fill-opacity="0.45" stroke="${col}" stroke-width="2"/>`);
-      lines.push(`<text x="${(x + r + 4).toFixed(1)}" y="${(y + 4).toFixed(1)}" fill="#f8fafc" font-size="11" font-weight="600">${safeName} (${hp.articles_count})</text>`);
+      if (lbl) {
+        if (lbl.needsLeader) {
+          lines.push(`<line x1="${x.toFixed(1)}" y1="${y.toFixed(1)}" x2="${lbl.lx.toFixed(1)}" y2="${(lbl.ly - 3).toFixed(1)}" stroke="#94a3b8" stroke-width="0.8" stroke-dasharray="2 2"/>`);
+        }
+        lines.push(`<text x="${lbl.lx.toFixed(1)}" y="${lbl.ly.toFixed(1)}" text-anchor="${lbl.anchor}" fill="#f8fafc" font-size="10.5" font-weight="600">${safeName} (${hp.articles_count})</text>`);
+      }
     }
     lines.push("</svg>");
     const blob = new Blob([lines.join("\n")], { type: "image/svg+xml;charset=utf-8" });
@@ -329,9 +489,10 @@ export function GeoMapView() {
               <svg
                 ref={svgRef}
                 viewBox={`0 0 ${SVG_W} ${SVG_H}`}
-                className="w-full h-full max-h-[680px] rounded-xl border border-slate-800 bg-slate-950"
+                className="w-full h-full max-h-[680px] rounded-xl border border-slate-800 bg-[#071324]"
               >
-                {/* Grille tactique */}
+                {/* Fond océanique & grille tactique lat/lon */}
+                <rect width={SVG_W} height={SVG_H} fill="#071324" />
                 {Array.from({ length: 8 }).map((_, i) => (
                   <line
                     key={`v-${i}`}
@@ -340,7 +501,8 @@ export function GeoMapView() {
                     x2={(SVG_W / 8) * i}
                     y2={SVG_H}
                     stroke="#1e293b"
-                    strokeWidth="0.6"
+                    strokeWidth="0.55"
+                    strokeOpacity="0.65"
                   />
                 ))}
                 {Array.from({ length: 6 }).map((_, i) => (
@@ -351,9 +513,52 @@ export function GeoMapView() {
                     x2={SVG_W}
                     y2={(SVG_H / 6) * i}
                     stroke="#1e293b"
-                    strokeWidth="0.6"
+                    strokeWidth="0.55"
+                    strokeOpacity="0.65"
                   />
                 ))}
+
+                {/* Contours géographiques 100 % offline (Corne de l'Afrique, Mer Rouge, Péninsule Arabique, Socotra) */}
+                <polygon
+                  points={polyToSvgPoints(AFRICA_HORN_POLY)}
+                  fill="#132238"
+                  stroke="#334155"
+                  strokeWidth="1.3"
+                />
+                <polygon
+                  points={polyToSvgPoints(ARABIA_POLY)}
+                  fill="#132238"
+                  stroke="#334155"
+                  strokeWidth="1.3"
+                />
+                <polygon
+                  points={polyToSvgPoints(SOCOTRA_POLY)}
+                  fill="#132238"
+                  stroke="#334155"
+                  strokeWidth="1.1"
+                />
+
+                {/* Repères pays & zones maritimes */}
+                {SVG_GEO_LABELS.map((g) => {
+                  const [gx, gy] = projectToSvg(g.lat, g.lon);
+                  return (
+                    <text
+                      key={g.label}
+                      x={gx}
+                      y={gy}
+                      textAnchor="middle"
+                      fill={g.isSea ? "#38bdf8" : "#64748b"}
+                      fillOpacity={g.isSea ? 0.45 : 0.68}
+                      fontSize={g.isSea ? "10" : "9"}
+                      fontWeight="700"
+                      letterSpacing="1.5"
+                      className="pointer-events-none select-none"
+                    >
+                      {g.label}
+                    </text>
+                  );
+                })}
+
                 {/* Corridors stratégiques */}
                 {corridors.map((cor) => (
                   <polyline
@@ -363,33 +568,58 @@ export function GeoMapView() {
                     stroke={sanitizeHexColor(cor.color)}
                     strokeWidth="2.2"
                     strokeDasharray="6 4"
-                    opacity="0.65"
+                    opacity="0.72"
                   />
                 ))}
-                {/* Foyers géolocalisés */}
+
+                {/* Foyers géolocalisés avec placement d'étiquettes anti-chevauchement */}
                 {hotspots.map((hp) => {
                   const [x, y] = projectToSvg(hp.lat, hp.lon);
-                  const r = Math.min(24, 6 + Math.sqrt(hp.articles_count) * 4.2);
+                  const r = Math.min(22, 6 + Math.sqrt(hp.articles_count) * 4.0);
                   const active = selectedHotspot?.name === hp.name;
                   const col = hp.urgent_count > 0 ? "#ef4444" : sanitizeHexColor(hp.color);
+                  const lbl = svgLabelLayout.get(hp.name);
                   return (
                     <g
                       key={hp.name}
                       onClick={() => setSelectedName(hp.name)}
                       className="cursor-pointer"
                     >
+                      <title>{`${hp.name} (${hp.country}) — ${hp.articles_count} dépêche(s)`}</title>
+                      {lbl?.needsLeader && (
+                        <line
+                          x1={x}
+                          y1={y}
+                          x2={lbl.lx}
+                          y2={lbl.ly - 3}
+                          stroke="#94a3b8"
+                          strokeWidth="0.8"
+                          strokeDasharray="2 2"
+                          opacity="0.7"
+                        />
+                      )}
                       <circle
                         cx={x}
                         cy={y}
                         r={active ? r + 3 : r}
                         fill={col}
-                        fillOpacity={0.45}
+                        fillOpacity={active ? 0.65 : 0.45}
                         stroke={active ? "#ffffff" : col}
                         strokeWidth={active ? 2.5 : 1.5}
                       />
-                      <text x={x + r + 5} y={y + 4} fill="#e2e8f0" fontSize="11" fontWeight="600">
-                        {hp.name} ({hp.articles_count})
-                      </text>
+                      {lbl && (
+                        <text
+                          x={lbl.lx}
+                          y={lbl.ly}
+                          textAnchor={lbl.anchor}
+                          fill={active ? "#ffffff" : "#e2e8f0"}
+                          fontSize="10.5"
+                          fontWeight={active ? "700" : "600"}
+                          style={{ paintOrder: "stroke", stroke: "#071324", strokeWidth: "3px", strokeLinejoin: "round" }}
+                        >
+                          {hp.name} ({hp.articles_count})
+                        </text>
+                      )}
                     </g>
                   );
                 })}
