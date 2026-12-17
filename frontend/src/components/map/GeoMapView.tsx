@@ -25,6 +25,15 @@ function projectToSvg(lat: number, lon: number): [number, number] {
   return [Math.max(18, Math.min(SVG_W - 18, x)), Math.max(18, Math.min(SVG_H - 18, y))];
 }
 
+type BasemapMode = "dark" | "satellite" | "osm" | "svg";
+
+const BASEMAP_OPTIONS: Array<{ id: BasemapMode; label: string }> = [
+  { id: "dark", label: "Tactique Sombre" },
+  { id: "satellite", label: "Satellite" },
+  { id: "osm", label: "OpenStreetMap" },
+  { id: "svg", label: "SVG Offline" },
+];
+
 export function GeoMapView() {
   const setActiveSection = useDeskStore((s) => s.setActiveSection);
   const selectArticle = useDeskStore((s) => s.selectArticle);
@@ -33,11 +42,14 @@ export function GeoMapView() {
   const [hours, setHours] = useState(48);
   const [country, setCountry] = useState("");
   const [urgentOnly, setUrgentOnly] = useState(false);
-  const [renderMode, setRenderMode] = useState<"leaflet" | "svg">("leaflet");
+  const [basemap, setBasemap] = useState<BasemapMode>("dark");
   const [selectedName, setSelectedName] = useState<string | null>(null);
+
+  const renderMode = basemap === "svg" ? "svg" : "leaflet";
 
   const mapDivRef = useRef<HTMLDivElement | null>(null);
   const mapInstanceRef = useRef<L.Map | null>(null);
+  const tileGroupRef = useRef<L.LayerGroup | null>(null);
   const layerGroupRef = useRef<L.LayerGroup | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
 
@@ -69,7 +81,7 @@ export function GeoMapView() {
     return hotspots[0];
   }, [hotspots, selectedName]);
 
-  // Initialisation & nettoyage Leaflet
+  // Initialisation & nettoyage Leaflet (100 % sans clé API)
   useEffect(() => {
     if (renderMode !== "leaflet" || !mapDivRef.current) return;
     if (!mapInstanceRef.current) {
@@ -79,11 +91,7 @@ export function GeoMapView() {
         zoomControl: true,
         attributionControl: true,
       });
-      L.tileLayer("https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png", {
-        attribution: "&copy; OpenStreetMap &copy; CARTO",
-        subdomains: "abcd",
-        maxZoom: 14,
-      }).addTo(map);
+      tileGroupRef.current = L.layerGroup().addTo(map);
       layerGroupRef.current = L.layerGroup().addTo(map);
       mapInstanceRef.current = map;
     }
@@ -92,10 +100,58 @@ export function GeoMapView() {
       if (mapInstanceRef.current) {
         mapInstanceRef.current.remove();
         mapInstanceRef.current = null;
+        tileGroupRef.current = null;
         layerGroupRef.current = null;
       }
     };
   }, [renderMode]);
+
+  // Changement de fond de carte gratuit sans clé API (conserve le zoom et la position)
+  useEffect(() => {
+    const tiles = tileGroupRef.current;
+    if (renderMode !== "leaflet" || !tiles) return;
+    tiles.clearLayers();
+
+    if (basemap === "dark") {
+      // Esri World Dark Gray Canvas (fond sombre tactique natif + étiquettes, 0 clé API)
+      L.tileLayer(
+        "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}",
+        {
+          attribution: "Tiles &copy; Esri &mdash; Esri, HERE, Garmin, OpenStreetMap",
+          maxZoom: 16,
+        }
+      ).addTo(tiles);
+      L.tileLayer(
+        "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}",
+        {
+          maxZoom: 16,
+          opacity: 0.9,
+        }
+      ).addTo(tiles);
+    } else if (basemap === "satellite") {
+      // Esri World Imagery Satellite + frontières et villes (0 clé API)
+      L.tileLayer(
+        "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+        {
+          attribution: "Tiles &copy; Esri &mdash; Source: Esri, Maxar, Earthstar Geographics",
+          maxZoom: 17,
+        }
+      ).addTo(tiles);
+      L.tileLayer(
+        "https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}",
+        {
+          maxZoom: 17,
+          opacity: 0.85,
+        }
+      ).addTo(tiles);
+    } else if (basemap === "osm") {
+      // OpenStreetMap standard libre (0 clé API)
+      L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+        attribution: "&copy; OpenStreetMap contributors",
+        maxZoom: 18,
+      }).addTo(tiles);
+    }
+  }, [renderMode, basemap]);
 
   // Mise à jour des corridors et foyers Leaflet
   useEffect(() => {
@@ -226,14 +282,21 @@ export function GeoMapView() {
             <span>Urgents</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => setRenderMode((m) => (m === "leaflet" ? "svg" : "leaflet"))}
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs font-semibold text-slate-200 hover:bg-slate-800"
-          >
-            <Layers className="h-3.5 w-3.5 text-sky-400" aria-hidden="true" />
-            <span>{renderMode === "leaflet" ? "Mode SVG Offline" : "Mode Carte Leaflet"}</span>
-          </button>
+          <div role="group" aria-label="Fond de carte" className="inline-flex items-center rounded-lg border border-slate-700 bg-slate-950 p-0.5">
+            <Layers className="h-3.5 w-3.5 text-sky-400 mx-1.5 shrink-0" aria-hidden="true" />
+            {BASEMAP_OPTIONS.map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setBasemap(opt.id)}
+                className={`rounded-md px-2 py-1 text-[11px] font-semibold transition-colors ${
+                  basemap === opt.id ? "bg-sky-600 text-white" : "text-slate-300 hover:text-white"
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
 
           <button
             type="button"
