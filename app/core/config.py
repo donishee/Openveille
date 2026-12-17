@@ -86,6 +86,15 @@ class Settings(BaseSettings):
     translation_batch_size: int = Field(default=10, ge=1, le=50, alias="TRANSLATION_BATCH_SIZE")
     translation_workers: int = Field(default=1, ge=1, le=8, alias="TRANSLATION_WORKERS")
 
+    # Transcription audio / radio / TV locale sur CPU (Phase 4 T4.2 — faster-whisper int8)
+    audio_transcriber_enabled: bool = Field(default=False, alias="AUDIO_TRANSCRIBER_ENABLED")
+    audio_transcriber_url: str = Field(default="", alias="AUDIO_TRANSCRIBER_URL")
+    audio_whisper_model: Literal["tiny", "base", "small", "medium"] = Field(
+        default="small", alias="AUDIO_WHISPER_MODEL"
+    )
+    audio_max_upload_mb: int = Field(default=50, ge=5, le=200, alias="AUDIO_MAX_UPLOAD_MB")
+    audio_cpu_threads: int = Field(default=4, ge=1, le=16, alias="AUDIO_CPU_THREADS")
+
     # IA Hybride
     ai_provider: Literal["disabled", "ollama", "gemini", "openai_compat"] = Field(
         default="disabled", alias="AI_PROVIDER"

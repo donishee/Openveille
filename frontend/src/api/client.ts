@@ -3,6 +3,9 @@ import type {
   ArchiveRagResponse,
   ArticleDetail,
   ArticlesPageResponse,
+  AudioJobItem,
+  AudioStreamItem,
+  AudioTranscriberStatus,
   AuditLogItem,
   BulletinArchiveItem,
   BulletinArticle,
@@ -142,6 +145,30 @@ export const api = {
       method: "PUT",
       body: JSON.stringify(payload),
     }),
+  checkArticleImageReuse: (id: number) =>
+    apiFetch<{
+      ok: boolean;
+      article_id: number;
+      dhash_hex: string;
+      sha256: string;
+      is_generic_logo: boolean;
+      recycled: boolean;
+      match?: {
+        fingerprint_id: number;
+        earliest_article_id?: number | null;
+        earliest_title: string;
+        earliest_source: string;
+        earliest_url?: string;
+        earliest_published_at: string;
+        distance: number;
+        days_apart: number;
+      } | null;
+    }>(`/api/articles/${id}/check-image-reuse`, { method: "POST" }),
+  markFingerprintGeneric: (fingerprintId: number) =>
+    apiFetch<{ found: boolean; marked_fingerprints: number; cleared_articles: number }>(
+      `/api/media/fingerprints/${fingerprintId}/mark-generic`,
+      { method: "POST" }
+    ),
 
   // Théâtres / Dossiers / Tags / Vues
   getFolders: (signal?: AbortSignal) => apiFetch<FolderItem[]>("/api/folders", { signal }),
@@ -518,4 +545,54 @@ export const api = {
       body: JSON.stringify({ reliability_grade }),
     }),
   getAuditLogs: (limit = 80) => apiFetch<AuditLogItem[]>(`/api/audit-logs?limit=${limit}`),
+
+  // === V6.4 TRANSCRIPTION AUDIO / RADIO / TV (WHISPER CPU) ===
+  getAudioStatus: () => apiFetch<AudioTranscriberStatus>("/api/audio/status"),
+  uploadAudioFile: (formData: FormData) =>
+    apiFetch<{
+      job_id: number;
+      status: string;
+      article_id: number;
+      language: string;
+      quality_warning: string;
+      duration_sec: number;
+      transcript_preview: string;
+    }>("/api/audio/upload", { method: "POST", body: formData }),
+  getAudioJobs: (limit = 30) => apiFetch<AudioJobItem[]>(`/api/audio/jobs?limit=${limit}`),
+  getAudioStreams: () => apiFetch<AudioStreamItem[]>("/api/audio/streams"),
+  createAudioStream: (payload: {
+    name: string;
+    stream_url: string;
+    language: string;
+    category?: string;
+    duration_sec?: number;
+  }) =>
+    apiFetch<{ id: number; name: string; stream_url: string; language: string }>("/api/audio/streams", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  deleteAudioStream: (id: number) =>
+    apiFetch<{ message: string }>(`/api/audio/streams/${id}`, { method: "DELETE" }),
+  captureAudioStream: (id: number) =>
+    apiFetch<{
+      job_id: number;
+      status: string;
+      article_id: number;
+      language: string;
+      quality_warning: string;
+      duration_sec: number;
+      transcript_preview: string;
+    }>(`/api/audio/streams/${id}/capture`, { method: "POST" }),
+  transcribeYoutubeArticle: (articleId: number, language = "fr") =>
+    apiFetch<{
+      article_id: number;
+      status?: string;
+      already_captioned?: boolean;
+      message?: string;
+      language?: string;
+      quality_warning?: string;
+      duration_sec?: number;
+    }>(`/api/articles/${articleId}/transcribe-youtube?language=${encodeURIComponent(language)}`, {
+      method: "POST",
+    }),
 };

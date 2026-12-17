@@ -40,6 +40,7 @@ from app.media_manager import ensure_media_dir
 from app.routers import (
     ai_notifications,
     articles,
+    audio,
     bulletin,
     intelligence,
     keywords_theaters,
@@ -51,6 +52,7 @@ from app.routers import (
 )
 from app.services.clustering import rebuild_recent_clusters
 from app.services.geo_engine import backfill_geolocations
+from app.services.image_forensics import fingerprint_recent_media_batch
 from app.services.notifier import broadcast_bulletin_digest
 from app.services.page_monitor import run_all_page_monitors
 from app.services.sitrep_scheduler import scheduled_morning_sitrep_check
@@ -227,8 +229,16 @@ async def lifespan(app: FastAPI):
             replace_existing=True,
             **job_defaults,
         )
+        scheduler.add_job(
+            fingerprint_recent_media_batch,
+            "interval",
+            minutes=30,
+            id="media_fingerprint_job",
+            replace_existing=True,
+            **job_defaults,
+        )
         scheduler.start()
-        logger.info("Ordonnanceur APScheduler OpenVeille V6.3 démarré (11 tâches async vérifiées).")
+        logger.info("Ordonnanceur APScheduler OpenVeille V6.4 démarré (12 tâches async vérifiées).")
         _track_task(asyncio.to_thread(backfill_geolocations, 1500))
 
         # Amorçage initial uniquement si la base est vide
@@ -281,6 +291,7 @@ def create_app() -> FastAPI:
     application.include_router(ai_notifications.router)
     application.include_router(v61_suite.router)
     application.include_router(reports.router)
+    application.include_router(audio.router)
 
     # 4. Montage médias locaux sanctuarisés
     os.makedirs(settings.media_dir, exist_ok=True)

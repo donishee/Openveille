@@ -40,6 +40,7 @@ from app.models.schemas import (
     TranslateBatchPayload,
 )
 from app.services.clustering import get_cluster_articles
+from app.services.image_forensics import check_article_image_reuse, mark_fingerprint_generic_sync
 from app.translator import translate_article_to_french
 
 logger = logging.getLogger("openveille.articles")
@@ -223,6 +224,7 @@ def _query_articles_sync(
                        a.title_fr, a.content_fr, a.translation_status, a.is_sanctuarized,
                        a.detected_entities_json, a.geo_mentions_json, a.sdat_rubrique, a.analyst_note, a.reliability_score,
                        a.workflow_status, a.proposed_by, a.validated_by, a.nato_rated_by,
+                       COALESCE(a.image_recycled_flag, 0) AS image_recycled_flag,
                        a.ai_summary, a.ai_cluster_id, a.ai_rubrique_suggested, a.ai_nato_suggested,
                        COALESCE(src_meta.reliability_grade, '') AS source_reliability_grade,
                        ec.sources_count AS cluster_sources_count,
@@ -269,6 +271,7 @@ def _query_articles_sync(
         d["is_read"] = bool(d["is_read"])
         d["is_bookmarked"] = bool(d["is_bookmarked"])
         d["is_sanctuarized"] = bool(d["is_sanctuarized"])
+        d["image_recycled_flag"] = bool(d.get("image_recycled_flag"))
         d["url"] = sanitize_safe_href(d.get("url"))
         d["reliability_score"] = normalize_nato_score(d.get("reliability_score"))
         d["tags"] = tags_map.get(d["id"], [])
@@ -353,6 +356,15 @@ async def get_article_detail(article_id: int, mark_read: bool = Query(default=Fa
             d["is_read"] = True if mark_read else bool(d["is_read"])
             d["is_bookmarked"] = bool(d["is_bookmarked"])
             d["is_sanctuarized"] = bool(d["is_sanctuarized"])
+            d["image_recycled_flag"] = bool(d.get("image_recycled_flag"))
+            try:
+                d["image_recycled_match"] = (
+                    json.loads(d.get("image_recycled_match_json") or "null")
+                    if d.get("image_recycled_match_json")
+                    else None
+                )
+            except Exception:
+                d["image_recycled_match"] = None
             d["url"] = sanitize_safe_href(d.get("url"))
             d["reliability_score"] = normalize_nato_score(d.get("reliability_score"))
             t_rows = conn.execute(
@@ -726,3 +738,21 @@ async def process_background_fulltext_batch(limit: int = 12) -> Dict[str, Any]:
 @router.post("/admin/resolve-fulltext-batch")
 async def trigger_fulltext_batch(limit: int = Query(default=12, ge=1, le=40)) -> Dict[str, Any]:
     return await process_background_fulltext_batch(limit=limit)
+
+
+@router.post("/articles/{article_id}/check-image-reuse")
+async def check_article_image_reuse_route(article_id: int) -> Dict[str, Any]:
+    """Analyse l'image d'une dépêche (dHash 64-bit) pour détecter un recyclage ancien >= 7 jours (T4.1)."""
+    res = await check_article_image_reuse(article_id)
+    if not res.get("ok"):
+        raise HTTPException(status_code=400, detail=res.get("error") or "Analyse dHash impossible.")
+    return res
+
+
+@router.post("/media/fingerprints/{fingerprint_id}/mark-generic")
+async def mark_fingerprint_generic_route(fingerprint_id: int) -> Dict[str, Any]:
+    """Marque une empreinte photo comme logo générique d'agence/site afin d'éliminer tout faux positif."""
+    res = await asyncio.to_thread(mark_fingerprint_generic_sync, fingerprint_id)
+    if not res.get("found"):
+        raise HTTPException(status_code=404, detail="Empreinte média introuvable.")
+    return res

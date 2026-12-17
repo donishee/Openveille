@@ -188,7 +188,8 @@ def get_starred_articles_for_bulletin(
                    a.detected_entities_json, a.ai_cluster_id, a.ai_summary,
                    COALESCE(a.workflow_status, 'raw') AS workflow_status,
                    COALESCE(a.proposed_by, '') AS proposed_by,
-                   COALESCE(a.validated_by, '') AS validated_by
+                   COALESCE(a.validated_by, '') AS validated_by,
+                   COALESCE(a.image_recycled_flag, 0) AS image_recycled_flag
             FROM articles a
             WHERE {where_sql}
             ORDER BY COALESCE(a.bulletin_order, 0) ASC, a.published_at DESC
@@ -246,6 +247,7 @@ def get_starred_articles_for_bulletin(
         art["is_translated"] = art.get("translation_status") in ("completed", "french_native")
         art["was_translated"] = art.get("translation_status") == "completed"
         art["has_local_jpeg"] = has_local_jpeg
+        art["image_recycled_flag"] = bool(art.get("image_recycled_flag"))
         art["published_display"] = _format_published_display(art.get("published_at") or "")
         art["safe_url"] = sanitize_safe_href(art.get("url"))
         art["source_domain"] = urllib.parse.urlparse(art["safe_url"]).netloc or art.get("source_name") or ""
@@ -347,6 +349,7 @@ def evaluate_bulletin_quality(period_filter: str = "all", validated_only: bool =
     missing_nato = [a["id"] for a in articles if not a["reliability_score"]]
     missing_note = [a["id"] for a in articles if not (a.get("analyst_note") or "").strip()]
     duplicates = [a["id"] for a in articles if a["duplicate_warning"]]
+    recycled_images = [a["id"] for a in articles if bool(a.get("image_recycled_flag"))]
     unvalidated = [a["id"] for a in articles if a.get("workflow_status") != "validated"]
     validated_count = total - len(unvalidated)
 
@@ -384,6 +387,14 @@ def evaluate_bulletin_quality(period_filter: str = "all", validated_only: bool =
             "severity": "warning",
             "message": f"{len(duplicates)} dépêche(s) couvrent un même événement (vérifiez la redondance ou gardez comme corroboration).",
             "article_ids": duplicates,
+        })
+    if recycled_images:
+        penalty += min(20, 8 * len(recycled_images))
+        checks.append({
+            "code": "RECYCLED_IMAGE",
+            "severity": "warning",
+            "message": f"{len(recycled_images)} dépêche(s) porte(nt) une image potentiellement recyclée (déjà parue >= 7 jours plus tôt — vérifiez avant diffusion).",
+            "article_ids": recycled_images,
         })
     if missing_nato:
         penalty += min(15, 3 * len(missing_nato))

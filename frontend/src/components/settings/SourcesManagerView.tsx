@@ -17,11 +17,12 @@ import { useDeskStore } from "../../stores/useDeskStore";
 import type { SourceItem } from "../../types/api";
 import { SOURCE_GRADE_OPTIONS } from "../../utils/safe";
 import { ModalDialog } from "../ui/ModalDialog";
+import { AudioTranscriberPanel } from "./AudioTranscriberPanel";
 import { SourcesHealthPanel } from "./SourcesHealthPanel";
 import { PageMonitorsPanel, YouTubePanel } from "./YouTubeAndMonitorsPanels";
 
 export function SourcesManagerView() {
-  const [tab, setTab] = useState<"health" | "list" | "discover" | "webfeed" | "youtube" | "monitors" | "catalog" | "opml">("health");
+  const [tab, setTab] = useState<"health" | "list" | "discover" | "webfeed" | "youtube" | "audio" | "monitors" | "catalog" | "opml">("health");
 
   // Auto-discovery RSS
   const [discUrl, setDiscUrl] = useState("");
@@ -175,6 +176,7 @@ export function SourcesManagerView() {
             { id: "discover" as const, label: "RSS & Telegram" },
             { id: "webfeed" as const, label: "Web Feeds" },
             { id: "youtube" as const, label: "YouTube" },
+            { id: "audio" as const, label: "Radio / Audio" },
             { id: "monitors" as const, label: "Diff / PDF" },
             { id: "catalog" as const, label: "Catalogue" },
             { id: "opml" as const, label: "OPML" },
@@ -685,6 +687,9 @@ export function SourcesManagerView() {
 
       {/* ONGLET YOUTUBE (+ SOUS-TITRES FR) */}
       {tab === "youtube" && <YouTubePanel folders={folders} />}
+
+      {/* ONGLET TRANSCRIPTION RADIO / TV / AUDIO WHISPER CPU (T4.2) */}
+      {tab === "audio" && <AudioTranscriberPanel />}
 
       {/* ONGLET SURVEILLANCE PAGES & PDF (DIFF TRACKER) */}
       {tab === "monitors" && <PageMonitorsPanel />}

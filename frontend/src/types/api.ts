@@ -65,12 +65,25 @@ export interface ArticleSummary {
   validated_by?: string;
   nato_rated_by?: string;
   source_reliability_grade?: string;
+  image_recycled_flag?: boolean;
+}
+
+export interface RecycledImageMatch {
+  fingerprint_id: number;
+  earliest_article_id?: number | null;
+  earliest_title: string;
+  earliest_source: string;
+  earliest_url?: string;
+  earliest_published_at: string;
+  distance: number;
+  days_apart: number;
 }
 
 export interface ArticleDetail extends ArticleSummary {
   original_resolved_url?: string | null;
   bulletin_title_override?: string | null;
   bulletin_summary_override?: string | null;
+  image_recycled_match?: RecycledImageMatch | null;
   cases?: Array<{ id: number; code_ref: string; title: string }>;
   corroborated_articles: Array<{
     id: number;
@@ -732,4 +745,53 @@ export interface MonthlyReportPreview {
   bulletins: Array<{ id: number; ref_code: string; edition: string; edition_date: string; articles_count: number }>;
   sitreps: Array<{ id: number; ref_code: string; sitrep_date_eat: string; period_hours: number; sent_channels_count: number }>;
   cases: Array<{ id: number; code_ref: string; title: string; theater: string; status: string; articles_count: number; notes_count: number }>;
+}
+
+// === V6.4 TRANSCRIPTION AUDIO / RADIO / TV (WHISPER CPU) ===
+export interface AudioLanguageInfo {
+  label: string;
+  recommended_model: string;
+  quality: string;
+  warning: string;
+}
+
+export interface AudioTranscriberStatus {
+  enabled: boolean;
+  ready: boolean;
+  mode: "embedded_cpu" | "http_service" | "not_installed";
+  model: string;
+  max_upload_mb: number;
+  http_url: string;
+  faster_whisper_installed: boolean;
+  ffmpeg_installed: boolean;
+  ytdlp_installed: boolean;
+  languages: Record<string, AudioLanguageInfo>;
+  unsupported_languages: Array<{ code: string; label: string; reason: string }>;
+}
+
+export interface AudioJobItem {
+  id: number;
+  source_mode: "upload" | "stream" | "youtube" | string;
+  title: string;
+  language: string;
+  quality_warning: string;
+  status: "processing" | "completed" | "failed" | string;
+  duration_sec?: number | null;
+  transcript_preview?: string | null;
+  article_id?: number | null;
+  error_msg?: string | null;
+  created_at: string;
+  completed_at?: string | null;
+}
+
+export interface AudioStreamItem {
+  id: number;
+  name: string;
+  stream_url: string;
+  language: string;
+  category: string;
+  duration_sec: number;
+  is_active: number;
+  last_captured_at?: string | null;
+  last_error?: string | null;
 }

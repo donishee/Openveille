@@ -4,7 +4,7 @@
 **Branche Git de référence :** `feature/openveille-v6` (`HEAD` initial `1e9343a`, socle V6.0 + Suite Renseignement V6.1 + durcissements)  
 **Modèle d'exploitation confirmé :** Développement sur Mac → relais GitHub (`donishee/Openveille`) → `git clone` et exécution sur une **tour Windows dédiée du service (LAN interne, CPU uniquement, sans GPU, sans Tailscale obligatoire)**  
 **Date de cadrage :** Décembre 2026  
-**Statut :** 📋 PLAN DIRECTEUR ACTIF — Exécution étape par étape (Phase 0 → ⭐⭐⭐ → ⭐⭐ → ⭐)  
+**Statut :** ✅ IMPLÉMENTATION COMPLÈTE (V6.4 — Phase 0 + ⭐⭐⭐ + ⭐⭐ + ⭐ validées localement ; prêt pour transfert GitHub → tour Windows du service & pilote terrain Phase 1)  
 **Documents associés :** [DOC 10 — Suivi des tâches](DOC_10_SUIVI_TACHES_INOREADER_PRO.md) · [DOC 11 — Architecture V6 & Guide d'exploitation](DOC_11_ARCHITECTURE_V6_ET_GUIDE_EXPLOITATION.md) · [DOC 03 — PSSI & Sécurité](DOC_03_PSSI_ET_DOSSIER_SECURITE.md)
 
 ---
@@ -61,8 +61,8 @@ L'inspection directe du code, des tests et de la base locale (en lecture seule `
 | **T3.1** | Phase 3 | ⭐⭐ | SITREP automatique du matin à 07h00 EAT (synthèse + carte tactique PNG + signaux faibles) | T2.2, T2.3 | 2 j | `[x]` |
 | **T3.2** | Phase 3 | ⭐⭐ | Rapport mensuel d'activité (Word `.docx` + Excel `.xlsx`, compteurs exacts anti-purge) | T2.2, T2.3 | 2–2,5 j | `[x]` |
 | **T3.3** | Phase 3 | ⭐⭐ | Application mobile installable (PWA & lecteur plein écran mobile) | T0.4, T1.3 | 1,5 j | `[x]` |
-| **T4.1** | Phase 4 | ⭐ | Détection d'images recyclées (dHash 64-bit Pillow + archive 180 j + anti-logos) | T1.3 | 1,5 j | `[ ]` |
-| **T4.2** | Phase 4 | ⭐ | Transcription radio/TV locale (`faster-whisper` CPU `int8`, limites linguistiques explicites) | T2.1 | 2,5–3 j | `[ ]` |
+| **T4.1** | Phase 4 | ⭐ | Détection d'images recyclées (dHash 64-bit Pillow + archive 180 j + anti-logos) | T1.3 | 1,5 j | `[x]` |
+| **T4.2** | Phase 4 | ⭐ | Transcription radio/TV locale (`faster-whisper` CPU `int8`, limites linguistiques explicites) | T2.1 | 2,5–3 j | `[x]` |
 
 ---
 
@@ -704,20 +704,20 @@ Le serveur cible étant **CPU uniquement (sans GPU)**, les services lourds sont 
 - Colonnes sur `articles` : `image_recycled_flag INTEGER DEFAULT 0`, `image_recycled_match_json TEXT NULL`.
 
 **Sous-tâches :**
-- [ ] **T4.1.1 — Moteur `app/services/image_forensics.py` :**
+- [x] **T4.1.1 — Moteur `app/services/image_forensics.py` :**
   - `compute_dhash_hex(img) -> str`, `hamming_distance_hex(h1, h2) -> int` (via `.bit_count()`), détection logos génériques, et recherche d'occurrence antérieure (`distance <= 6` bits **ET** écart `article.published_at - earliest.published_at >= 7 jours` — comparé sur `published_at`, jamais `created_at`, afin de distinguer un recyclage ancien d'une reprise multi-médias le jour même).
-- [ ] **T4.1.2 — Intégration média (`app/media_manager.py` + job de fond léger) :**
+- [x] **T4.1.2 — Intégration média (`app/media_manager.py` + job de fond léger) :**
   - Faire retourner `(dhash_hex, sha256)` par `_convert_and_save_jpeg_atomic()` (qui reste pur fichier/Pillow), et exécuter l'enregistrement SQLite + détection de recyclage dans `sanctuarize_article_media()` (qui détient `article_id` et la connexion DB).
   - Ajouter un job léger APScheduler (`media_fingerprint_job`, toutes les 30 min, max 20 images/cycle via `safe_fetch` plafonné à 3 Mo) priorisant `telegram`, `web_feed`, `prioritaire` et `bookmarked`.
   - Ajouter la purge `media_fingerprints` > 180 jours dans `retention_purge_job`.
-- [ ] **T4.1.3 — Exposition API & Quality Gate :**
+- [x] **T4.1.3 — Exposition API & Quality Gate :**
   - Exposer `image_recycled_flag` et `image_recycled_match` dans `GET /api/articles/{id}`.
   - Ajouter une vérification dans `evaluate_bulletin_quality()` (`app/bulletin_engine.py`) si une dépêche de la Revue SDAT porte une image recyclée.
   - Endpoints `POST /api/articles/{id}/check-image-reuse` et `POST /api/media/fingerprints/{id}/mark-generic`.
-- [ ] **T4.1.4 — Interface Frontend :**
+- [x] **T4.1.4 — Interface Frontend :**
   - Dans `ReaderPane.tsx` : bandeau ambre au-dessus de l'image (« ⚠️ Image potentiellement recyclée — déjà parue le DD/MM/YYYY sur *Source X* (distance 2/64) » + bouton « Ignorer / logo générique »).
   - Dans `BulletinAtelierView.tsx` : alerte visible dans le Quality Gate.
-- [ ] **T4.1.5 — Tests automatisés :**
+- [x] **T4.1.5 — Tests automatisés :**
   - Image Pillow synthétique + copie redimensionnée/recompressée JPEG q=60 datée de J+10 (match `distance <= 6` + alerte), image distincte (0 match), 4 occurrences même source / 8 occurrences multi-sources < 48 h (`is_generic_logo = 1`, 0 alerte).
 
 **Critères d'acceptation :** Coût CPU < 5 ms/image, zéro faux positif sur les logos récurrents, détection fiable des photos recompressées/redimensionnées déjà parues ≥ 7 jours plus tôt.
@@ -757,11 +757,11 @@ Le serveur cible étant **CPU uniquement (sans GPU)**, les services lourds sont 
    - **Mise à jour compteurs :** ajouter `youtube`, `page_monitor` et `audio_transcript` dans `by_engine` de `app/routers/system.py:98-107` et dans les filtres moteur du frontend (`Sidebar.tsx` / `types/api.ts`).
 
 **Sous-tâches :**
-- [ ] **T4.2.1** — Créer `services/audio_transcriber/` (`Dockerfile` non-root `ffmpeg` + `faster-whisper`, `GET /health`, `POST /transcribe`, `-protocol_whitelist http,https,tcp,tls`) et le profil `audio` dans `docker-compose.yml`.
-- [ ] **T4.2.2** — Migration SQLite (`user_version = 9`) : tables `audio_transcription_jobs` et `audio_streams` ; créer `app/services/audio_service.py` (streaming upload borné 50 Mo, rejet explicite `aa`/afar, file sérialisée, ingestion `engine='audio_transcript'` + enrichissement) et mettre à jour `by_engine` dans `app/routers/system.py`.
-- [ ] **T4.2.3** — Exposer `/api/audio/status`, `/api/audio/upload` (`POST` multipart streamé), `/api/audio/jobs` (`GET`), `/api/audio/streams` (CRUD réservé Chef de Service), et `/api/articles/{id}/transcribe-youtube` (`POST`).
-- [ ] **T4.2.4** — Panneau « Radio / TV & Audio (Whisper CPU) » dans `SourcesManagerView.tsx` (dépôt fichier, sélecteur langue avec indicateurs qualité + avertissement Afar indisponible, suivi file d'attente, créneaux radio/TV) + bouton « Transcrire l'audio » sur dépêches YouTube sans sous-titres dans `ReaderPane.tsx`.
-- [ ] **T4.2.5** — Tests automatisés (mock `audio-transcriber`) : dépassement taille streaming `413`, rejet `lang='aa'` (`400`), sérialisation 1 job à la fois, contrôle `-protocol_whitelist`, ingestion `engine='audio_transcript'` + NER/FTS5.
+- [x] **T4.2.1** — Créer `services/audio_transcriber/` (`Dockerfile` non-root `ffmpeg` + `faster-whisper`, `GET /health`, `POST /transcribe`, `-protocol_whitelist http,https,tcp,tls`) et mode natif embarqué CPU (`faster-whisper` sans Docker pour la tour Windows).
+- [x] **T4.2.2** — Migration SQLite unifiée (`user_version = 8`) : tables `audio_transcription_jobs` et `audio_streams` ; créer `app/services/audio_service.py` (streaming upload borné 50 Mo, rejet explicite `aa`/afar, file sérialisée, ingestion `engine='audio_transcript'` + enrichissement) et mettre à jour `by_engine` dans `app/routers/system.py`.
+- [x] **T4.2.3** — Exposer `/api/audio/status`, `/api/audio/upload` (`POST` multipart streamé), `/api/audio/jobs` (`GET`), `/api/audio/streams` (CRUD + capture réservés Chef de Service), et `/api/articles/{id}/transcribe-youtube` (`POST`).
+- [x] **T4.2.4** — Panneau « Radio / Audio (Whisper CPU) » (`AudioTranscriberPanel.tsx`) dans `SourcesManagerView.tsx` (dépôt fichier, sélecteur langue avec indicateurs qualité + avertissement Afar indisponible, suivi historique, flux radio/TV) + bouton « Transcrire l'audio » sur dépêches YouTube sans sous-titres dans `ReaderPane.tsx`.
+- [x] **T4.2.5** — Tests automatisés (`tests/test_phase4_forensics_audio.py`) : dépassement taille streaming `413`, rejet `lang='aa'` (`400`), contrôle `-protocol_whitelist http,https,tcp,tls` + `-t <= 900`, garde Chef PIN + Anti-SSRF, ingestion `engine='audio_transcript'` + NER/FTS5/stats.
 
 **Critères d'acceptation :** Extrait audio FR/EN/AR transcrit localement sur CPU sans ralentir l'interface web, ingéré et recherchable en FTS5, avertissements AM/SO visibles, Afar explicitement bloqué/signalé comme non pris en charge.
 
@@ -778,8 +778,7 @@ Toutes les migrations respectent le mécanisme strictement idempotent d'`app/dat
 | **`5` (actuel)** | Socle V6.1 | *(en place)* | *(en place)* |
 | **`6`** | Phase 2 (`T2.1`, `T2.2`, `T2.3`) | `translation_cache`, `daily_activity_metrics` *(delta purgé anti-purge partagé T2.2 & T3.2)*, `entity_watch_rules`, `source_health_events` | `sources`: `health_status`, `last_http_status`, `last_success_at`, `last_article_at`, `last_latency_ms`, `auto_healed_at`, `auto_heal_count`, `auto_heal_reason` ; `articles`: `translation_provider` |
 | **`7`** | Phase 3 (`T3.1`, `T3.2`) | `sitrep_editions` | `notification_channels`: `trigger_sitrep` |
-| **`8`** | Phase 4 (`T4.1`) | `media_fingerprints` | `articles`: `image_recycled_flag`, `image_recycled_match_json` |
-| **`9`** | Phase 4 (`T4.2`) | `audio_transcription_jobs`, `audio_streams` | *(aucune colonne requise sur `articles` ; `engine='audio_transcript'`)* |
+| **`8` (actuel V6.4)** | Phase 4 (`T4.1` + `T4.2`) | `media_fingerprints`, `audio_transcription_jobs`, `audio_streams` | `articles`: `image_recycled_flag`, `image_recycled_match_json` (`engine='audio_transcript'`) |
 
 > **Règle absolue base de données :** avant toute montée de `SCHEMA_VERSION` en production, exécuter `./scripts/backup_offsite.sh` (T0.6).
 

@@ -19,7 +19,7 @@ import { useDeskStore } from "../../stores/useDeskStore";
 import type { ArticleSummary } from "../../types/api";
 import { ENGINE_META, NATO_OPTIONS, formatRelativeTime, sanitizeHexColor } from "../../utils/safe";
 
-const ENGINE_KEYS = ["gdelt", "telegram", "youtube", "web_feed", "monitor", "bing", "google", "yahoo", "direct", "rss_regional"];
+const ENGINE_KEYS = ["gdelt", "telegram", "youtube", "audio_transcript", "web_feed", "monitor", "bing", "google", "yahoo", "direct", "rss_regional"];
 
 export function FeedStream() {
   const filters = useDeskStore((s) => s.filters);
@@ -554,6 +554,14 @@ export function FeedStream() {
                               <Link2 className="h-2.5 w-2.5" aria-hidden="true" />+{art.corroboration_count}
                             </span>
                           )}
+                          {art.image_recycled_flag && (
+                            <span
+                              title="Image potentiellement recyclée (dHash >= 7 jours)"
+                              className="inline-flex items-center gap-0.5 rounded bg-amber-500/20 border border-amber-500/40 px-1.5 py-0.2 text-[10px] font-bold text-amber-300"
+                            >
+                              ⚠ Photo recyclée
+                            </span>
+                          )}
                         </div>
                         <p className={`text-xs truncate ${art.is_read ? "font-normal text-slate-300" : "font-semibold text-slate-100"}`}>
                           {title}
@@ -614,6 +622,14 @@ export function FeedStream() {
                           <span className="absolute right-2.5 top-2 inline-flex items-center gap-1 rounded-md bg-emerald-950/90 border border-emerald-500/40 px-2 py-0.5 text-[10px] font-bold text-emerald-300">
                             <Link2 className="h-3 w-3" aria-hidden="true" />
                             {art.corroboration_count + 1} sources
+                          </span>
+                        )}
+                        {art.image_recycled_flag && (
+                          <span
+                            title="Image potentiellement recyclée (dHash >= 7 jours)"
+                            className="absolute left-2.5 bottom-2 inline-flex items-center gap-1 rounded-md bg-amber-950/95 border border-amber-500/60 px-2 py-0.5 text-[10px] font-bold text-amber-200 shadow"
+                          >
+                            ⚠ Image recyclée
                           </span>
                         )}
                       </button>

@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useMemo, useState } from "react";
 import {
+  AlertTriangle,
   Briefcase,
   CheckCircle2,
   Copy,
@@ -11,9 +12,11 @@ import {
   Loader2,
   MapPin,
   Maximize2,
+  Mic,
   Minimize2,
   Printer,
   RefreshCw,
+  ScanSearch,
   ShieldCheck,
   Sparkles,
   Star,
@@ -116,6 +119,7 @@ export function ReaderPane() {
   const [showTagPicker, setShowTagPicker] = useState(false);
   const [showCasePicker, setShowCasePicker] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
+  const [ytLang, setYtLang] = useState("fr");
 
   const showOriginal = selectedArticleId !== null ? Boolean(showOriginalByArticle[selectedArticleId]) : false;
 
@@ -277,6 +281,52 @@ export function ReaderPane() {
               ? "Écartée de la Revue SDAT."
               : "Statut réinitialisé.";
       pushToast(label, res.workflow_status === "rejected" ? "info" : "success");
+    },
+    onError: (e: Error) => pushToast(e.message, "error"),
+  });
+
+  const checkImageMut = useMutation({
+    mutationFn: () => api.checkArticleImageReuse(selectedArticleId!),
+    onSuccess: (res) => {
+      queryClient.invalidateQueries({ queryKey: ["article", selectedArticleId] });
+      queryClient.invalidateQueries({ queryKey: ["articles"] });
+      queryClient.invalidateQueries({ queryKey: ["bulletin"] });
+      if (res.recycled && res.match) {
+        pushToast(
+          `Image recyclée détectée (déjà parue sur ${res.match.earliest_source}, écart ${res.match.days_apart} j).`,
+          "warning"
+        );
+      } else if (res.is_generic_logo) {
+        pushToast("Empreinte classée comme logo générique de média (aucun recyclage).", "info");
+      } else {
+        pushToast("Image vérifiée (dHash 64-bit) : aucune réutilisation ancienne (>= 7 j) détectée.", "success");
+      }
+    },
+    onError: (e: Error) => pushToast(e.message, "error"),
+  });
+
+  const markGenericMut = useMutation({
+    mutationFn: (fingerprintId: number) => api.markFingerprintGeneric(fingerprintId),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["article", selectedArticleId] });
+      queryClient.invalidateQueries({ queryKey: ["articles"] });
+      queryClient.invalidateQueries({ queryKey: ["bulletin"] });
+      pushToast("Empreinte marquée comme logo générique : alerte levée définitivement.", "success");
+    },
+    onError: (e: Error) => pushToast(e.message, "error"),
+  });
+
+  const transcribeYtMut = useMutation({
+    mutationFn: (language: string) => api.transcribeYoutubeArticle(selectedArticleId!, language),
+    onSuccess: (res) => {
+      queryClient.invalidateQueries({ queryKey: ["article", selectedArticleId] });
+      queryClient.invalidateQueries({ queryKey: ["articles"] });
+      queryClient.invalidateQueries({ queryKey: ["audio-jobs"] });
+      if (res.already_captioned) {
+        pushToast(res.message || "Sous-titres YouTube déjà présents.", "info");
+      } else {
+        pushToast(`Transcription audio Whisper CPU terminée (${res.duration_sec ?? 0}s).`, "success");
+      }
     },
     onError: (e: Error) => pushToast(e.message, "error"),
   });
@@ -834,16 +884,115 @@ export function ReaderPane() {
               </div>
             )}
 
-            {/* Image héro avec gestion d'erreur propre */}
+            {/* Alerte image recyclée (T4.1 dHash 64-bit) */}
+            {article.image_recycled_flag && article.image_recycled_match && (
+              <div className="mb-3 rounded-xl border border-amber-500/50 bg-amber-950/35 p-3.5 space-y-2">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
+                    <div>
+                      <p className="text-xs font-bold text-amber-200">
+                        Image potentiellement recyclée (empreinte dHash — distance {article.image_recycled_match.distance}/64 bits)
+                      </p>
+                      <p className="text-[11px] text-amber-100/90 mt-0.5">
+                        Déjà parue il y a <strong>{article.image_recycled_match.days_apart} j</strong> le{" "}
+                        {formatFullDate(article.image_recycled_match.earliest_published_at)} sur{" "}
+                        <strong>{article.image_recycled_match.earliest_source}</strong>
+                        {article.image_recycled_match.earliest_title ? ` — « ${article.image_recycled_match.earliest_title} »` : ""}.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {article.image_recycled_match.earliest_article_id && (
+                      <button
+                        type="button"
+                        onClick={() => selectArticle(article.image_recycled_match!.earliest_article_id!)}
+                        className="rounded-lg border border-amber-500/40 bg-slate-950/70 px-2.5 py-1 text-[11px] font-semibold text-amber-200 hover:bg-amber-500/20"
+                      >
+                        Voir d&apos;origine
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={markGenericMut.isPending}
+                      onClick={() => markGenericMut.mutate(article.image_recycled_match!.fingerprint_id)}
+                      className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-slate-200 hover:bg-slate-800 disabled:opacity-50"
+                    >
+                      Ignorer (logo générique)
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Complément Whisper CPU pour vidéo YouTube sans sous-titres (T4.2) */}
+            {(article.engine === "youtube" || /youtube\.com\/watch|youtu\.be\//i.test(article.url || "")) &&
+              !(article.content_clean || article.summary || "").includes("[Transcription vidéo YouTube") &&
+              !(article.content_clean || article.summary || "").includes("[Transcription audio Whisper CPU") && (
+                <div className="mb-3 rounded-xl border border-orange-500/35 bg-orange-950/20 p-3 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs text-orange-200">
+                    <Mic className="h-4 w-4 text-orange-400 shrink-0" aria-hidden="true" />
+                    <span>Vidéo YouTube sans sous-titres détectée : transcrire l&apos;audio localement (Whisper CPU).</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <select
+                      aria-label="Langue audio YouTube"
+                      value={ytLang}
+                      onChange={(e) => setYtLang(e.target.value)}
+                      className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-slate-100"
+                    >
+                      <option value="fr">FR — Français (Très bonne)</option>
+                      <option value="en">EN — Anglais (Très bonne)</option>
+                      <option value="ar">AR — Arabe MSA (Correcte)</option>
+                      <option value="am">AM — Amharique (Moyenne)</option>
+                      <option value="so">SO — Somali (Moyenne)</option>
+                    </select>
+                    <button
+                      type="button"
+                      disabled={transcribeYtMut.isPending}
+                      onClick={() => transcribeYtMut.mutate(ytLang)}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-orange-600 px-3 py-1 text-xs font-semibold text-white hover:bg-orange-500 disabled:opacity-60"
+                    >
+                      {transcribeYtMut.isPending ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                      ) : (
+                        <Mic className="h-3.5 w-3.5" aria-hidden="true" />
+                      )}
+                      <span>{transcribeYtMut.isPending ? "Transcription..." : "Transcrire l'audio"}</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+            {/* Image héro avec gestion d'erreur propre + contrôle forensique dHash */}
             {imgSrc && (
-              <img
-                src={imgSrc}
-                alt=""
-                onError={(e) => {
-                  e.currentTarget.style.display = "none";
-                }}
-                className="w-full max-h-72 object-cover rounded-xl mb-4 border border-slate-800"
-              />
+              <div className="mb-4 space-y-1.5">
+                <img
+                  src={imgSrc}
+                  alt=""
+                  onError={(e) => {
+                    e.currentTarget.style.display = "none";
+                  }}
+                  className="w-full max-h-72 object-cover rounded-xl border border-slate-800"
+                />
+                {!article.image_recycled_flag && (
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      disabled={checkImageMut.isPending}
+                      onClick={() => checkImageMut.mutate()}
+                      className="inline-flex items-center gap-1 rounded-md border border-slate-800 bg-slate-900/80 px-2 py-0.5 text-[11px] font-medium text-slate-400 hover:border-slate-700 hover:text-slate-200 disabled:opacity-50"
+                    >
+                      {checkImageMut.isPending ? (
+                        <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                      ) : (
+                        <ScanSearch className="h-3 w-3" aria-hidden="true" />
+                      )}
+                      <span>Vérifier l&apos;image (dHash 180 j)</span>
+                    </button>
+                  </div>
+                )}
+              </div>
             )}
 
             {/* Corps de texte avec surlignage DOM sûr des entités */}

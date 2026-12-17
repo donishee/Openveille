@@ -448,6 +448,14 @@ class TranslationSettingsUpdatePayload(BaseModel):
     nllb_model_dir: Optional[str] = Field(default=None, max_length=400)
 
 
+class AudioStreamCreatePayload(BaseModel):
+    name: str = Field(..., min_length=2, max_length=120)
+    stream_url: str = Field(..., min_length=8, max_length=800)
+    language: str = Field(default="fr", min_length=2, max_length=10)
+    category: str = Field(default="Djibouti", max_length=60)
+    duration_sec: int = Field(default=180, ge=15, le=900)
+
+
 class SourceReliabilityPayload(BaseModel):
     reliability_grade: str = Field(default="", max_length=4)
 

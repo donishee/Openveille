@@ -29,6 +29,7 @@ export const ENGINE_META: Record<string, { label: string; short: string; color: 
   web_feed: { label: "Web Feed (Sans RSS)", short: "Web Feed", color: "#ec4899" },
   youtube: { label: "YouTube OSINT", short: "YouTube", color: "#dc2626" },
   monitor: { label: "Veille Page / PDF", short: "Diff / PDF", color: "#14b8a6" },
+  audio_transcript: { label: "Audio / Radio Whisper", short: "Audio Whisper", color: "#f97316" },
   rss_regional: { label: "Desks Régionaux", short: "Régional", color: "#8b5cf6" },
 };
 

@@ -20,7 +20,7 @@ from app.core.security import normalize_nato_score, sanitize_hex_color
 
 logger = logging.getLogger("openveille.db")
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 # Aliases de rétrocompatibilité évalués au chargement (les fonctions lisent get_settings() à chaud)
 _initial_settings = get_settings()
@@ -589,6 +589,56 @@ def _create_base_schema(cursor: sqlite3.Cursor) -> None:
         );
     """)
 
+    # V6.4 (T4.1) : Empreintes perceptuelles dHash 64-bit (rétention 180 j indépendante de la purge 48 h)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS media_fingerprints (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            article_id INTEGER NULL,
+            article_title TEXT NOT NULL,
+            source_name TEXT NOT NULL,
+            article_url TEXT DEFAULT '',
+            published_at TEXT NOT NULL,
+            image_url TEXT DEFAULT '',
+            sha256 TEXT NOT NULL,
+            dhash_hex TEXT NOT NULL,
+            is_generic_logo INTEGER DEFAULT 0,
+            created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now'))
+        );
+    """)
+
+    # V6.4 (T4.2) : Jobs de transcription audio/vidéo Whisper CPU & flux radio/TV
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS audio_transcription_jobs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            source_mode TEXT NOT NULL DEFAULT 'upload',
+            title TEXT NOT NULL,
+            language TEXT NOT NULL DEFAULT 'fr',
+            quality_warning TEXT DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'pending',
+            duration_sec REAL NULL,
+            transcript_text TEXT DEFAULT '',
+            article_id INTEGER NULL REFERENCES articles(id) ON DELETE SET NULL,
+            error_msg TEXT NULL,
+            created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now')),
+            completed_at TEXT NULL
+        );
+    """)
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS audio_streams (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL UNIQUE,
+            stream_url TEXT NOT NULL,
+            language TEXT NOT NULL DEFAULT 'fr',
+            category TEXT DEFAULT 'Djibouti',
+            duration_sec INTEGER DEFAULT 180,
+            is_active INTEGER DEFAULT 1,
+            last_captured_at TEXT NULL,
+            last_error TEXT NULL,
+            created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now'))
+        );
+    """)
+
 
 def _ensure_columns_for_legacy_dbs(cursor: sqlite3.Cursor) -> None:
     """Ajoute les colonnes introduites au fil des versions V1..V6 si la base est pré-existante."""
@@ -636,6 +686,8 @@ def _ensure_columns_for_legacy_dbs(cursor: sqlite3.Cursor) -> None:
         ("validated_at", "TEXT NULL"),
         ("nato_rated_by", "TEXT DEFAULT ''"),
         ("translation_provider", "TEXT DEFAULT ''"),
+        ("image_recycled_flag", "INTEGER DEFAULT 0"),
+        ("image_recycled_match_json", "TEXT NULL"),
     ])
 
     _add_missing("sources", [
@@ -720,6 +772,10 @@ def _ensure_indexes(cursor: sqlite3.Cursor) -> None:
         "CREATE INDEX IF NOT EXISTS idx_daily_metrics_dim_date ON daily_activity_metrics(dimension, metric_date DESC);",
         "CREATE INDEX IF NOT EXISTS idx_translation_cache_created ON translation_cache(created_at);",
         "CREATE INDEX IF NOT EXISTS idx_sitrep_editions_date ON sitrep_editions(sitrep_date_eat DESC);",
+        "CREATE INDEX IF NOT EXISTS idx_media_fp_dhash ON media_fingerprints(dhash_hex);",
+        "CREATE INDEX IF NOT EXISTS idx_media_fp_sha256 ON media_fingerprints(sha256);",
+        "CREATE INDEX IF NOT EXISTS idx_media_fp_created ON media_fingerprints(created_at DESC);",
+        "CREATE INDEX IF NOT EXISTS idx_audio_jobs_created ON audio_transcription_jobs(created_at DESC);",
     ]
     for ddl in indexes:
         cursor.execute(ddl)
@@ -1289,9 +1345,10 @@ def purge_old_articles(hours: Optional[int] = None, qualified_days: Optional[int
             cursor.execute(f"DELETE FROM articles WHERE id IN ({placeholders})", batch)
             deleted_count += cursor.rowcount
 
-        # Entretien glissant des tables auxiliaires V6.2
+        # Entretien glissant des tables auxiliaires V6.2–V6.4
         cursor.execute("DELETE FROM source_health_events WHERE created_at < ?", (utc_offset_iso(days=14),))
         cursor.execute("DELETE FROM translation_cache WHERE created_at < ?", (utc_offset_iso(days=30),))
+        cursor.execute("DELETE FROM media_fingerprints WHERE created_at < ?", (utc_offset_iso(days=180),))
         conn.commit()
 
     # Nettoyage disque hors transaction SQLite

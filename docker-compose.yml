@@ -46,5 +46,30 @@ services:
         max-size: "10m"
         max-file: "2"
 
+  # Optionnel : Transcription audio / radio / TV locale sur CPU (activer via : docker compose --profile audio up -d)
+  audio-transcriber:
+    build:
+      context: ./services/audio_transcriber
+      dockerfile: Dockerfile
+    image: openveille-audio-transcriber:v6.4
+    container_name: openveille-audio-transcriber
+    profiles: ["audio"]
+    restart: unless-stopped
+    environment:
+      - AUDIO_WHISPER_MODEL=small
+      - AUDIO_CPU_THREADS=4
+    volumes:
+      - whisper_models:/models
+    security_opt:
+      - no-new-privileges:true
+    cpus: 4.0
+    mem_limit: 2560m
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "2"
+
 volumes:
   ollama_data:
+  whisper_models:

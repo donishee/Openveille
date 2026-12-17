@@ -8,10 +8,11 @@ Module de gestion et de sanctuarisation locale des médias (OpenVeille V6).
 """
 
 import asyncio
+import hashlib
 import io
 import logging
 import os
-from typing import Optional
+from typing import Optional, Tuple
 
 from PIL import Image
 
@@ -42,9 +43,15 @@ def ensure_media_dir() -> str:
     return media_dir
 
 
-def _convert_and_save_jpeg_atomic(raw_bytes: bytes, target_filepath: str) -> None:
-    """Décode, vérifie, aplatit la transparence sur fond blanc et écrit en JPEG de manière atomique."""
+def _convert_and_save_jpeg_atomic(raw_bytes: bytes, target_filepath: str) -> Tuple[str, str]:
+    """
+    Décode, vérifie, aplatit la transparence sur fond blanc, calcule l'empreinte dHash 64-bit + SHA-256,
+    et écrit en JPEG de manière atomique (fonction pure fichier/Pillow sans accès DB).
+    """
+    from app.services.image_forensics import compute_dhash_hex
+
     Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
+    sha256_hex = hashlib.sha256(raw_bytes).hexdigest()
     with Image.open(io.BytesIO(raw_bytes)) as img:
         if (img.format or "").upper() not in ALLOWED_IMAGE_FORMATS:
             raise ValueError(f"Format d'image non autorisé : {img.format}")
@@ -62,6 +69,8 @@ def _convert_and_save_jpeg_atomic(raw_bytes: bytes, target_filepath: str) -> Non
         else:
             rgb_img = img.convert("RGB")
 
+        dhash_hex = compute_dhash_hex(rgb_img)
+
         if rgb_img.width > 1920 or rgb_img.height > 1080:
             rgb_img.thumbnail((1920, 1080), Image.Resampling.LANCZOS)
 
@@ -73,6 +82,7 @@ def _convert_and_save_jpeg_atomic(raw_bytes: bytes, target_filepath: str) -> Non
             if os.path.exists(tmp_path):
                 os.remove(tmp_path)
             raise
+    return dhash_hex, sha256_hex
 
 
 async def sanctuarize_article_media(article_id: int, image_url: Optional[str] = None) -> Optional[str]:
@@ -147,7 +157,7 @@ async def sanctuarize_article_media(article_id: int, image_url: Optional[str] = 
         return None
 
     try:
-        await asyncio.to_thread(_convert_and_save_jpeg_atomic, res.content, target_filepath)
+        dhash_hex, sha256_hex = await asyncio.to_thread(_convert_and_save_jpeg_atomic, res.content, target_filepath)
         local_url = f"/media/{target_filename}"
         with get_db_connection() as conn:
             conn.execute(
@@ -159,6 +169,19 @@ async def sanctuarize_article_media(article_id: int, image_url: Optional[str] = 
                 (local_url, utc_now_iso(), article_id),
             )
             conn.commit()
+        # Indexation empreinte perceptuelle & détection image recyclée (T4.1)
+        try:
+            from app.services.image_forensics import register_and_check_image_reuse_sync
+
+            await asyncio.to_thread(
+                register_and_check_image_reuse_sync,
+                article_id,
+                dhash_hex=dhash_hex,
+                sha256=sha256_hex,
+                image_url=image_url,
+            )
+        except Exception as exc_fp:
+            logger.debug(f"Indexation dHash ignorée article #{article_id}: {exc_fp}")
         logger.info(f"Article #{article_id} sanctuarisé : {target_filepath}")
         return local_url
     except Exception as exc:

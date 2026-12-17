@@ -361,12 +361,15 @@ async def test_auto_heal_rss_via_google_news_on_cloudflare_403(isolated_env, mon
         sid = cur.lastrowid
         conn.commit()
 
-    gn_rss = """<?xml version="1.0" encoding="UTF-8"?>
+    from email.utils import format_datetime
+
+    recent_pub = format_datetime(datetime.now(timezone.utc) - timedelta(hours=2))
+    gn_rss = f"""<?xml version="1.0" encoding="UTF-8"?>
     <rss version="2.0"><channel><title>Google News</title>
       <item>
         <title>Addis Standard reports corridor agreement between Ethiopia and Djibouti</title>
         <link>https://addisstandard.com/corridor-agreement-djibouti-2026</link>
-        <pubDate>Tue, 15 Dec 2026 06:00:00 GMT</pubDate>
+        <pubDate>{recent_pub}</pubDate>
         <description>Regional logistics talks in Djibouti and Addis Ababa.</description>
       </item>
     </channel></rss>"""

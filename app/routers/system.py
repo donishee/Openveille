@@ -112,6 +112,7 @@ def _compute_stats_sync() -> Dict[str, Any]:
             "rss_regional": by_engine.get("rss_regional", 0),
             "youtube": by_engine.get("youtube", 0),
             "page_monitor": by_engine.get("page_monitor", 0),
+            "audio_transcript": by_engine.get("audio_transcript", 0),
         },
         "translation": get_translation_stats_sync(),
     }
