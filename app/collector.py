@@ -843,7 +843,9 @@ async def parse_and_insert_feed_entries(
     if not entries:
         return 0
 
-    cutoff_48h = utc_offset_iso(hours=48)
+    # Fenêtre 48 h pour la veille générique par mots-clés, mais 14 jours pour les sources abonnées directes
+    # (indispensable pour hebdomadaires/institutionnels comme RTD, Addis Fortune, Awate, Somaliland Chronicle, CEP)
+    cutoff_age = utc_offset_iso(days=14) if source_id is not None else utc_offset_iso(hours=48)
     cutoff_30d = utc_offset_iso(days=30)
 
     # 1. Lecture rapide des ensembles existants (connexion fermée immédiatement avant le réseau !)
@@ -886,7 +888,7 @@ async def parse_and_insert_feed_entries(
             continue
 
         pub_iso = parse_published_date(entry)
-        if pub_iso < cutoff_48h:
+        if pub_iso < cutoff_age:
             continue
 
         raw_summary = (entry.get("summary") if isinstance(entry, dict) else getattr(entry, "summary", "")) or ""
@@ -1397,8 +1399,74 @@ async def _auto_heal_rss_via_google_news(feed_url: str, site_url: Optional[str],
         return []
 
 
-_AUTO_HEAL_ERROR_TOKENS = ("403", "404", "520", "521", "522", "502", "http/2", "curl: (92)")
+_AUTO_HEAL_ERROR_TOKENS = (
+    "403",
+    "404",
+    "520",
+    "521",
+    "522",
+    "502",
+    "http/2",
+    "curl: (92)",
+    "curl: (56)",
+    "curl: (28)",
+    "timed out",
+    "connection closed",
+    "résolution dns",
+    "pas un flux rss",
+)
 _HTTP_STATUS_EXTRACT_RE = re.compile(r"\bHTTP\s+([1-5]\d{2})\b", re.IGNORECASE)
+
+
+async def _try_auto_repair_moved_rss(source_id: int, old_feed_url: str, site_url: Optional[str], source_name: str) -> Tuple[List[Any], Optional[str]]:
+    """
+    Auto-réparation permanente (Tier 1) : si un flux direct renvoie 404 ou du HTML,
+    recherche la nouvelle URL RSS officielle du site et met à jour `sources.feed_url` en base.
+    """
+    target_site = (site_url or "").strip()
+    if not target_site and old_feed_url:
+        p = urllib.parse.urlparse(old_feed_url)
+        if p.scheme and p.netloc:
+            target_site = f"{p.scheme}://{p.netloc}/"
+    if not target_site or "news.google.com" in target_site:
+        return [], None
+
+    try:
+        from app.feed_engine import discover_feeds
+
+        disc = await discover_feeds(target_site)
+        if not disc.get("success"):
+            return [], None
+        for cand in disc.get("discovered_feeds") or []:
+            cand_url = (cand.get("feed_url") or "").strip()
+            if not cand_url or cand_url == old_feed_url or cand.get("type") == "google_news_mirror":
+                continue
+            r = await safe_fetch(cand_url, headers=get_feed_headers(), timeout=10.0, use_curl_fallback=True)
+            if r.status_code != 200:
+                continue
+            parsed = await asyncio.to_thread(feedparser.parse, r.text)
+            if parsed.entries:
+                entries_out: List[Any] = []
+                for e in parsed.entries[:30]:
+                    setattr(e, "_openveille_engine", "direct")
+                    setattr(e, "news_source", source_name)
+                    entries_out.append(e)
+                with get_db_connection() as conn:
+                    exists = conn.execute(
+                        "SELECT 1 FROM sources WHERE feed_url = ? AND id != ?",
+                        (cand_url, source_id),
+                    ).fetchone()
+                    if not exists:
+                        conn.execute(
+                            "UPDATE sources SET feed_url = ?, etag = NULL, last_modified = NULL WHERE id = ?",
+                            (cand_url, source_id),
+                        )
+                        conn.commit()
+                logger.info(f"Auto-réparation RSS permanente pour « {source_name} » : {old_feed_url} -> {cand_url}")
+                return entries_out, cand_url
+    except Exception as exc:
+        logger.debug(f"Auto-réparation RSS ignorée pour {source_name}: {exc}")
+    return [], None
 
 
 def _extract_http_status(error_text: Optional[str]) -> Optional[int]:
@@ -1529,9 +1597,11 @@ async def poll_direct_source(source_id: int) -> Tuple[int, Optional[str]]:
     # 4. Flux RSS / Atom direct avec HTTP conditionnel (ETag / If-Modified-Since)
     else:
         headers = get_feed_headers()
-        if src.get("etag"):
+        # Ne pas envoyer If-None-Match/If-Modified-Since tant que last_article_at est inconnu
+        has_history = bool(src.get("last_article_at"))
+        if has_history and src.get("etag"):
             headers["If-None-Match"] = src["etag"]
-        if src.get("last_modified"):
+        if has_history and src.get("last_modified"):
             headers["If-Modified-Since"] = src["last_modified"]
 
         try:
@@ -1560,25 +1630,60 @@ async def poll_direct_source(source_id: int) -> Tuple[int, Optional[str]]:
                 new_etag = res.headers.get("etag") or new_etag
                 new_last_mod = res.headers.get("last-modified") or new_last_mod
                 parsed = await asyncio.to_thread(feedparser.parse, res.text)
-                for e in parsed.entries[:30]:
-                    setattr(e, "_openveille_engine", "direct")
-                    setattr(e, "news_source", src["name"])
-                    entries.append(e)
+                if not parsed.entries:
+                    head_low = (res.text or "").lstrip()[:400].lower()
+                    if ("<html" in head_low or "<!doctype html" in head_low) and not any(
+                        tag in head_low for tag in ("<rss", "<feed", "<rdf:rdf")
+                    ):
+                        poll_error = "Réponse HTML (pas un flux RSS)"
+                else:
+                    for e in parsed.entries[:30]:
+                        setattr(e, "_openveille_engine", "direct")
+                        setattr(e, "news_source", src["name"])
+                        entries.append(e)
         except Exception as exc:
             poll_error = str(exc)[:240]
             http_status = _extract_http_status(poll_error)
 
-        # Auto-Heal transparent si Cloudflare / 403 / 404 / 520 / 521 / 522 / 502 / HTTP/2 bloque le flux direct
+        # Auto-Heal 3 niveaux : (1) réparation RSS permanente sur 404/HTML -> (2) Google News site: -> (3) Web Feed
         if poll_error and "news.google.com" not in feed_url:
             err_l = poll_error.lower()
             if any(tok in err_l for tok in _AUTO_HEAL_ERROR_TOKENS):
-                healed_entries = await _auto_heal_rss_via_google_news(feed_url, src.get("site_url"), src["name"])
-                if healed_entries:
-                    logger.info(f"Auto-Heal RSS réussi pour « {src['name']} » via Google News site: ({len(healed_entries)} dépêches).")
-                    entries.extend(healed_entries)
-                    was_auto_healed = True
-                    auto_heal_reason = f"{poll_error} → secours Google News"[:240]
-                    poll_error = None
+                if "404" in err_l or "pas un flux rss" in err_l:
+                    repaired_entries, new_url = await _try_auto_repair_moved_rss(
+                        source_id, feed_url, src.get("site_url"), src["name"]
+                    )
+                    if repaired_entries and new_url:
+                        entries.extend(repaired_entries)
+                        http_status = 200
+                        poll_error = None
+
+                if poll_error:
+                    healed_entries = await _auto_heal_rss_via_google_news(feed_url, src.get("site_url"), src["name"])
+                    if healed_entries:
+                        logger.info(f"Auto-Heal RSS réussi pour « {src['name']} » via Google News site: ({len(healed_entries)} dépêches).")
+                        entries.extend(healed_entries)
+                        was_auto_healed = True
+                        auto_heal_reason = f"{poll_error} → secours Google News"[:240]
+                        poll_error = None
+                    elif src.get("site_url") and ("404" in err_l or "pas un flux rss" in err_l):
+                        wf_fb = await scrape_web_feed(src["site_url"], limit=20)
+                        if wf_fb.get("success") and wf_fb.get("items"):
+                            for item in wf_fb["items"]:
+                                entries.append(
+                                    GenericFeedEntry(
+                                        title=item["title"],
+                                        link=item["link"],
+                                        summary=item.get("summary") or "",
+                                        source_name=src["name"],
+                                        published_iso=item.get("published_at") or utc_now_iso(),
+                                        image_url=item.get("image_url"),
+                                        engine="web_feed",
+                                    )
+                                )
+                            was_auto_healed = True
+                            auto_heal_reason = f"{poll_error} → secours Web Feed DOM"[:240]
+                            poll_error = None
 
     latency_ms = int((time.monotonic() - t0) * 1000)
     now_iso = utc_now_iso()
@@ -1625,6 +1730,18 @@ async def poll_direct_source(source_id: int) -> Tuple[int, Optional[str]]:
             enforce_relevance=False,
         )
 
+    # Calculer la vraie date de la publication la plus récente vue dans le flux
+    # (évite les faux "Silencieuse >7j" quand les articles existent déjà via Telegram ou un cycle précédent)
+    latest_entry_pub_iso: Optional[str] = None
+    for e in entries:
+        try:
+            ep = parse_published_date(e)
+            if ep and (latest_entry_pub_iso is None or ep > latest_entry_pub_iso):
+                latest_entry_pub_iso = ep
+        except Exception:
+            continue
+    effective_last_art = now_iso if inserted > 0 else latest_entry_pub_iso
+
     final_status = "auto_healed" if was_auto_healed else "healthy"
     with get_db_connection() as conn:
         if was_auto_healed:
@@ -1636,7 +1753,10 @@ async def poll_direct_source(source_id: int) -> Tuple[int, Optional[str]]:
                     health_status = 'auto_healed', last_http_status = ?, last_latency_ms = ?,
                     auto_healed_at = ?, auto_heal_count = COALESCE(auto_heal_count, 0) + 1,
                     auto_heal_reason = ?,
-                    last_article_at = CASE WHEN ? > 0 THEN ? ELSE last_article_at END,
+                    last_article_at = CASE
+                        WHEN ? IS NOT NULL AND (last_article_at IS NULL OR ? > last_article_at) THEN ?
+                        ELSE last_article_at
+                    END,
                     articles_count = (SELECT COUNT(*) FROM articles WHERE source_id = ?)
                 WHERE id = ?
                 """,
@@ -1644,7 +1764,7 @@ async def poll_direct_source(source_id: int) -> Tuple[int, Optional[str]]:
                     now_iso, now_iso, new_etag, new_last_mod,
                     http_status, latency_ms,
                     now_iso, auto_heal_reason,
-                    inserted, now_iso,
+                    effective_last_art, effective_last_art, effective_last_art,
                     source_id, source_id,
                 ),
             )
@@ -1658,14 +1778,17 @@ async def poll_direct_source(source_id: int) -> Tuple[int, Optional[str]]:
                 SET last_polled_at = ?, last_success_at = ?, etag = ?, last_modified = ?,
                     consecutive_errors = 0, last_error = NULL,
                     health_status = 'healthy', last_http_status = ?, last_latency_ms = ?,
-                    last_article_at = CASE WHEN ? > 0 THEN ? ELSE last_article_at END,
+                    last_article_at = CASE
+                        WHEN ? IS NOT NULL AND (last_article_at IS NULL OR ? > last_article_at) THEN ?
+                        ELSE last_article_at
+                    END,
                     articles_count = (SELECT COUNT(*) FROM articles WHERE source_id = ?)
                 WHERE id = ?
                 """,
                 (
                     now_iso, now_iso, new_etag, new_last_mod,
                     http_status, latency_ms,
-                    inserted, now_iso,
+                    effective_last_art, effective_last_art, effective_last_art,
                     source_id, source_id,
                 ),
             )

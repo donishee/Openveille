@@ -335,8 +335,11 @@ export function SourcesManagerView() {
           <section className="rounded-xl border border-slate-800 bg-slate-900/75 p-4 space-y-3">
             <h2 className="text-sm font-bold text-white flex items-center gap-2">
               <Search className="h-4 w-4 text-sky-400" aria-hidden="true" />
-              Auto-Découverte Universelle de Flux RSS/Atom
+              Ajouter un site web (détection auto du flux RSS)
             </h2>
+            <p className="text-[11px] text-slate-400">
+              Tapez simplement le nom du site (ex : <code className="text-sky-300">addisstandard.com</code>, <code className="text-sky-300">dawan.africa</code> ou <code className="text-sky-300">lanation.dj</code>) — <em>Feed</em> et <em>RSS</em> désignent la même chose. Si Cloudflare bloque le flux direct, un relais RSS de secours est proposé automatiquement.
+            </p>
             <form
               className="flex gap-2"
               onSubmit={(e) => {
@@ -348,7 +351,7 @@ export function SourcesManagerView() {
                 required
                 value={discUrl}
                 onChange={(e) => setDiscUrl(e.target.value)}
-                placeholder="https://addisstandard.com ou https://www.lanation.dj"
+                placeholder="addisstandard.com ou lanation.dj (sans https:// obligatoire)"
                 className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100"
               />
               <button
@@ -385,7 +388,18 @@ export function SourcesManagerView() {
                   discoverMut.data.discovered_feeds.map((f) => (
                     <div key={f.feed_url} className="flex items-center justify-between gap-2 border-b border-slate-800 pb-2 last:border-0">
                       <div className="min-w-0">
-                        <div className="text-xs font-bold text-slate-100">{f.name}</div>
+                        <div className="text-xs font-bold text-slate-100 flex items-center gap-1.5 flex-wrap">
+                          <span>{f.name}</span>
+                          <span
+                            className={`rounded px-1.5 py-0.2 text-[10px] font-semibold ${
+                              f.type === "google_news_mirror"
+                                ? "bg-amber-500/20 text-amber-300"
+                                : "bg-emerald-500/20 text-emerald-300"
+                            }`}
+                          >
+                            {f.type === "google_news_mirror" ? "Relais anti-Cloudflare" : f.type.toUpperCase()}
+                          </span>
+                        </div>
                         <div className="text-[10px] text-slate-400 truncate">{f.feed_url}</div>
                         <div className="text-[10px] text-emerald-400">{f.entries_count} articles détectés</div>
                       </div>

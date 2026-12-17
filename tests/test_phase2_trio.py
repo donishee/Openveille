@@ -325,3 +325,99 @@ def test_t21_sovereign_nllb_chunking_cache_two_speed_quality_gate_and_somali(cli
     assert st["provider"] == "local_nllb"
     assert st["completed"] >= 1
     assert st["cache_entries"] >= 1
+
+
+@pytest.mark.asyncio
+async def test_smart_rss_discovery_weekly_window_and_html_auto_heal(isolated_env, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from email.utils import format_datetime
+    from app.collector import poll_direct_source
+    from app.feed_engine import discover_feeds
+
+    async def _allow_all(url: str) -> str:
+        return url
+
+    monkeypatch.setattr("app.core.security.validate_external_url", _allow_all)
+
+    # 1. Source directe hebdomadaire (article vieux de 5 jours) -> ingérée (fenêtre 14j, plus coupée à 48h)
+    five_days_ago = format_datetime(datetime.now(timezone.utc) - timedelta(days=5))
+    rss_weekly = f"""<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0"><channel><title>Weekly Horn</title>
+      <item>
+        <title>Port of Djibouti weekly logistics report</title>
+        <link>https://weekly-horn.example.org/report-1</link>
+        <pubDate>{five_days_ago}</pubDate>
+        <description>Weekly trade update for Djibouti and Addis Ababa.</description>
+      </item>
+    </channel></rss>"""
+
+    with get_db_connection() as conn:
+        sid_w = conn.execute(
+            """
+            INSERT INTO sources (name, feed_url, site_url, category, source_type, is_active)
+            VALUES ('Weekly Horn', 'https://weekly-horn.example.org/feed/', 'https://weekly-horn.example.org/', 'Djibouti', 'presse_indep', 1)
+            """
+        ).lastrowid
+        sid_html = conn.execute(
+            """
+            INSERT INTO sources (name, feed_url, site_url, category, source_type, is_active)
+            VALUES ('Moved Feed Media', 'https://moved-media.example.org/feed/', 'https://moved-media.example.org/', 'Somalie', 'presse_indep', 1)
+            """
+        ).lastrowid
+        conn.commit()
+
+    recent_pub = format_datetime(datetime.now(timezone.utc) - timedelta(hours=3))
+    rss_moved = f"""<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0"><channel><title>Moved Media</title>
+      <item>
+        <title>Somalia regional security conference opens</title>
+        <link>https://moved-media.example.org/news-1</link>
+        <pubDate>{recent_pub}</pubDate>
+        <description>Regional summit details.</description>
+      </item>
+    </channel></rss>"""
+
+    with respx.mock(assert_all_called=False) as mock:
+        mock.get("https://weekly-horn.example.org/feed/").mock(return_value=httpx.Response(200, text=rss_weekly))
+        mock.get("https://weekly-horn.example.org/report-1").mock(return_value=httpx.Response(200, text="<p>Report body</p>"))
+        cnt_w, err_w = await poll_direct_source(sid_w)
+        assert err_w is None
+        assert cnt_w == 1
+
+        # 2. Réponse HTML 200 sur ancien /feed/ -> auto-réparation permanente via <link rel="alternate"> !
+        mock.get("https://moved-media.example.org/feed/").mock(
+            return_value=httpx.Response(200, text="<!DOCTYPE html><html><head><title>Moved</title></head><body>Not RSS</body></html>")
+        )
+        mock.get("https://moved-media.example.org/").mock(
+            return_value=httpx.Response(
+                200,
+                text='<html><head><link rel="alternate" type="application/rss+xml" href="/rss.xml" title="Moved"/></head></html>',
+            )
+        )
+        mock.get("https://moved-media.example.org/rss.xml").mock(return_value=httpx.Response(200, text=rss_moved))
+        mock.get("https://moved-media.example.org/news-1").mock(return_value=httpx.Response(200, text="<p>Summit body</p>"))
+
+        cnt_m, err_m = await poll_direct_source(sid_html)
+        assert err_m is None
+        assert cnt_m == 1
+        with get_db_connection() as conn:
+            repaired_url = conn.execute("SELECT feed_url FROM sources WHERE id = ?", (sid_html,)).fetchone()["feed_url"]
+        assert repaired_url == "https://moved-media.example.org/rss.xml"
+
+        # 3. discover_feeds("cf-blocked.example.org") sans https:// bloqué Cloudflare 403 -> propose secours Google News
+        mock.get("https://cf-blocked.example.org").mock(return_value=httpx.Response(403, text="Just a moment..."))
+        mock.get("https://cf-blocked.example.org/feed/").mock(return_value=httpx.Response(403, text="Just a moment..."))
+        mock.get("https://cf-blocked.example.org/rss.xml").mock(return_value=httpx.Response(403, text="Just a moment..."))
+        mock.get("https://cf-blocked.example.org/index.php/feed/").mock(return_value=httpx.Response(403, text="Just a moment..."))
+        mock.get("https://cf-blocked.example.org/feed").mock(return_value=httpx.Response(403, text="Just a moment..."))
+        mock.get("https://cf-blocked.example.org/rss").mock(return_value=httpx.Response(403, text="Just a moment..."))
+        mock.get("https://cf-blocked.example.org/atom.xml").mock(return_value=httpx.Response(403, text="Just a moment..."))
+        mock.get("https://cf-blocked.example.org/feed/en").mock(return_value=httpx.Response(403, text="Just a moment..."))
+        mock.get("https://cf-blocked.example.org/?feed=rss2").mock(return_value=httpx.Response(403, text="Just a moment..."))
+        mock.get("https://news.google.com/rss/search?q=site%3Acf-blocked.example.org&hl=en-US&gl=US&ceid=US:en").mock(
+            return_value=httpx.Response(200, text=rss_moved)
+        )
+        disc = await discover_feeds("cf-blocked.example.org")
+        assert disc["success"] is True
+        assert disc["discovered_feeds"][0]["type"] == "google_news_mirror"
+        assert "site%3Acf-blocked.example.org" in disc["discovered_feeds"][0]["feed_url"]

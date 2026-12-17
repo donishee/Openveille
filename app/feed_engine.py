@@ -145,28 +145,28 @@ CURATED_SOURCES_CATALOG: List[Dict[str, Any]] = [
         "category": "Presse Régionale",
         "region": "Somalie",
         "color": "#10b981",
-        "source_type": "officiel",
-        "feed_url": "https://sonna.so/en/feed/",
-        "site_url": "https://sonna.so/en/",
-        "description": "Agence nationale de presse somalienne (Mogadiscio) en anglais.",
+        "source_type": "web_feed",
+        "feed_url": "https://sonna.so/en",
+        "site_url": "https://sonna.so/en",
+        "description": "Agence nationale de presse somalienne (Mogadiscio) en anglais (Web Feed direct).",
     },
     {
         "name": "SONNA (Somali)",
         "category": "Presse Régionale",
         "region": "Somalie",
         "color": "#10b981",
-        "source_type": "officiel",
-        "feed_url": "https://sonna.so/so/feed/",
-        "site_url": "https://sonna.so/so/",
-        "description": "Agence nationale de presse somalienne en somali.",
+        "source_type": "web_feed",
+        "feed_url": "https://sonna.so/so",
+        "site_url": "https://sonna.so/so",
+        "description": "Agence nationale de presse somalienne en somali (Web Feed direct).",
     },
     {
         "name": "Garowe Online (English)",
         "category": "Presse Régionale",
         "region": "Somalie",
         "color": "#10b981",
-        "feed_url": "https://garoweonline.com/en/feed",
-        "site_url": "https://garoweonline.com",
+        "feed_url": "https://www.garoweonline.com/feed/en",
+        "site_url": "https://www.garoweonline.com/en",
         "description": "Actualité somalienne et du Puntland, analyses politiques et sécuritaires.",
     },
     {
@@ -174,8 +174,8 @@ CURATED_SOURCES_CATALOG: List[Dict[str, Any]] = [
         "category": "Presse Régionale",
         "region": "Somalie",
         "color": "#059669",
-        "feed_url": "https://garoweonline.com/so/rss/feeds",
-        "site_url": "https://garoweonline.com/so/",
+        "feed_url": "https://www.garoweonline.com/feed/so",
+        "site_url": "https://www.garoweonline.com/so",
         "description": "Édition en langue somalie de Garowe Online.",
     },
     {
@@ -201,9 +201,9 @@ CURATED_SOURCES_CATALOG: List[Dict[str, Any]] = [
         "category": "Presse Régionale",
         "region": "Somalie",
         "color": "#065f46",
-        "feed_url": "https://dawan.africa/feed/",
-        "site_url": "https://dawan.africa/",
-        "description": "Média francophone sur la Corne de l'Afrique et la Somalie.",
+        "feed_url": "https://www.dawan.africa/rss.xml",
+        "site_url": "https://www.dawan.africa/",
+        "description": "Média sur la Corne de l'Afrique, Djibouti et la Somalie.",
     },
     {
         "name": "The Eastleigh Voice",
@@ -329,17 +329,18 @@ CURATED_SOURCES_CATALOG: List[Dict[str, Any]] = [
         "category": "Sécurité & Menaces",
         "region": "Terrorisme",
         "color": "#7f1d1d",
-        "feed_url": "https://ctc.westpoint.edu/feed/",
+        "source_type": "web_feed",
+        "feed_url": "https://ctc.westpoint.edu/",
         "site_url": "https://ctc.westpoint.edu/",
-        "description": "Publication mensuelle du Combating Terrorism Center de West Point.",
+        "description": "Publication mensuelle du Combating Terrorism Center de West Point (Web Feed).",
     },
     {
         "name": "Centre d'Analyse du Terrorisme (CAT)",
         "category": "Sécurité & Menaces",
         "region": "Terrorisme",
         "color": "#dc2626",
-        "feed_url": "https://cat-int.org/feed/",
-        "site_url": "https://cat-int.org/",
+        "feed_url": "https://www.cat-int.org/index.php/feed/",
+        "site_url": "https://www.cat-int.org/",
         "description": "Think tank français d'analyse de la menace terroriste.",
     },
     {
@@ -356,9 +357,10 @@ CURATED_SOURCES_CATALOG: List[Dict[str, Any]] = [
         "category": "Sécurité & Menaces",
         "region": "Terrorisme",
         "color": "#991b1b",
-        "feed_url": "https://icct.nl/feed/",
+        "source_type": "web_feed",
+        "feed_url": "https://icct.nl/",
         "site_url": "https://icct.nl/",
-        "description": "Centre d'expertise sur la lutte antiterroriste (La Haye).",
+        "description": "Centre d'expertise sur la lutte antiterroriste (La Haye — Web Feed).",
     },
     # --- PÔLE TELEGRAM OSINT & TERRAIN ---
     {
@@ -472,8 +474,15 @@ def _parse_html_for_feeds(body_text: str, final_url: str) -> Tuple[str, str, Lis
         mime = str(link_tag.get("type", "")).lower()
         href = str(link_tag.get("href", "")).strip()
         title = str(link_tag.get("title", "")).strip() or site_title
-        # Exclure wp-json / oembed JSON : ne garder que RSS / Atom / XML feed
-        if href and any(m in mime for m in ("rss", "atom", "application/xml", "text/xml")):
+        # Exclure wp-json / oembed / flux commentaires : ne garder que les vrais flux d'articles RSS / Atom
+        href_l = href.lower()
+        if (
+            href
+            and "oembed" not in mime
+            and "wp-json" not in href_l
+            and "/comments/feed" not in href_l
+            and any(m in mime for m in ("rss", "atom", "application/xml", "text/xml"))
+        ):
             full_href = urllib.parse.urljoin(final_url, href)
             if sanitize_safe_href(full_href) != "#":
                 candidates.append((title, full_href, mime))
@@ -481,65 +490,105 @@ def _parse_html_for_feeds(body_text: str, final_url: str) -> Tuple[str, str, Lis
     return site_title[:160], favicon_url, candidates[:8]
 
 
+async def _build_google_news_mirror_feed(domain: str, site_title: str) -> Dict[str, Any] | None:
+    """Construit un flux RSS de secours Google News `site:<domaine>` lorsque Cloudflare bloque le site direct."""
+    clean_dom = (domain or "").lower().removeprefix("www.").strip()
+    if not clean_dom or "google.com" in clean_dom or "t.me" in clean_dom or "youtube.com" in clean_dom:
+        return None
+    q = urllib.parse.quote(f"site:{clean_dom}")
+    gn_url = f"https://news.google.com/rss/search?q={q}&hl=en-US&gl=US&ceid=US:en"
+    try:
+        r = await safe_fetch(gn_url, timeout=10.0)
+        if r.status_code != 200:
+            return None
+        parsed = await asyncio.to_thread(feedparser.parse, r.text)
+        if not parsed.entries:
+            return None
+        label = site_title or clean_dom
+        return {
+            "name": f"{label} (RSS Secours Google News)",
+            "feed_url": gn_url,
+            "type": "google_news_mirror",
+            "description": f"Flux RSS de contournement Cloudflare via Google News pour {clean_dom}.",
+            "entries_count": len(parsed.entries),
+            "sample_articles": _extract_sample_articles(parsed, limit=5),
+        }
+    except Exception:
+        return None
+
+
 async def discover_feeds(raw_url: str) -> Dict[str, Any]:
     """
-    Découvre automatiquement les flux RSS/Atom d'une URL via `safe_fetch` (Anti-SSRF + TLS).
-    Si aucun flux RSS n'existe, indique `web_feed_available=True` pour proposer le mode Web Feed.
+    Découvre automatiquement les flux RSS/Atom d'un nom de domaine ou URL (ex: `addisstandard.com`).
+    - Teste le flux direct, les balises <link rel="alternate">, et les chemins RSS usuels (avec curl_cffi anti-Cloudflare).
+    - Si le site est bloqué par Cloudflare (403/520) ou sans RSS, propose automatiquement un flux RSS de secours
+      Google News (`site:domaine`) ET/OU le mode Web Feed (site sans RSS).
     """
     target_url = (raw_url or "").strip()
     if not target_url:
-        return {"success": False, "site_url": "", "message": "URL manquante."}
+        return {"success": False, "site_url": "", "message": "URL ou nom de site manquant."}
     if not target_url.startswith(("http://", "https://")):
         target_url = "https://" + target_url
 
+    parsed_in = urllib.parse.urlparse(target_url)
+    in_domain = (parsed_in.netloc or "").lower().removeprefix("www.")
     headers = {
         "Accept": "text/html,application/xhtml+xml,application/xml,application/rss+xml,application/atom+xml;q=0.9,*/*;q=0.8",
         "Accept-Language": "fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7",
     }
 
+    resp = None
+    fetch_err: str | None = None
     try:
         resp = await safe_fetch(target_url, headers=headers, timeout=12.0, use_curl_fallback=True)
     except (SSRFError, PayloadTooLargeError) as exc:
         return {"success": False, "site_url": target_url, "message": f"Adresse refusée : {exc}"}
     except Exception as exc:
-        logger.error(f"Échec auto-discovery sur {target_url} : {exc}")
-        return {"success": False, "site_url": target_url, "message": f"Impossible d'interroger le site : {exc}"}
+        fetch_err = str(exc)
+        logger.warning(f"Accès direct impossible sur {target_url} ({exc}), tentative secours Google News...")
 
-    final_url = resp.url
-    content_type = resp.content_type.lower()
-    body_text = resp.text
+    final_url = resp.url if resp else target_url
+    content_type = (resp.content_type if resp else "").lower()
+    body_text = resp.text if resp else ""
+    final_domain = (urllib.parse.urlparse(final_url).netloc or in_domain).lower().removeprefix("www.")
+    favicon_fallback = f"https://www.google.com/s2/favicons?domain={final_domain}&sz=64"
 
-    # CAS 1 : URL directement XML/RSS/Atom
-    is_direct_feed = any(t in content_type for t in ("rss", "atom", "xml")) or body_text.lstrip().startswith(
-        ("<?xml", "<rss", "<feed")
-    )
-    if is_direct_feed:
-        parsed = await asyncio.to_thread(feedparser.parse, body_text)
-        if parsed.entries or parsed.feed.get("title"):
-            feed_title = parsed.feed.get("title") or urllib.parse.urlparse(final_url).netloc
-            site_link = sanitize_safe_href(parsed.feed.get("link") or final_url)
-            if site_link == "#":
-                site_link = final_url
-            domain = urllib.parse.urlparse(site_link).netloc
-            return {
-                "success": True,
-                "site_url": site_link,
-                "site_title": feed_title,
-                "favicon_url": f"https://www.google.com/s2/favicons?domain={domain}&sz=64",
-                "discovered_feeds": [
-                    {
-                        "name": feed_title,
-                        "feed_url": final_url,
-                        "type": "atom" if "atom" in content_type else "rss",
-                        "description": parsed.feed.get("description", ""),
-                        "entries_count": len(parsed.entries),
-                        "sample_articles": _extract_sample_articles(parsed, limit=5),
-                    }
-                ],
-            }
+    # CAS 1 : URL directement XML/RSS/Atom (HTTP 200)
+    if resp and resp.status_code == 200:
+        is_direct_feed = any(t in content_type for t in ("rss", "atom", "xml")) or body_text.lstrip().startswith(
+            ("<?xml", "<rss", "<feed")
+        )
+        if is_direct_feed:
+            parsed = await asyncio.to_thread(feedparser.parse, body_text)
+            if parsed.entries or parsed.feed.get("title"):
+                feed_title = parsed.feed.get("title") or final_domain
+                site_link = sanitize_safe_href(parsed.feed.get("link") or final_url)
+                if site_link == "#":
+                    site_link = final_url
+                domain = urllib.parse.urlparse(site_link).netloc or final_domain
+                return {
+                    "success": True,
+                    "site_url": site_link,
+                    "site_title": feed_title,
+                    "favicon_url": f"https://www.google.com/s2/favicons?domain={domain}&sz=64",
+                    "discovered_feeds": [
+                        {
+                            "name": feed_title,
+                            "feed_url": final_url,
+                            "type": "atom" if "atom" in content_type else "rss",
+                            "description": parsed.feed.get("description", ""),
+                            "entries_count": len(parsed.entries),
+                            "sample_articles": _extract_sample_articles(parsed, limit=5),
+                        }
+                    ],
+                }
 
-    # CAS 2 : Page HTML -> balises <link rel="alternate">
-    site_title, favicon_url, candidate_links = await asyncio.to_thread(_parse_html_for_feeds, body_text, final_url)
+    # CAS 2 : Page HTML 200 -> balises <link rel="alternate">
+    site_title = final_domain
+    favicon_url = favicon_fallback
+    candidate_links: List[Tuple[str, str, str]] = []
+    if resp and resp.status_code == 200 and body_text:
+        site_title, favicon_url, candidate_links = await asyncio.to_thread(_parse_html_for_feeds, body_text, final_url)
 
     discovered_feeds: List[Dict[str, Any]] = []
     seen_urls = set()
@@ -549,10 +598,10 @@ async def discover_feeds(raw_url: str) -> Dict[str, Any]:
             continue
         seen_urls.add(f_url)
         try:
-            f_resp = await safe_fetch(f_url, headers=headers, timeout=10.0)
+            f_resp = await safe_fetch(f_url, headers=headers, timeout=10.0, use_curl_fallback=True)
             if f_resp.status_code == 200:
                 parsed = await asyncio.to_thread(feedparser.parse, f_resp.text)
-                if parsed.entries or parsed.feed.get("title"):
+                if parsed.entries:
                     discovered_feeds.append({
                         "name": parsed.feed.get("title") or title or site_title,
                         "feed_url": f_resp.url,
@@ -564,20 +613,20 @@ async def discover_feeds(raw_url: str) -> Dict[str, Any]:
         except Exception as exc:
             logger.debug(f"Validation flux ignorée pour {f_url}: {exc}")
 
-    # CAS 3 : Fallback heuristique (sans double fetch)
-    if not discovered_feeds:
+    # CAS 3 : Fallback heuristique chemins RSS usuels (avec curl_cffi anti-Cloudflare)
+    if not discovered_feeds and not fetch_err:
         parsed_root = urllib.parse.urlparse(final_url)
         base_root = f"{parsed_root.scheme}://{parsed_root.netloc}"
-        for path in ("/feed/", "/feed", "/rss", "/rss.xml", "/atom.xml", "/?feed=rss2"):
+        for path in ("/feed/", "/rss.xml", "/index.php/feed/", "/feed", "/rss", "/atom.xml", "/feed/en", "/?feed=rss2"):
             probe_url = urllib.parse.urljoin(base_root, path)
             if probe_url in seen_urls:
                 continue
             seen_urls.add(probe_url)
             try:
-                p_resp = await safe_fetch(probe_url, headers=headers, timeout=8.0)
+                p_resp = await safe_fetch(probe_url, headers=headers, timeout=8.0, use_curl_fallback=True)
                 if p_resp.status_code == 200:
                     parsed = await asyncio.to_thread(feedparser.parse, p_resp.text)
-                    if parsed.entries or parsed.feed.get("title"):
+                    if parsed.entries:
                         discovered_feeds.append({
                             "name": parsed.feed.get("title") or site_title,
                             "feed_url": p_resp.url,
@@ -590,12 +639,19 @@ async def discover_feeds(raw_url: str) -> Dict[str, Any]:
             except Exception:
                 continue
 
+    # CAS 4 : Si Cloudflare bloque (403/520) ou aucun RSS direct trouvé -> proposer automatiquement Google News `site:`
+    if not discovered_feeds and final_domain:
+        gn_mirror = await _build_google_news_mirror_feed(final_domain, site_title)
+        if gn_mirror:
+            discovered_feeds.append(gn_mirror)
+
     if discovered_feeds:
         return {
             "success": True,
             "site_url": final_url,
             "site_title": site_title,
             "favicon_url": favicon_url,
+            "web_feed_available": bool(resp and resp.status_code == 200),
             "discovered_feeds": discovered_feeds,
         }
 
@@ -605,7 +661,10 @@ async def discover_feeds(raw_url: str) -> Dict[str, Any]:
         "site_title": site_title,
         "favicon_url": favicon_url,
         "web_feed_available": True,
-        "message": "Aucun flux RSS/Atom détecté. Vous pouvez néanmoins surveiller cette page en mode Web Feed (site sans RSS).",
+        "message": (
+            f"Aucun flux RSS direct détecté ({fetch_err or f'HTTP {resp.status_code}' if resp else 'site protégé'}). "
+            "Vous pouvez surveiller cette page en mode Web Feed (site sans RSS)."
+        ),
     }
 
 

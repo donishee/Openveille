@@ -1154,6 +1154,47 @@ def _seed_defaults(cursor: sqlite3.Cursor) -> None:
             )
 
 
+def _repair_outdated_catalog_sources(cursor: sqlite3.Cursor) -> None:
+    """
+    Répare de façon strictement idempotente les URLs RSS obsolètes (404 ou pages HTML sans RSS)
+    détectées sur des sources régionales du catalogue, sans risque de collision UNIQUE.
+    """
+    repairs = [
+        # (old_feed_url, new_feed_url, new_site_url, new_source_type_or_None)
+        ("https://cat-int.org/feed/", "https://www.cat-int.org/index.php/feed/", "https://www.cat-int.org/", None),
+        ("https://dawan.africa/feed/", "https://www.dawan.africa/rss.xml", "https://www.dawan.africa/", None),
+        ("https://garoweonline.com/en/feed", "https://www.garoweonline.com/feed/en", "https://www.garoweonline.com/en", None),
+        ("https://garoweonline.com/so/rss/feeds", "https://www.garoweonline.com/feed/so", "https://www.garoweonline.com/so", None),
+        ("https://sonna.so/en/feed/", "https://sonna.so/en", "https://sonna.so/en", "web_feed"),
+        ("https://sonna.so/so/feed/", "https://sonna.so/so", "https://sonna.so/so", "web_feed"),
+        ("https://icct.nl/feed/", "https://icct.nl/", "https://icct.nl/", "web_feed"),
+        ("https://ctc.westpoint.edu/feed/", "https://ctc.westpoint.edu/", "https://ctc.westpoint.edu/", "web_feed"),
+    ]
+    for old_url, new_url, new_site, new_type in repairs:
+        if new_type:
+            cursor.execute(
+                """
+                UPDATE sources
+                SET feed_url = ?, site_url = ?, source_type = ?,
+                    etag = NULL, last_modified = NULL, consecutive_errors = 0, last_error = NULL
+                WHERE feed_url = ?
+                  AND NOT EXISTS (SELECT 1 FROM sources WHERE feed_url = ?)
+                """,
+                (new_url, new_site, new_type, old_url, new_url),
+            )
+        else:
+            cursor.execute(
+                """
+                UPDATE sources
+                SET feed_url = ?, site_url = ?,
+                    etag = NULL, last_modified = NULL, consecutive_errors = 0, last_error = NULL
+                WHERE feed_url = ?
+                  AND NOT EXISTS (SELECT 1 FROM sources WHERE feed_url = ?)
+                """,
+                (new_url, new_site, old_url, new_url),
+            )
+
+
 def init_db() -> None:
     """Initialise SQLite WAL, crée le schéma, applique les migrations versionnées et amorce les données."""
     settings = get_settings()
@@ -1171,6 +1212,7 @@ def init_db() -> None:
         _setup_fts5(cursor, force_rebuild=False)
         _seed_defaults(cursor)
         _run_versioned_migrations(cursor)
+        _repair_outdated_catalog_sources(cursor)
         conn.commit()
 
     logger.info(f"Base de données OpenVeille V6 prête ({settings.database_path}, schema v{SCHEMA_VERSION}).")
