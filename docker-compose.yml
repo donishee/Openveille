@@ -23,6 +23,7 @@ services:
       - BULLETINS_DIR=/data/bulletins
       - EVIDENCE_DIR=/data/evidence
       - VIDEOS_DIR=/data/videos
+      - VERIFY_DIR=/data/verify_media
       - PYTHONUNBUFFERED=1
     security_opt:
       - no-new-privileges:true

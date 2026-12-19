@@ -21,8 +21,8 @@ from app.services.video_archiver import _run_download_job_sync
 def test_v8_schema_version_10_and_video_status(client, isolated_env):
     with get_db_connection() as conn:
         ver = conn.execute("PRAGMA user_version").fetchone()[0]
-    assert SCHEMA_VERSION == 10
-    assert ver == 10
+    assert SCHEMA_VERSION >= 10
+    assert ver == SCHEMA_VERSION
 
     r = client.get("/api/videos/status")
     assert r.status_code == 200

@@ -1,4 +1,4 @@
-# OpenVeille V8.0 — Suite OSINT XXL, Pack Cyber SDAT & Capture Vidéo HD Probatoire
+# OpenVeille V8.1 — Vérification Image & Vidéo Inversée, Suite OSINT XXL & Pack Cyber SDAT
 
 > Plateforme souveraine 100 % CPU de veille stratégique, OSINT multilingue, Cyber Threat Intelligence (CTI), forensique probatoire, analyse assistée par IA hybride et production de Revues de Presse SDAT — Djibouti, Corne de l'Afrique, Mer Rouge & Péninsule Arabique.
 
@@ -6,10 +6,10 @@
 
 ## Démarrage rapide — Tour Windows avec Docker Desktop (Recommandé, 0 config)
 
-Aucune installation de Python ni de Node.js requise sur Windows : Docker construit et démarre toute la plateforme V7.0 (Backend + Interface React + Persistance `./data` et `./backups`) en **une seule commande**.
+Aucune installation de Python ni de Node.js requise sur Windows : Docker construit et démarre toute la plateforme V8.1 (Backend + Interface React + Persistance `./data` et `./backups`) en **une seule commande**, sans aucune clé API obligatoire.
 
 ```bash
-# 1. Récupérer le projet (branche active V7.0)
+# 1. Récupérer le projet (branche active V8.1)
 git clone -b feature/openveille-v6 https://github.com/donishee/Openveille.git
 cd Openveille
 
@@ -61,11 +61,19 @@ docker compose up -d --build
 
 ---
 
+## Fonctionnalités majeures — Version 8.1 (« Poste Autonome Vérif Image / Vidéo » — 0 clé API)
+
+- **Vérification Chronologique & Recherche Inversée Image / Vidéo Autonome** (`Onglet Cyber & OSINT` → **`Vérif Image / Vidéo`**, totalement indépendant des dépêches) :
+  - Collez **n'importe quel lien** (Facebook, TikTok, YouTube, X/Twitter, Instagram, Telegram, ou image directe) **ou déposez un fichier local** (JPG/PNG/WebP/MP4/MOV/WebM reçu par WhatsApp ou Telegram).
+  - **Vidéo inversée automatique (méthode InVID / AFP)** : téléchargement HD via `yt-dlp` + `curl_cffi`, extraction automatique des **plans clés (keyframes) par détection de changement de scène FFmpeg**, et recherche inversée en 1 clic sur n'importe quel plan clé.
+  - **Recherche inversée multi-moteurs 100 % sans clé API** (`PicImageSearch`) : **TinEye** trié par date d'indexation croissante (*1ère apparition exacte sur le web*), **Yandex Images** (lieux, visages, architectures, jusqu'à 200 correspondances), **Google Lens pré-chargé** (ouverture en 1 clic sans copier-coller) et **Baidu**.
+  - **Forensique locale & Anti-Tromperie** : carte de chaleur **ELA** (*Error Level Analysis* — détection de photomontage/copier-coller), détection de **retournement miroir** (`dHash 64-bit` normal + inversé contre votre historique local), scan des marqueurs **C2PA / IA** (Midjourney, DALL-E, Sora, Stable Diffusion), métadonnées cachées **EXIF / GPS** et conteneur vidéo **`ffmpeg`** (`creation_time`, encodeur, GPS ISO-6709), **Verdict Chronologique** automatique et **Rapport A4 imprimable (SHA-256)**.
+
 ## Fonctionnalités majeures — Version 8.0 (« Suite OSINT XXL & Capture Vidéo HD »)
 
 - **Capture & Archivage Vidéo HD Probatoire** (`yt-dlp` + impersonation Chrome `curl_cffi` + `ffmpeg`) : collez un lien **Facebook, TikTok (sans filigrane), YouTube, X/Twitter, Instagram, Telegram** (+1 800 sites), aperçu qualité/résolution, téléchargement meilleure qualité MP4 ou Audio MP3 192k, lecteur intégré, téléchargement sur poste, **empreinte SHA-256**, vérification d'intégrité et **Certificat A4 imprimable** (persisté dans `./data/videos`).
 - **Enrichisseur Technique IOC 1-Clic** : sur n'importe quel domaine, IPv4, hash, CVE ou wallet crypto — DNS passif (DoH), RDAP/WHOIS (âge du domaine anti-phishing), ASN/pays, **MalwareBazaar / URLhaus** (Abuse.ch), solde BTC public et score de risque 0–100 (cache 24 h).
-- **Flux Menaces Temps Réel** : synchronisation automatique **Ransomware.live** (alertes automatiques sur les victimes Afrique de l'Est / Corne / Mer Rouge) & **URLhaus**.
+- **Flux Menaces Temps Réel** : synchronisation automatique sans clé API **Ransomware.live** (alertes automatiques sur les victimes Afrique de l'Est / Corne / Mer Rouge), **OpenPhish** et **Abuse.ch Feodo Tracker (C2)**.
 - **Criblage Sanctions ONU 100 % Offline** : synchronisation locale de la Liste Consolidée officielle du Conseil de Sécurité de l'ONU (XML via `defusedxml`), recherche hors-ligne et criblage automatique de toutes vos **Cibles SDAT**.
 - **Atelier Pivot OSINT & Google Dorks SDAT** : croisement en 1 saisie (Nom, Domaine, IP, Email, `@pseudo`, `+253`, Hash, Crypto) sur toute la base interne + **Wayback Machine** + Google Dorks & liens pivots prêts à cliquer.
 - **Forensique Étendu & Corrélation Multi-Affaires** : inspection locale **Word (`.docx`) & Excel (`.xlsx`)** (en plus d'EXIF & PDF), capture du **HTML brut** dans les scellés probatoires, **Calculateur Solaire de Chronolocalisation 100 % offline** (vérification des ombres) et détection des **IOC / Cibles partagés entre plusieurs Dossiers**.
@@ -116,7 +124,7 @@ npm run dev
 ### Tests automatisés & qualité
 
 ```bash
-# Backend (76 tests : sécurité SSRF/XSS/CORS, SQLite/FTS5, OSINT, Bulletin, Pack Cyber V7, parité OpenAPI)
+# Backend (84 tests : sécurité SSRF/XSS/CORS, SQLite/FTS5, OSINT, Bulletin, Pack Cyber V7, Suite OSINT V8.0, Vérif Média V8.1, parité OpenAPI)
 uv run --python 3.12 pytest -v tests/
 
 # Frontend (TypeScript strict + Vitest + Build production)

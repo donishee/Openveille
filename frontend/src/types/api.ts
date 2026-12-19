@@ -1211,3 +1211,106 @@ export interface SolarChronoResponse {
   is_daylight: boolean;
   verdict: string;
 }
+
+// === V8.1 POSTE AUTONOME DE VÉRIFICATION MÉDIA (IMAGE & VIDÉO INVERSÉE) ===
+
+export interface VideoKeyframeItem {
+  index: number;
+  filename: string;
+  width: number;
+  height: number;
+  approx_sec: number | null;
+  dhash_hex: string;
+  local_match?: {
+    fingerprint_id: number;
+    article_id?: number | null;
+    title: string;
+    source: string;
+    url: string;
+    published_at: string;
+    distance: number;
+    mirrored?: boolean;
+  } | null;
+}
+
+export interface ReverseSearchFrameResult {
+  blocked_by_sovereign_mode: boolean;
+  searched_at: string;
+  earliest_web_date: string;
+  earliest_web_source: string;
+  tineye: {
+    status: string;
+    count: number;
+    search_url: string;
+    items: Array<{ crawl_date: string; domain: string; url: string; title: string; size: string }>;
+  };
+  yandex: {
+    status: string;
+    count: number;
+    total_raw?: number;
+    search_url: string;
+    items: Array<{ title: string; url: string; domain: string; size: string; inferred_date: string }>;
+  };
+  google_lens: {
+    status: string;
+    count: number;
+    search_url: string;
+    items: Array<{ title: string; url: string; domain: string; inferred_date: string }>;
+  };
+  baidu: {
+    status: string;
+    count: number;
+    search_url: string;
+    items: Array<{ title: string; url: string; domain: string }>;
+  };
+  manual_links: {
+    tineye: string;
+    yandex: string;
+    google_lens: string;
+    bing: string;
+  };
+}
+
+export interface MediaVerificationSummary {
+  id: number;
+  verify_code: string;
+  media_type: "image" | "video" | string;
+  input_mode: "url" | "upload" | string;
+  source_url: string;
+  title: string;
+  platform: string;
+  uploader: string;
+  upload_date: string;
+  main_asset: string;
+  ela_asset: string;
+  sha256: string;
+  file_size_bytes: number;
+  earliest_date_found: string;
+  earliest_source: string;
+  verdict_level: "recycled_old" | "edited_or_ai" | "recent_or_new" | "unverified" | string;
+  verdict_text: string;
+  captured_by: string;
+  created_at: string;
+}
+
+export interface MediaVerificationDetail extends MediaVerificationSummary {
+  keyframes: VideoKeyframeItem[];
+  forensics: {
+    exif?: ExifInspectionReport;
+    c2pa?: { has_c2pa: boolean; has_ai_marker: boolean; has_editor_marker: boolean; markers: string[] };
+    local_dhash?: { dhash_hex: string; dhash_mirror_hex: string; local_match?: VideoKeyframeItem["local_match"] };
+    video_container?: {
+      creation_time: string;
+      encoder: string;
+      major_brand: string;
+      duration_sec: number | null;
+      resolution: string;
+      gps_iso6709: string;
+      anomalies: string[];
+      c2pa?: { has_c2pa: boolean; has_ai_marker: boolean; has_editor_marker: boolean; markers: string[] };
+    };
+    platform_upload_date?: string;
+    platform_view_count?: number | null;
+  };
+  reverse_results: Record<string, ReverseSearchFrameResult>;
+}

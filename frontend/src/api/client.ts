@@ -31,6 +31,8 @@ import type {
   EvidenceVerifyResponse,
   ExifInspectionReport,
   FolderItem,
+  MediaVerificationDetail,
+  MediaVerificationSummary,
   MonthlyReportPreview,
   MorningSitrepSettings,
   NotificationChannel,
@@ -735,4 +737,27 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+
+  // === V8.1 POSTE AUTONOME DE VÉRIFICATION MÉDIA (IMAGE & VIDÉO INVERSÉE) ===
+  verifyMediaUrl: (url: string, autoReverseSearch = true) =>
+    apiFetch<MediaVerificationDetail>("/api/verify/analyze-url", {
+      method: "POST",
+      body: JSON.stringify({ url, auto_reverse_search: autoReverseSearch }),
+    }),
+  verifyMediaFile: (formData: FormData) =>
+    apiFetch<MediaVerificationDetail>("/api/verify/analyze-file", {
+      method: "POST",
+      body: formData,
+    }),
+  getVerifyHistory: (limit = 40) =>
+    apiFetch<MediaVerificationSummary[]>(`/api/verify/history${buildQuery({ limit })}`),
+  getVerifyDetail: (verifyId: number) =>
+    apiFetch<MediaVerificationDetail>(`/api/verify/${verifyId}`),
+  runVerifyReverseSearch: (verifyId: number, keyframeIndex = 0) =>
+    apiFetch<MediaVerificationDetail>(`/api/verify/${verifyId}/reverse-search`, {
+      method: "POST",
+      body: JSON.stringify({ keyframe_index: keyframeIndex }),
+    }),
+  deleteVerification: (verifyId: number) =>
+    apiFetch<{ deleted: boolean; id: number }>(`/api/verify/${verifyId}`, { method: "DELETE" }),
 };

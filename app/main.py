@@ -45,6 +45,7 @@ from app.routers import (
     cyber,
     intelligence,
     keywords_theaters,
+    media_verify,
     osint_v8,
     reports,
     sources,
@@ -313,6 +314,7 @@ def create_app() -> FastAPI:
     application.include_router(audio.router)
     application.include_router(cyber.router)
     application.include_router(osint_v8.router)
+    application.include_router(media_verify.router)
 
     # 4. Montage médias locaux sanctuarisés
     os.makedirs(settings.media_dir, exist_ok=True)

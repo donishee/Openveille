@@ -21,7 +21,7 @@ from app.core.security import normalize_nato_score, sanitize_hex_color
 
 logger = logging.getLogger("openveille.db")
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 
 # Aliases de rétrocompatibilité évalués au chargement (les fonctions lisent get_settings() à chaud)
 _initial_settings = get_settings()
@@ -819,6 +819,35 @@ def _create_base_schema(cursor: sqlite3.Cursor) -> None:
         );
     """)
 
+    # V8.1 : Poste autonome de Vérification Média (Image & Vidéo inversée — TinEye/Yandex/Google Lens/Baidu + Keyframes + ELA + C2PA)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS media_verifications (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            verify_code TEXT NOT NULL UNIQUE,
+            media_type TEXT NOT NULL,
+            input_mode TEXT NOT NULL DEFAULT 'url',
+            source_url TEXT DEFAULT '',
+            title TEXT DEFAULT '',
+            platform TEXT DEFAULT '',
+            uploader TEXT DEFAULT '',
+            upload_date TEXT DEFAULT '',
+            session_dir TEXT NOT NULL,
+            main_asset TEXT DEFAULT '',
+            ela_asset TEXT DEFAULT '',
+            sha256 TEXT DEFAULT '',
+            file_size_bytes INTEGER DEFAULT 0,
+            earliest_date_found TEXT DEFAULT '',
+            earliest_source TEXT DEFAULT '',
+            verdict_level TEXT DEFAULT 'unverified',
+            verdict_text TEXT DEFAULT '',
+            keyframes_json TEXT DEFAULT '[]',
+            forensics_json TEXT DEFAULT '{}',
+            reverse_results_json TEXT DEFAULT '{}',
+            captured_by TEXT DEFAULT 'Analyste SDAT',
+            created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now'))
+        );
+    """)
+
 
 def _ensure_columns_for_legacy_dbs(cursor: sqlite3.Cursor) -> None:
     """Ajoute les colonnes introduites au fil des versions V1..V6 si la base est pré-existante."""
@@ -974,6 +1003,7 @@ def _ensure_indexes(cursor: sqlite3.Cursor) -> None:
         "CREATE INDEX IF NOT EXISTS idx_cyber_threat_feeds_pub ON cyber_threat_feeds(is_regional DESC, published_at DESC);",
         "CREATE INDEX IF NOT EXISTS idx_sanctions_name_norm ON sanctions_entries(name_norm);",
         "CREATE INDEX IF NOT EXISTS idx_sanctions_program ON sanctions_entries(program);",
+        "CREATE INDEX IF NOT EXISTS idx_media_verif_created ON media_verifications(created_at DESC);",
     ]
     for ddl in indexes:
         cursor.execute(ddl)

@@ -24,7 +24,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     MEDIA_DIR=/data/media \
     BULLETINS_DIR=/data/bulletins \
     EVIDENCE_DIR=/data/evidence \
-    VIDEOS_DIR=/data/videos
+    VIDEOS_DIR=/data/videos \
+    VERIFY_DIR=/data/verify_media
 
 # Dépendances système minimales (curl healthcheck, sqlite3 backups à chaud, DejaVu TrueType, ffmpeg capture vidéo HD)
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -51,7 +52,7 @@ COPY scripts /app/scripts
 COPY --from=frontend-builder /frontend/dist /app/frontend/dist
 
 # Création et attribution des répertoires de persistance
-RUN mkdir -p /data/media /data/media/proxy_cache /data/bulletins /data/evidence /data/videos /backups && \
+RUN mkdir -p /data/media /data/media/proxy_cache /data/bulletins /data/evidence /data/videos /data/verify_media /backups && \
     chown -R openveille:openveille /app /data /backups
 
 USER openveille

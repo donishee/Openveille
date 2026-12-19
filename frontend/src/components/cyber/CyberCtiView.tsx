@@ -15,6 +15,7 @@ import {
   Printer,
   RefreshCw,
   Scale,
+  ScanSearch,
   Search,
   Shield,
   ShieldAlert,
@@ -34,11 +35,12 @@ import type {
   PdfInspectionReport,
 } from "../../types/api";
 import { formatFullDate, formatRelativeTime, getCleanArticleUrl } from "../../utils/safe";
+import { MediaVerifyPanel } from "./MediaVerifyPanel";
 import { OsintPivotPanel, SanctionsOfflinePanel } from "./OsintPivotAndSanctionsPanel";
 import { CorrelationSubPanel, SolarChronoPanel, ThreatFeedsSubPanel } from "./SolarAndFeedsExtras";
 import { VideoArchiverPanel } from "./VideoArchiverPanel";
 
-type CyberTab = "videos" | "pivot" | "sanctions" | "radar" | "iocs" | "surface" | "evidence" | "opsec";
+type CyberTab = "verify" | "videos" | "pivot" | "sanctions" | "radar" | "iocs" | "surface" | "evidence" | "opsec";
 
 const IOC_TYPE_LABELS: Record<string, { label: string; color: string }> = {
   cve: { label: "CVE", color: "bg-rose-500/20 text-rose-200 border-rose-500/40" },
@@ -62,7 +64,7 @@ export function CyberCtiView() {
   const setOpsecState = useDeskStore((s) => s.setOpsecState);
   const qc = useQueryClient();
 
-  const [tab, setTab] = useState<CyberTab>("videos");
+  const [tab, setTab] = useState<CyberTab>("verify");
 
   // Filtres Radar CVE
   const [advSource, setAdvSource] = useState("all");
@@ -364,7 +366,7 @@ export function CyberCtiView() {
           <div>
             <h1 className="text-lg font-extrabold text-white flex items-center gap-2">
               <ShieldAlert className="h-5 w-5 text-cyan-400" aria-hidden="true" />
-              Cellule Cyber &amp; OSINT XXL — SDAT (V8.0)
+              Cellule Cyber &amp; OSINT XXL — SDAT (V8.1)
             </h1>
             <p className="text-xs text-slate-400 mt-0.5">
               Plateforme souveraine 100 % CPU : Capture Vidéo HD probatoire, Pivot &amp; Dorks, Sanctions ONU offline, Enrichisseur IOC (STIX/MISP), Radar CVE/Ransomware, Forensique EXIF/PDF/Office &amp; OPSEC.
@@ -483,6 +485,7 @@ export function CyberCtiView() {
         <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-800 pb-2.5">
           {(
             [
+              { id: "verify", label: "Vérif Image / Vidéo", icon: ScanSearch },
               { id: "videos", label: "Capture Vidéo HD", icon: Film },
               { id: "pivot", label: "Pivot & Dorks OSINT", icon: Compass },
               { id: "sanctions", label: "Sanctions ONU", icon: Scale },
@@ -509,6 +512,7 @@ export function CyberCtiView() {
           ))}
         </div>
 
+        {tab === "verify" && <MediaVerifyPanel />}
         {tab === "videos" && <VideoArchiverPanel />}
         {tab === "pivot" && <OsintPivotPanel />}
         {tab === "sanctions" && <SanctionsOfflinePanel />}
