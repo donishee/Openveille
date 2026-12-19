@@ -60,6 +60,8 @@ import type {
   VideoArchiverStatus,
   VideoProbeResponse,
   VideoVerifyResponse,
+  VerifySealResponse,
+  WeatherChronoResponse,
 } from "../types/api";
 import { useDeskStore } from "../stores/useDeskStore";
 
@@ -738,7 +740,7 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  // === V8.1 POSTE AUTONOME DE VÉRIFICATION MÉDIA (IMAGE & VIDÉO INVERSÉE) ===
+  // === V8.1 / V8.2 POSTE AUTONOME DE VÉRIFICATION MÉDIA & LABO FORENSIQUE SDAT ===
   verifyMediaUrl: (url: string, autoReverseSearch = true) =>
     apiFetch<MediaVerificationDetail>("/api/verify/analyze-url", {
       method: "POST",
@@ -757,6 +759,55 @@ export const api = {
     apiFetch<MediaVerificationDetail>(`/api/verify/${verifyId}/reverse-search`, {
       method: "POST",
       body: JSON.stringify({ keyframe_index: keyframeIndex }),
+    }),
+  runVerifyReverseSearchRoi: (
+    verifyId: number,
+    payload: { keyframe_index: number; x: number; y: number; w: number; h: number; label?: string }
+  ) =>
+    apiFetch<MediaVerificationDetail>(`/api/verify/${verifyId}/reverse-search-roi`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  runVerifyScanTopFrames: (verifyId: number) =>
+    apiFetch<MediaVerificationDetail>(`/api/verify/${verifyId}/scan-top-frames`, {
+      method: "POST",
+    }),
+  runVerifyOcr: (verifyId: number, payload: { keyframe_index?: number; all_keyframes?: boolean }) =>
+    apiFetch<MediaVerificationDetail>(`/api/verify/${verifyId}/ocr`, {
+      method: "POST",
+      body: JSON.stringify({ keyframe_index: payload.keyframe_index ?? 0, all_keyframes: Boolean(payload.all_keyframes) }),
+    }),
+  runVerifyTranscribe: (verifyId: number, language = "fr") =>
+    apiFetch<MediaVerificationDetail>(`/api/verify/${verifyId}/transcribe`, {
+      method: "POST",
+      body: JSON.stringify({ language }),
+    }),
+  runVerifyWeatherChrono: (payload: {
+    city_query?: string;
+    lat?: number;
+    lon?: number;
+    date: string;
+    hour_local?: number;
+    tz_offset_hours?: number;
+    verify_id?: number;
+  }) =>
+    apiFetch<WeatherChronoResponse>("/api/verify/weather-chrono", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  attachVerificationToCase: (verifyId: number, caseId: number, note = "") =>
+    apiFetch<MediaVerificationDetail>(`/api/verify/${verifyId}/attach-case`, {
+      method: "POST",
+      body: JSON.stringify({ case_id: caseId, note }),
+    }),
+  sealVerificationEvidence: (verifyId: number, caseId?: number, note = "") =>
+    apiFetch<VerifySealResponse>(`/api/verify/${verifyId}/seal-evidence`, {
+      method: "POST",
+      body: JSON.stringify({ case_id: caseId ?? null, note }),
+    }),
+  archiveVerificationWayback: (verifyId: number) =>
+    apiFetch<MediaVerificationDetail>(`/api/verify/${verifyId}/archive-wayback`, {
+      method: "POST",
     }),
   deleteVerification: (verifyId: number) =>
     apiFetch<{ deleted: boolean; id: number }>(`/api/verify/${verifyId}`, { method: "DELETE" }),

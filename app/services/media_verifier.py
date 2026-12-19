@@ -1,16 +1,19 @@
 """
-Poste Autonome de Vérification Média OSINT (Image & Vidéo Inversée) — OpenVeille V8.1.
+Poste Autonome de Vérification Média & Labo Forensique OSINT (Image & Vidéo Inversée) — OpenVeille V8.2.
 Complètement indépendant des dépêches : collez un lien (Facebook, TikTok, YouTube, X, Instagram,
 Telegram, image web) OU déposez un fichier (MP4, MOV, JPG, PNG, WebP reçu via WhatsApp/Telegram).
 
-Fonctionnalités 100 % clés en main (ZÉRO clé API requise) :
-1. Extraction automatique de 4 à 8 plans clés (Keyframes) sur toute vidéo via `FFmpeg` (détection changements de scène).
-2. Recherche inversée multi-moteurs directe via `PicImageSearch` (TinEye trié "Plus ancien en premier" avec dates exactes,
-   Yandex Images, Google Lens pré-chargé en 1 clic, Baidu) directement sur fichier local ou URL.
-3. Détection locale Anti-Recyclage (dHash 64-bit normal + miroir horizontal contre toute la base).
-4. Forensique complète : EXIF/GPS, métadonnées conteneur vidéo `ffmpeg` (`creation_time`, CapCut/Premiere/iPhone, GPS QuickTime),
-   carte thermique ELA (Error Level Analysis anti-photomontage) et scan binaire C2PA / marqueurs IA.
-5. Verdict chronologique automatique + Fiche de Vérification A4 / PDF imprimable (SHA-256).
+Fonctionnalités 100 % clés en main (ZÉRO clé API requise, 100 % CPU, prêt Docker Windows) :
+1. Extraction automatique de plans clés (Keyframes FFmpeg) + score de netteté/entropie + Auto-Scan Top 3 plans.
+2. Auto-Crop anti-bandeaux (TikTok/Facebook/WhatsApp) + Sélection de zone ROI interactive à la souris.
+3. Recherche inversée multi-moteurs directe via `PicImageSearch` (TinEye "Plus ancien", Yandex Images,
+   Google Lens pré-chargé en 1 clic, Baidu) sans clé API.
+4. Mémoire interne anti-recyclage multi-invariante (`verify_fingerprints` : dHash + miroir + pHash DCT + crop central).
+5. Labo Forensique Visuel Pro : ELA réglable + score d'anomalie, Carte de Bruit capteur (Noise Residual),
+   Détecteur de Clones (Copy-Move), Tables JPEG (DQT) + FFT 2D, C2PA/IA, `ffprobe` profond & Spectrogramme Audio.
+6. OCR Multilingue local CPU (Tesseract AR/FR/EN + RapidOCR ONNX) + Auto-FR + Extraction IOC/dates + Whisper Audio.
+7. Météo Historique officielle heure par heure (Open-Meteo Archive, 0 clé API) + Ombres Solaires NOAA.
+8. Passerelle Judiciaire 1-clic : Rattacher au Dossier SDAT, Scellé Probatoire SHA-256 & Wayback Machine.
 """
 
 from __future__ import annotations
@@ -30,13 +33,32 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+import httpx
 from PIL import Image, ImageChops, ImageOps
 
 from app.core.config import get_settings
 from app.core.security import SSRFError, safe_fetch, validate_external_url
 from app.database import get_db_connection, record_audit_event, utc_now_iso
-from app.services.forensics_meta import inspect_image_exif_bytes
+from app.services.cases_service import add_case_note
+from app.services.forensics_meta import _ensure_evidence_dir, inspect_image_exif_bytes
 from app.services.image_forensics import compute_fingerprints_from_bytes, hamming_distance_hex
+from app.services.media_lab_pro import (
+    analyze_jpeg_dqt_and_fft_sync,
+    auto_crop_letterbox_bytes,
+    build_wayback_links,
+    check_verify_memory_sync,
+    compute_multi_hashes_sync,
+    compute_visual_sharpness_score,
+    crop_normalized_roi_bytes,
+    detect_copy_move_clones_sync,
+    extract_deep_video_probe_sync,
+    generate_audio_spectrogram_png_sync,
+    generate_ela_with_score_sync,
+    generate_noise_residual_png_sync,
+    index_verify_fingerprints_sync,
+    run_multilingual_ocr_sync,
+    verify_historical_weather_and_sun,
+)
 from app.services.opsec import is_sovereign_strict_mode
 from app.services.video_archiver import _detect_ffmpeg, _extract_info_sync, _normalize_platform
 
@@ -57,6 +79,7 @@ _C2PA_AI_SIGNATURES = [
     (b"Runway", "Signature IA : Runway ML"),
     (b"CapCut", "Logiciel de montage : CapCut"),
     (b"InShot", "Logiciel de montage : InShot"),
+    (b"KineMaster", "Logiciel de montage : KineMaster"),
     (b"Adobe Premiere", "Logiciel de montage : Adobe Premiere"),
     (b"Photoshop", "Logiciel de retouche : Adobe Photoshop"),
     (b"TikTok", "Origine / ré-encodage : TikTok"),
@@ -112,40 +135,23 @@ def scan_c2pa_and_ai_markers(raw_bytes: bytes) -> Dict[str, Any]:
 
 
 def generate_ela_image_bytes(raw_bytes: bytes, quality: int = 90, scale: int = 18) -> bytes:
+    """Compatibilité V8.1 : génère une carte thermique ELA 100 % locale (Pillow)."""
+    png_bytes, _stats = generate_ela_with_score_sync(raw_bytes, quality=quality, scale=scale)
+    return png_bytes
+
+
+def check_local_dhash_with_mirror_sync(
+    raw_bytes: bytes,
+    precomputed_hashes: Optional[Dict[str, str]] = None,
+) -> Dict[str, Any]:
     """
-    Génère une carte thermique ELA (Error Level Analysis) 100 % locale (Pillow).
-    Les zones retouchées / collées apparaissent nettement plus lumineuses que le reste de la photo.
+    Compare une image contre :
+    1) l'historique des dépêches (`media_fingerprints`, normal + miroir)
+    2) la mémoire interne des vérifications SDAT (`verify_fingerprints`, 5 empreintes multi-invariantes).
     """
-    with Image.open(io.BytesIO(raw_bytes)) as img:
-        rgb = ImageOps.exif_transpose(img).convert("RGB")
-        if rgb.width > 1200:
-            ratio = 1200.0 / float(rgb.width)
-            rgb = rgb.resize((1200, max(1, int(rgb.height * ratio))), Image.Resampling.LANCZOS)
-
-        resaved_buf = io.BytesIO()
-        rgb.save(resaved_buf, format="JPEG", quality=quality)
-        resaved_buf.seek(0)
-        with Image.open(resaved_buf) as resaved:
-            diff = ImageChops.difference(rgb, resaved.convert("RGB"))
-            ela = diff.point(lambda v: min(255, int(v * scale)))
-            out = io.BytesIO()
-            ela.save(out, format="PNG", optimize=True)
-            return out.getvalue()
-
-
-def _compute_dhash_and_mirror(raw_bytes: bytes) -> Tuple[str, str]:
-    dhash_normal, _ = compute_fingerprints_from_bytes(raw_bytes)
-    with Image.open(io.BytesIO(raw_bytes)) as img:
-        mirrored = ImageOps.mirror(ImageOps.exif_transpose(img).convert("RGB"))
-        buf = io.BytesIO()
-        mirrored.save(buf, format="JPEG", quality=88)
-        dhash_mirror, _ = compute_fingerprints_from_bytes(buf.getvalue())
-    return dhash_normal, dhash_mirror
-
-
-def check_local_dhash_with_mirror_sync(raw_bytes: bytes) -> Dict[str, Any]:
-    """Compare une image (normale ET inversée en miroir) contre l'historique interne `media_fingerprints`."""
-    dhash_norm, dhash_mir = _compute_dhash_and_mirror(raw_bytes)
+    hashes = precomputed_hashes or compute_multi_hashes_sync(raw_bytes)
+    dhash_norm = hashes["dhash_hex"]
+    dhash_mir = hashes["dhash_mirror_hex"]
     best: Optional[Dict[str, Any]] = None
     best_dist = 99
     matched_mirrored = False
@@ -183,15 +189,20 @@ def check_local_dhash_with_mirror_sync(raw_bytes: bytes) -> Dict[str, Any]:
                 "mirrored": matched_mirrored,
             }
 
+    verify_mem = check_verify_memory_sync(hashes)
+
     return {
         "dhash_hex": dhash_norm,
         "dhash_mirror_hex": dhash_mir,
+        "phash_hex": hashes["phash_hex"],
+        "center_dhash_hex": hashes["center_dhash_hex"],
         "local_match": best,
+        "verify_memory_match": verify_mem,
     }
 
 
 def extract_video_container_metadata(video_path: Path) -> Dict[str, Any]:
-    """Lit les métadonnées cachées d'un fichier vidéo via `ffmpeg -i` + scan binaire C2PA/IA."""
+    """Lit les métadonnées cachées d'un fichier vidéo via `ffprobe`/`ffmpeg -i` + scan binaire C2PA/IA."""
     ff_exe, _ = _detect_ffmpeg()
     meta: Dict[str, Any] = {
         "creation_time": "",
@@ -236,6 +247,14 @@ def extract_video_container_metadata(video_path: Path) -> Dict[str, Any]:
         except Exception as exc:
             logger.debug(f"Probe ffmpeg -i échoué : {exc}")
 
+    # Audit profond V8.2 (`ffprobe` JSON si présent + streams + tags de montage)
+    deep = extract_deep_video_probe_sync(video_path)
+    meta["deep_probe"] = deep
+    if not meta["encoder"] and deep.get("tags", {}).get("encoder"):
+        meta["encoder"] = deep["tags"]["encoder"]
+    if not meta["creation_time"] and deep.get("tags", {}).get("creation_time"):
+        meta["creation_time"] = deep["tags"]["creation_time"]
+
     try:
         raw_head_tail = video_path.read_bytes()
         c2pa = scan_c2pa_and_ai_markers(raw_head_tail)
@@ -243,11 +262,38 @@ def extract_video_container_metadata(video_path: Path) -> Dict[str, Any]:
         c2pa = {"has_c2pa": False, "has_ai_marker": False, "has_editor_marker": False, "markers": []}
 
     meta["c2pa"] = c2pa
-    if meta["encoder"] and any(w in meta["encoder"].lower() for w in ("capcut", "premiere", "lavf", "inshot", "handbrake", "davinci")):
+    if meta["encoder"] and any(w in meta["encoder"].lower() for w in ("capcut", "premiere", "lavf", "inshot", "handbrake", "davinci", "kinemaster")):
         meta["anomalies"].append(f"Vidéo ré-encodée / montée (encodeur : {meta['encoder']}).")
-    if c2pa["markers"]:
-        meta["anomalies"].extend(c2pa["markers"])
+    for ef in deep.get("editing_flags") or []:
+        if ef not in meta["anomalies"]:
+            meta["anomalies"].append(ef)
+    for cm in c2pa["markers"]:
+        if cm not in meta["anomalies"]:
+            meta["anomalies"].append(cm)
     return meta
+
+
+def _select_top_distinct_keyframes(keyframes: List[Dict[str, Any]], max_count: int = 3) -> List[int]:
+    """Sélectionne jusqu'à `max_count` indices de plans clés distincts (distance dHash >= 8) les plus nets."""
+    if not keyframes:
+        return []
+    ranked = sorted(keyframes, key=lambda k: float(k.get("sharpness_score") or 0.0), reverse=True)
+    picked: List[Dict[str, Any]] = []
+    for cand in ranked:
+        ch = cand.get("dhash_hex") or ""
+        too_close = False
+        for prev in picked:
+            ph = prev.get("dhash_hex") or ""
+            if len(ch) == 16 and len(ph) == 16 and hamming_distance_hex(ch, ph) < 8:
+                too_close = True
+                break
+        if not too_close:
+            picked.append(cand)
+        if len(picked) >= max_count:
+            break
+    if not picked:
+        picked = [ranked[0]]
+    return [int(k["index"]) for k in picked]
 
 
 def extract_video_keyframes_ffmpeg(
@@ -255,17 +301,17 @@ def extract_video_keyframes_ffmpeg(
     out_dir: Path,
     duration_sec: Optional[float] = None,
     max_frames: int = 8,
-) -> List[Dict[str, Any]]:
+) -> Tuple[List[Dict[str, Any]], List[Tuple[int, Dict[str, str]]]]:
     """
     Extrait 4 à 8 plans clés (Keyframes) haute netteté via FFmpeg (détection de changements de scène
     façon InVID, avec repli échantillonnage régulier pour les plans-séquences continus).
+    Calcule le score de netteté/entropie + 5 empreintes perceptuelles multi-invariantes sur chaque plan.
     """
     ff_exe, _ = _detect_ffmpeg()
     if not ff_exe:
         raise RuntimeError("FFmpeg introuvable pour l'extraction des keyframes vidéo.")
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    # 1. Passe détection de scènes (gt(scene,0.30))
     scene_pattern = str(out_dir / "kf_scene_%02d.jpg")
     subprocess.run(
         [
@@ -292,7 +338,6 @@ def extract_video_keyframes_ffmpeg(
     )
     extracted = sorted(out_dir.glob("kf_scene_*.jpg"))
 
-    # 2. Si moins de 4 plans (plan fixe / vidéo courte), échantillonnage régulier garanti
     if len(extracted) < 4:
         for old in extracted:
             try:
@@ -326,8 +371,8 @@ def extract_video_keyframes_ffmpeg(
         )
         extracted = sorted(out_dir.glob("kf_reg_*.jpg"))
 
-    # Renommer proprement en keyframe_00.jpg .. keyframe_07.jpg + calculer dHash/miroir
     keyframes: List[Dict[str, Any]] = []
+    frames_hashes: List[Tuple[int, Dict[str, str]]] = []
     dur_est = float(duration_sec or 0.0)
     total = len(extracted)
     for idx, src_p in enumerate(extracted[:max_frames]):
@@ -337,7 +382,10 @@ def extract_video_keyframes_ffmpeg(
         raw = dst_p.read_bytes()
         with Image.open(io.BytesIO(raw)) as im:
             w, h = im.size
-        dcheck = check_local_dhash_with_mirror_sync(raw)
+        mhashes = compute_multi_hashes_sync(raw)
+        frames_hashes.append((idx, mhashes))
+        dcheck = check_local_dhash_with_mirror_sync(raw, precomputed_hashes=mhashes)
+        sharp = compute_visual_sharpness_score(raw)
         est_sec = round((dur_est * (idx + 0.5) / max(1, total)), 1) if dur_est > 0 else None
         keyframes.append({
             "index": idx,
@@ -345,16 +393,31 @@ def extract_video_keyframes_ffmpeg(
             "width": w,
             "height": h,
             "approx_sec": est_sec,
+            "sharpness_score": sharp,
+            "is_recommended": False,
             "dhash_hex": dcheck["dhash_hex"],
+            "phash_hex": dcheck["phash_hex"],
             "local_match": dcheck["local_match"],
+            "verify_memory_match": dcheck["verify_memory_match"],
         })
 
-    return keyframes
+    top_indices = set(_select_top_distinct_keyframes(keyframes, max_count=3))
+    for kf in keyframes:
+        kf["is_recommended"] = int(kf["index"]) in top_indices
+
+    return keyframes, frames_hashes
 
 
-def _prepare_search_jpeg(image_path: Path) -> bytes:
-    """Crée une version JPEG propre (max 960px, sans EXIF) optimisée pour la recherche inversée."""
+def _prepare_search_jpeg(image_path: Path, apply_auto_crop: bool = True) -> bytes:
+    """Crée une version JPEG propre (auto-croppée des bandeaux si pertinent, max 960px, sans EXIF)."""
     raw = image_path.read_bytes()
+    if apply_auto_crop:
+        try:
+            cropped, _cinfo, was_trimmed = auto_crop_letterbox_bytes(raw)
+            if was_trimmed:
+                raw = cropped
+        except Exception:
+            pass
     with Image.open(io.BytesIO(raw)) as img:
         rgb = ImageOps.exif_transpose(img).convert("RGB")
         if rgb.width > 960:
@@ -381,6 +444,7 @@ def _extract_date_from_url_or_text(url: str, title: str = "") -> str:
 async def run_reverse_image_search(
     image_path: Path,
     public_image_url: str = "",
+    apply_auto_crop: bool = True,
 ) -> Dict[str, Any]:
     """
     Exécute une recherche d'image inversée multi-moteurs SANS CLÉ API via `PicImageSearch` :
@@ -427,7 +491,7 @@ async def run_reverse_image_search(
 
     from PicImageSearch import BaiDu, GoogleLens, Network, Tineye, Yandex
 
-    jpeg_bytes = await asyncio.to_thread(_prepare_search_jpeg, image_path)
+    jpeg_bytes = await asyncio.to_thread(_prepare_search_jpeg, image_path, apply_auto_crop)
     proxy = (get_settings().outbound_http_proxy or "").strip() or None
     net_kwargs: Dict[str, Any] = {"timeout": 18.0}
     if proxy:
@@ -531,7 +595,6 @@ async def run_reverse_image_search(
             _query_baidu(net),
         )
 
-    # Extraire la date la plus ancienne sur Internet (TinEye crawl_date prioritaire, sinon dates URL Yandex/Google)
     dated_candidates: List[Tuple[str, str]] = []
     for it in te_res.get("items") or []:
         if re.match(r"^\d{4}-\d{2}-\d{2}", it.get("crawl_date", "")):
@@ -570,21 +633,33 @@ def _compute_overall_verdict(
 ) -> Tuple[str, str, str, str]:
     """Synthétise (earliest_date, earliest_source, verdict_level, verdict_text)."""
     candidates: List[Tuple[str, str]] = []
+    sdat_mem_hit: Optional[Dict[str, Any]] = None
 
-    # 1. Dates trouvées sur Internet (TinEye / Yandex)
+    # 1. Dates trouvées sur Internet (TinEye / Yandex sur plans clés OU zones ROI)
     for _k, rev in reverse_by_frame.items():
         if isinstance(rev, dict) and rev.get("earliest_web_date"):
-            candidates.append((str(rev["earliest_web_date"])[:10], str(rev.get("earliest_web_source") or "Recherche Web")))
+            lbl = rev.get("roi_label")
+            src = str(rev.get("earliest_web_source") or "Recherche Web")
+            if lbl:
+                src = f"{src} [ROI: {lbl}]"
+            candidates.append((str(rev["earliest_web_date"])[:10], src))
 
-    # 2. Date EXIF ou creation_time vidéo
+    # 2. Dates EXIF / conteneur / archives internes (articles & mémoire SDAT V8.2)
     if media_type == "image":
         dt_orig = str((forensics.get("exif") or {}).get("datetime_original") or "")
         m = re.match(r"^(\d{4})[:\-](\d{2})[:\-](\d{2})", dt_orig)
         if m:
             candidates.append((f"{m.group(1)}-{m.group(2)}-{m.group(3)}", "Métadonnée EXIF originale"))
-        lm = (forensics.get("local_dhash") or {}).get("local_match")
+        ldh = forensics.get("local_dhash") or {}
+        lm = ldh.get("local_match")
         if lm and lm.get("published_at"):
             candidates.append((str(lm["published_at"])[:10], f"Archive interne OpenVeille ({lm.get('source', '')})"))
+        vm = ldh.get("verify_memory_match")
+        if vm:
+            sdat_mem_hit = vm
+            vdate = vm.get("earliest_date_found") or vm.get("created_at") or ""
+            if len(vdate) >= 10:
+                candidates.append((vdate[:10], f"Mémoire SDAT ({vm['verify_code']} · {vm['match_kind']})"))
     else:
         ct = str((forensics.get("video_container") or {}).get("creation_time") or "")
         if re.match(r"^\d{4}-\d{2}-\d{2}", ct):
@@ -596,8 +671,14 @@ def _compute_overall_verdict(
             lm = kf.get("local_match")
             if lm and lm.get("published_at"):
                 candidates.append((str(lm["published_at"])[:10], f"Archive interne OpenVeille (plan #{kf['index'] + 1})"))
+            vm = kf.get("verify_memory_match")
+            if vm:
+                if sdat_mem_hit is None:
+                    sdat_mem_hit = vm
+                vdate = vm.get("earliest_date_found") or vm.get("created_at") or ""
+                if len(vdate) >= 10:
+                    candidates.append((vdate[:10], f"Mémoire SDAT ({vm['verify_code']} · {vm['match_kind']})"))
 
-    # Filtrer les dates plausibles (entre 2000 et aujourd'hui)
     today = datetime.now(timezone.utc).date()
     valid_cands: List[Tuple[str, str, int]] = []
     for dstr, src in candidates:
@@ -615,7 +696,14 @@ def _compute_overall_verdict(
     oldest_age = valid_cands[0][2] if valid_cands else 0
 
     c2pa = forensics.get("c2pa") or (forensics.get("video_container") or {}).get("c2pa") or {}
-    has_ai_or_edit = bool(c2pa.get("has_ai_marker") or (forensics.get("exif") or {}).get("software_edited_alert"))
+    clone_susp = bool((forensics.get("clone_report") or {}).get("suspicious"))
+    ela_high = int((forensics.get("ela_stats") or {}).get("anomaly_score") or 0) >= 65
+    has_ai_or_edit = bool(
+        c2pa.get("has_ai_marker")
+        or (forensics.get("exif") or {}).get("software_edited_alert")
+        or clone_susp
+        or ela_high
+    )
 
     if earliest_date and oldest_age >= 30:
         years = round(oldest_age / 365.25, 1)
@@ -627,12 +715,29 @@ def _compute_overall_verdict(
             f"ALERTE ANTÉRIORITÉ : média déjà détecté le {earliest_date} (il y a {age_lbl}) via {earliest_source}. Forte probabilité de contenu recyclé hors contexte.",
         )
 
+    if sdat_mem_hit:
+        return (
+            earliest_date or str(sdat_mem_hit.get("created_at") or "")[:10],
+            earliest_source or f"Mémoire SDAT ({sdat_mem_hit['verify_code']})",
+            "recycled_old" if sdat_mem_hit.get("verdict_level") == "recycled_old" else "edited_or_ai",
+            f"DOUBLON SDAT DÉTECTÉ ({sdat_mem_hit['match_kind']}) : média déjà vérifié par le service sous {sdat_mem_hit['verify_code']} le {str(sdat_mem_hit.get('created_at') or '')[:10]}.",
+        )
+
     if has_ai_or_edit:
+        reasons = []
+        if c2pa.get("has_ai_marker"):
+            reasons.append("signature IA/C2PA")
+        if clone_susp:
+            reasons.append("zones clonées (Copy-Move)")
+        if ela_high:
+            reasons.append(f"anomalie ELA ({(forensics.get('ela_stats') or {}).get('anomaly_score')}/100)")
+        if (forensics.get("exif") or {}).get("software_edited_alert"):
+            reasons.append("logiciel de retouche EXIF")
         return (
             earliest_date,
             earliest_source,
             "edited_or_ai",
-            "ATTENTION : signature de retouche ou de génération IA détectée dans les métadonnées (vérifiez la carte ELA et les marqueurs C2PA).",
+            f"ATTENTION MANIPULATION / IA : {', '.join(reasons) or 'retouche détectée'} — examinez le Labo Forensique (ELA, Bruit, Clones).",
         )
 
     if earliest_date:
@@ -640,18 +745,19 @@ def _compute_overall_verdict(
             earliest_date,
             earliest_source,
             "recent_or_new",
-            f"Média apparemment récent : première trace détectée le {earliest_date} ({earliest_source}). Vérifiez aussi le lien Google Lens / Yandex pré-chargé.",
+            f"Média apparemment récent : première trace détectée le {earliest_date} ({earliest_source}). Croisez avec la Météo Historique et la recherche par Zone ROI.",
         )
 
     return (
         "",
         "",
         "recent_or_new",
-        "Aucune occurrence antérieure trouvée sur TinEye ni en base interne. Utilisez le bouton Google Lens pré-chargé ou testez un autre plan clé.",
+        "Aucune occurrence antérieure trouvée sur TinEye ni en base SDAT. Tracez une zone ROI sur un détail précis ou vérifiez la météo/ombres solaires.",
     )
 
 
 async def _finalize_and_save_verification(
+    *,
     verify_code: str,
     media_type: str,
     input_mode: str,
@@ -668,6 +774,7 @@ async def _finalize_and_save_verification(
     keyframes: List[Dict[str, Any]],
     forensics: Dict[str, Any],
     reverse_by_frame: Dict[str, Any],
+    frames_hashes: List[Tuple[int, Dict[str, str]]],
     actor: str,
     role: str,
 ) -> Dict[str, Any]:
@@ -715,6 +822,22 @@ async def _finalize_and_save_verification(
         vid = int(cur.lastrowid)
         conn.commit()
 
+    # Auto-indexation dans la mémoire anti-recyclage multi-invariante SDAT (`verify_fingerprints`)
+    try:
+        await asyncio.to_thread(
+            index_verify_fingerprints_sync,
+            verify_id=vid,
+            verify_code=verify_code,
+            title=title,
+            platform=platform,
+            verdict_level=verdict_level,
+            earliest_date_found=earliest_date,
+            sha256=sha256,
+            frames_hashes=frames_hashes,
+        )
+    except Exception as exc:
+        logger.debug(f"Indexation verify_fingerprints ignorée : {exc}")
+
     record_audit_event(
         actor=actor,
         role=role,
@@ -724,6 +847,209 @@ async def _finalize_and_save_verification(
         detail=f"{verify_code} | {media_type} | verdict={verdict_level} | earliest={earliest_date or 'none'}",
     )
     return get_verification_detail_sync(vid)  # type: ignore[return-value]
+
+
+async def _analyze_and_persist_image(
+    *,
+    verify_code: str,
+    session_dir: Path,
+    raw_bytes: bytes,
+    ext: str,
+    input_mode: str,
+    source_url: str,
+    title: str,
+    platform: str,
+    auto_reverse_search: bool,
+    actor: str,
+    role: str,
+) -> Dict[str, Any]:
+    main_asset = f"original{ext}"
+    main_path = session_dir / main_asset
+    main_path.write_bytes(raw_bytes)
+    sha256 = hashlib.sha256(raw_bytes).hexdigest()
+
+    def _run_image_cpu_lab() -> Dict[str, Any]:
+        exif_rep = inspect_image_exif_bytes(raw_bytes, None)
+        c2pa_rep = scan_c2pa_and_ai_markers(raw_bytes)
+        mhashes = compute_multi_hashes_sync(raw_bytes)
+        dhash_rep = check_local_dhash_with_mirror_sync(raw_bytes, precomputed_hashes=mhashes)
+        dqt_fft = analyze_jpeg_dqt_and_fft_sync(raw_bytes)
+
+        # Auto-Crop anti-bandeaux (TikTok/WhatsApp)
+        cropped_bytes, crop_info, was_cropped = auto_crop_letterbox_bytes(raw_bytes)
+        cropped_asset = ""
+        search_target_path = main_path
+        if was_cropped:
+            cropped_asset = "cropped_auto.jpg"
+            search_target_path = session_dir / cropped_asset
+            search_target_path.write_bytes(cropped_bytes)
+
+        # ELA + score quantitatif
+        ela_asset = ""
+        ela_stats: Dict[str, Any] = {}
+        try:
+            ela_png, ela_stats = generate_ela_with_score_sync(raw_bytes, quality=90, scale=18)
+            ela_asset = "ela.png"
+            (session_dir / ela_asset).write_bytes(ela_png)
+        except Exception:
+            pass
+
+        # Carte de Bruit capteur (Noise Residual)
+        noise_asset = ""
+        try:
+            noise_png = generate_noise_residual_png_sync(raw_bytes)
+            noise_asset = "noise.png"
+            (session_dir / noise_asset).write_bytes(noise_png)
+        except Exception:
+            pass
+
+        # Détecteur de Clones Copy-Move
+        clones_asset = ""
+        clone_report: Dict[str, Any] = {"checked": False, "suspicious": False, "clusters_count": 0, "matched_pairs": 0}
+        try:
+            clones_png, clone_report = detect_copy_move_clones_sync(cropped_bytes if was_cropped else raw_bytes)
+            if clones_png:
+                clones_asset = "clones.png"
+                (session_dir / clones_asset).write_bytes(clones_png)
+        except Exception:
+            pass
+
+        # OCR Multilingue CPU
+        ocr_rep = run_multilingual_ocr_sync(search_target_path)
+
+        return {
+            "mhashes": mhashes,
+            "search_target_path": search_target_path,
+            "ela_asset": ela_asset,
+            "forensics": {
+                "exif": exif_rep,
+                "c2pa": c2pa_rep,
+                "local_dhash": dhash_rep,
+                "auto_crop": {**crop_info, "asset": cropped_asset},
+                "ela_stats": ela_stats,
+                "noise_asset": noise_asset,
+                "clones_asset": clones_asset,
+                "clone_report": clone_report,
+                "dqt_fft": dqt_fft,
+                "ocr": ocr_rep,
+                "archive_links": build_wayback_links(source_url),
+            },
+        }
+
+    lab = await asyncio.to_thread(_run_image_cpu_lab)
+    reverse_by_frame: Dict[str, Any] = {}
+    if auto_reverse_search:
+        reverse_by_frame["0"] = await run_reverse_image_search(lab["search_target_path"], source_url)
+
+    return await _finalize_and_save_verification(
+        verify_code=verify_code,
+        media_type="image",
+        input_mode=input_mode,
+        source_url=source_url,
+        title=title,
+        platform=platform,
+        uploader="",
+        upload_date="",
+        session_dir=session_dir,
+        main_asset=main_asset,
+        ela_asset=lab["ela_asset"],
+        sha256=sha256,
+        file_size_bytes=len(raw_bytes),
+        keyframes=[],
+        forensics=lab["forensics"],
+        reverse_by_frame=reverse_by_frame,
+        frames_hashes=[(0, lab["mhashes"])],
+        actor=actor,
+        role=role,
+    )
+
+
+async def _analyze_and_persist_video(
+    *,
+    verify_code: str,
+    session_dir: Path,
+    video_path: Path,
+    input_mode: str,
+    source_url: str,
+    title: str,
+    platform: str,
+    uploader: str,
+    upload_date: str,
+    platform_extras: Dict[str, Any],
+    auto_reverse_search: bool,
+    actor: str,
+    role: str,
+) -> Dict[str, Any]:
+    sha256 = await asyncio.to_thread(_sha256_file, video_path)
+    file_size = video_path.stat().st_size
+    vmeta = await asyncio.to_thread(extract_video_container_metadata, video_path)
+    duration = float(platform_extras["duration"]) if platform_extras.get("duration") is not None else vmeta.get("duration_sec")
+
+    keyframes, frames_hashes = await asyncio.to_thread(
+        extract_video_keyframes_ffmpeg, video_path, session_dir, duration, 8
+    )
+    if not keyframes:
+        shutil.rmtree(session_dir, ignore_errors=True)
+        raise ValueError("Impossible d'extraire des plans clés (keyframes) depuis cette vidéo.")
+
+    # Spectrogramme audio anti-montage/splicing (si piste audio présente)
+    spectrogram_asset = ""
+    if (vmeta.get("deep_probe") or {}).get("has_audio", True):
+        spec_path = session_dir / "spectrogram.png"
+        ok_spec = await asyncio.to_thread(generate_audio_spectrogram_png_sync, video_path, spec_path)
+        if ok_spec:
+            spectrogram_asset = "spectrogram.png"
+
+    # OCR automatique sur le plan clé le plus net (recommandé #1)
+    top_indices = [int(k["index"]) for k in keyframes if k.get("is_recommended")] or [0]
+    best_kf_path = session_dir / keyframes[top_indices[0]]["filename"]
+    ocr_rep = await asyncio.to_thread(run_multilingual_ocr_sync, best_kf_path)
+
+    forensics: Dict[str, Any] = {
+        "video_container": vmeta,
+        "video_asset": video_path.name,
+        "spectrogram_asset": spectrogram_asset,
+        "ocr": ocr_rep,
+        "archive_links": build_wayback_links(source_url),
+        **{k: v for k, v in platform_extras.items() if k != "duration"},
+    }
+
+    # Auto-scan parallèle des Top 3 plans clés les plus nets & distincts (façon InVID Pro)
+    reverse_by_frame: Dict[str, Any] = {}
+    if auto_reverse_search:
+        pub_thumb = str(platform_extras.get("platform_thumbnail") or "")
+        scan_idxs = top_indices[:3]
+
+        async def _scan_one(idx: int) -> Tuple[str, Dict[str, Any]]:
+            kf_p = session_dir / keyframes[idx]["filename"]
+            res = await run_reverse_image_search(kf_p, pub_thumb if idx == 0 else "")
+            return str(idx), res
+
+        results = await asyncio.gather(*[_scan_one(i) for i in scan_idxs])
+        for k_str, rev_data in results:
+            reverse_by_frame[k_str] = rev_data
+
+    return await _finalize_and_save_verification(
+        verify_code=verify_code,
+        media_type="video",
+        input_mode=input_mode,
+        source_url=source_url,
+        title=title,
+        platform=platform,
+        uploader=uploader,
+        upload_date=upload_date,
+        session_dir=session_dir,
+        main_asset=keyframes[top_indices[0]]["filename"],
+        ela_asset="",
+        sha256=sha256,
+        file_size_bytes=file_size,
+        keyframes=keyframes,
+        forensics=forensics,
+        reverse_by_frame=reverse_by_frame,
+        frames_hashes=frames_hashes,
+        actor=actor,
+        role=role,
+    )
 
 
 async def analyze_media_file(
@@ -748,7 +1074,6 @@ async def analyze_media_file(
     is_video = low_name.endswith(_VIDEO_EXTS) or ctype.startswith("video/")
 
     if not is_video:
-        # Vérifier si c'est une image valide via Pillow
         try:
             with Image.open(io.BytesIO(raw_bytes)) as im:
                 im.verify()
@@ -759,89 +1084,37 @@ async def analyze_media_file(
         ext = Path(fname).suffix.lower()
         if ext not in _IMAGE_EXTS:
             ext = ".jpg"
-        main_asset = f"original{ext}"
-        main_path = session_dir / main_asset
-        main_path.write_bytes(raw_bytes)
-        sha256 = hashlib.sha256(raw_bytes).hexdigest()
-
-        exif_rep = await asyncio.to_thread(inspect_image_exif_bytes, raw_bytes, None)
-        c2pa_rep = await asyncio.to_thread(scan_c2pa_and_ai_markers, raw_bytes)
-        dhash_rep = await asyncio.to_thread(check_local_dhash_with_mirror_sync, raw_bytes)
-        ela_asset = ""
-        try:
-            ela_bytes = await asyncio.to_thread(generate_ela_image_bytes, raw_bytes)
-            ela_asset = "ela.png"
-            (session_dir / ela_asset).write_bytes(ela_bytes)
-        except Exception:
-            pass
-
-        forensics = {"exif": exif_rep, "c2pa": c2pa_rep, "local_dhash": dhash_rep}
-        reverse_by_frame: Dict[str, Any] = {}
-        if auto_reverse_search:
-            reverse_by_frame["0"] = await run_reverse_image_search(main_path, "")
-
-        return await _finalize_and_save_verification(
+        return await _analyze_and_persist_image(
             verify_code=verify_code,
-            media_type="image",
+            session_dir=session_dir,
+            raw_bytes=raw_bytes,
+            ext=ext,
             input_mode="upload",
             source_url="",
             title=fname[:200],
             platform="Fichier local",
-            uploader="",
-            upload_date="",
-            session_dir=session_dir,
-            main_asset=main_asset,
-            ela_asset=ela_asset,
-            sha256=sha256,
-            file_size_bytes=len(raw_bytes),
-            keyframes=[],
-            forensics=forensics,
-            reverse_by_frame=reverse_by_frame,
+            auto_reverse_search=auto_reverse_search,
             actor=actor,
             role=role,
         )
 
-    # --- VIDÉO LOCALE ---
     ext = Path(fname).suffix.lower()
     if ext not in _VIDEO_EXTS:
         ext = ".mp4"
     video_path = session_dir / f"source{ext}"
     video_path.write_bytes(raw_bytes)
-    sha256 = hashlib.sha256(raw_bytes).hexdigest()
-
-    vmeta = await asyncio.to_thread(extract_video_container_metadata, video_path)
-    keyframes = await asyncio.to_thread(
-        extract_video_keyframes_ffmpeg, video_path, session_dir, vmeta.get("duration_sec"), 8
-    )
-    if not keyframes:
-        shutil.rmtree(session_dir, ignore_errors=True)
-        raise ValueError("Impossible d'extraire des plans clés (keyframes) de cette vidéo.")
-
-    forensics = {"video_container": vmeta}
-    reverse_by_frame = {}
-    if auto_reverse_search:
-        # Lancer automatiquement la recherche inversée sur le plan clé central (le plus représentatif, évite l'intro noire)
-        mid_idx = min(len(keyframes) - 1, max(0, len(keyframes) // 3))
-        kf_path = session_dir / keyframes[mid_idx]["filename"]
-        reverse_by_frame[str(mid_idx)] = await run_reverse_image_search(kf_path, "")
-
-    return await _finalize_and_save_verification(
+    return await _analyze_and_persist_video(
         verify_code=verify_code,
-        media_type="video",
+        session_dir=session_dir,
+        video_path=video_path,
         input_mode="upload",
         source_url="",
         title=fname[:200],
         platform="Fichier vidéo local",
         uploader="",
         upload_date="",
-        session_dir=session_dir,
-        main_asset=keyframes[0]["filename"],
-        ela_asset="",
-        sha256=sha256,
-        file_size_bytes=len(raw_bytes),
-        keyframes=keyframes,
-        forensics=forensics,
-        reverse_by_frame=reverse_by_frame,
+        platform_extras={},
+        auto_reverse_search=auto_reverse_search,
         actor=actor,
         role=role,
     )
@@ -854,21 +1127,18 @@ async def analyze_media_url(
     role: str = "analyst",
 ) -> Dict[str, Any]:
     """
-    Analyse complète d'une URL libre (vidéo Facebook, TikTok, YouTube, X, Instagram, Telegram OU image web) :
-    télécharge temporairement en sécurité (Anti-SSRF), extrait keyframes / EXIF / ELA / C2PA et cherche
-    les premières occurrences chronologiques sur TinEye + Yandex + Google Lens + Baidu.
+    Analyse complète d'une URL libre (vidéo Facebook, TikTok, YouTube, X, Instagram, Telegram OU image web).
     """
     clean_url = await validate_external_url(url)
     verify_code = f"VER-{datetime.now(timezone.utc).strftime('%Y%m%d')}-{secrets.token_hex(3).upper()}"
     session_dir = _ensure_verify_root() / verify_code
     session_dir.mkdir(parents=True, exist_ok=True)
 
-    # 1. Tenter de détecter si c'est une image directe
     parsed_path = urllib.parse.urlparse(clean_url).path.lower()
     maybe_image = parsed_path.endswith(_IMAGE_EXTS)
+    fetched_img_bytes: Optional[bytes] = None
 
     if not maybe_image:
-        # Probe rapide HEAD/GET léger uniquement si ce n'est pas clairement une plateforme vidéo connue
         low_u = clean_url.lower()
         known_video_host = any(
             h in low_u
@@ -879,90 +1149,35 @@ async def analyze_media_url(
                 probe = await safe_fetch(clean_url, timeout=10.0, max_bytes=12 * 1024 * 1024, use_curl_fallback=True)
                 if probe.status_code == 200 and (probe.content_type or "").lower().startswith("image/"):
                     maybe_image = True
-                    raw_img = probe.content
-                    main_asset = "original.jpg"
-                    main_path = session_dir / main_asset
-                    main_path.write_bytes(raw_img)
-                    sha256 = hashlib.sha256(raw_img).hexdigest()
-                    exif_rep = await asyncio.to_thread(inspect_image_exif_bytes, raw_img, None)
-                    c2pa_rep = await asyncio.to_thread(scan_c2pa_and_ai_markers, raw_img)
-                    dhash_rep = await asyncio.to_thread(check_local_dhash_with_mirror_sync, raw_img)
-                    ela_asset = ""
-                    try:
-                        (session_dir / "ela.png").write_bytes(await asyncio.to_thread(generate_ela_image_bytes, raw_img))
-                        ela_asset = "ela.png"
-                    except Exception:
-                        pass
-                    reverse_by_frame = {}
-                    if auto_reverse_search:
-                        reverse_by_frame["0"] = await run_reverse_image_search(main_path, clean_url)
-                    return await _finalize_and_save_verification(
-                        verify_code=verify_code,
-                        media_type="image",
-                        input_mode="url",
-                        source_url=clean_url,
-                        title=Path(parsed_path).name or clean_url[:100],
-                        platform="Image Web",
-                        uploader="",
-                        upload_date="",
-                        session_dir=session_dir,
-                        main_asset=main_asset,
-                        ela_asset=ela_asset,
-                        sha256=sha256,
-                        file_size_bytes=len(raw_img),
-                        keyframes=[],
-                        forensics={"exif": exif_rep, "c2pa": c2pa_rep, "local_dhash": dhash_rep},
-                        reverse_by_frame=reverse_by_frame,
-                        actor=actor,
-                        role=role,
-                    )
+                    fetched_img_bytes = probe.content
             except Exception:
                 pass
 
     if maybe_image:
-        res = await safe_fetch(clean_url, timeout=12.0, max_bytes=15 * 1024 * 1024, use_curl_fallback=True)
-        if res.status_code >= 400 or not res.content:
-            shutil.rmtree(session_dir, ignore_errors=True)
-            raise ValueError(f"Impossible de télécharger l'image distante (HTTP {res.status_code}).")
-        raw_img = res.content
-        main_asset = "original.jpg"
-        main_path = session_dir / main_asset
-        main_path.write_bytes(raw_img)
-        sha256 = hashlib.sha256(raw_img).hexdigest()
-        exif_rep = await asyncio.to_thread(inspect_image_exif_bytes, raw_img, None)
-        c2pa_rep = await asyncio.to_thread(scan_c2pa_and_ai_markers, raw_img)
-        dhash_rep = await asyncio.to_thread(check_local_dhash_with_mirror_sync, raw_img)
-        ela_asset = ""
-        try:
-            (session_dir / "ela.png").write_bytes(await asyncio.to_thread(generate_ela_image_bytes, raw_img))
-            ela_asset = "ela.png"
-        except Exception:
-            pass
-        reverse_by_frame = {}
-        if auto_reverse_search:
-            reverse_by_frame["0"] = await run_reverse_image_search(main_path, clean_url)
-        return await _finalize_and_save_verification(
+        if fetched_img_bytes is None:
+            res = await safe_fetch(clean_url, timeout=12.0, max_bytes=15 * 1024 * 1024, use_curl_fallback=True)
+            if res.status_code >= 400 or not res.content:
+                shutil.rmtree(session_dir, ignore_errors=True)
+                raise ValueError(f"Impossible de télécharger l'image distante (HTTP {res.status_code}).")
+            fetched_img_bytes = res.content
+        ext = Path(parsed_path).suffix.lower()
+        if ext not in _IMAGE_EXTS:
+            ext = ".jpg"
+        return await _analyze_and_persist_image(
             verify_code=verify_code,
-            media_type="image",
+            session_dir=session_dir,
+            raw_bytes=fetched_img_bytes,
+            ext=ext,
             input_mode="url",
             source_url=clean_url,
             title=Path(parsed_path).name or clean_url[:100],
             platform="Image Web",
-            uploader="",
-            upload_date="",
-            session_dir=session_dir,
-            main_asset=main_asset,
-            ela_asset=ela_asset,
-            sha256=sha256,
-            file_size_bytes=len(raw_img),
-            keyframes=[],
-            forensics={"exif": exif_rep, "c2pa": c2pa_rep, "local_dhash": dhash_rep},
-            reverse_by_frame=reverse_by_frame,
+            auto_reverse_search=auto_reverse_search,
             actor=actor,
             role=role,
         )
 
-    # 2. Vidéo (Facebook, TikTok, YouTube, X, Instagram, Telegram...) via yt-dlp (format rapide <=720p pour extraction keyframes)
+    # Vidéo distante via yt-dlp (format rapide <= 720p)
     extra_opts: Dict[str, Any] = {
         "format": "best[height<=720][ext=mp4]/best[height<=720]/best[ext=mp4]/best",
         "outtmpl": str(session_dir / "source.%(ext)s"),
@@ -985,74 +1200,49 @@ async def analyze_media_url(
         shutil.rmtree(session_dir, ignore_errors=True)
         raise ValueError("Aucune vidéo téléchargée pour l'extraction de plans clés (contenu privé ou trop volumineux).")
 
-    video_path = vid_files[0]
-    sha256 = await asyncio.to_thread(_sha256_file, video_path)
-    file_size = video_path.stat().st_size
-    vmeta = await asyncio.to_thread(extract_video_container_metadata, video_path)
-    duration = float(info["duration"]) if info.get("duration") is not None else vmeta.get("duration_sec")
-    keyframes = await asyncio.to_thread(extract_video_keyframes_ffmpeg, video_path, session_dir, duration, 8)
-    if not keyframes:
-        shutil.rmtree(session_dir, ignore_errors=True)
-        raise ValueError("Impossible d'extraire des plans clés (keyframes) depuis cette vidéo.")
-
     platform = _normalize_platform(str(info.get("extractor") or info.get("extractor_key") or ""), clean_url)
     title = str(info.get("title") or verify_code)[:240]
     uploader = str(info.get("uploader") or info.get("channel") or "")[:120]
     upload_date = str(info.get("upload_date") or "")[:16]
-    pub_thumb = str(info.get("thumbnail") or "")[:600]
 
-    forensics = {
-        "video_container": vmeta,
-        "platform_upload_date": upload_date,
-        "platform_view_count": info.get("view_count"),
-        "platform_thumbnail": pub_thumb,
-    }
-    reverse_by_frame = {}
-    if auto_reverse_search:
-        mid_idx = min(len(keyframes) - 1, max(0, len(keyframes) // 3))
-        kf_path = session_dir / keyframes[mid_idx]["filename"]
-        reverse_by_frame[str(mid_idx)] = await run_reverse_image_search(kf_path, pub_thumb if mid_idx == 0 else "")
-
-    return await _finalize_and_save_verification(
+    return await _analyze_and_persist_video(
         verify_code=verify_code,
-        media_type="video",
+        session_dir=session_dir,
+        video_path=vid_files[0],
         input_mode="url",
         source_url=clean_url,
         title=title,
         platform=platform,
         uploader=uploader,
         upload_date=upload_date,
-        session_dir=session_dir,
-        main_asset=keyframes[0]["filename"],
-        ela_asset="",
-        sha256=sha256,
-        file_size_bytes=file_size,
-        keyframes=keyframes,
-        forensics=forensics,
-        reverse_by_frame=reverse_by_frame,
+        platform_extras={
+            "duration": info.get("duration"),
+            "platform_upload_date": upload_date,
+            "platform_view_count": info.get("view_count"),
+            "platform_thumbnail": str(info.get("thumbnail") or "")[:600],
+            "platform_description": str(info.get("description") or "")[:600],
+        },
+        auto_reverse_search=auto_reverse_search,
         actor=actor,
         role=role,
     )
 
 
-async def run_reverse_search_for_verification(verify_id: int, keyframe_index: int = 0) -> Dict[str, Any]:
-    """Lance la recherche inversée (TinEye + Yandex + Google Lens + Baidu) sur un plan clé précis ou l'image principale."""
+def _resolve_session_and_frame_sync(verify_id: int, keyframe_index: int = 0) -> Tuple[Dict[str, Any], Path, Path, str]:
     detail = get_verification_detail_sync(verify_id)
     if not detail:
         raise ValueError(f"Vérification #{verify_id} introuvable.")
-
     with get_db_connection() as conn:
         row = conn.execute("SELECT session_dir, main_asset, source_url FROM media_verifications WHERE id = ?", (verify_id,)).fetchone()
     if not row:
         raise ValueError(f"Vérification #{verify_id} introuvable.")
-
     sdir = Path(row["session_dir"]).resolve()
     root = _ensure_verify_root()
     if not str(sdir).startswith(str(root)):
         raise ValueError("Session hors du répertoire VERIFY_DIR.")
 
-    kfs = detail.get("keyframes") or []
     if detail["media_type"] == "video":
+        kfs = detail.get("keyframes") or []
         target_kf = next((k for k in kfs if int(k["index"]) == int(keyframe_index)), None)
         if not target_kf:
             raise ValueError(f"Plan clé #{keyframe_index} introuvable.")
@@ -1064,25 +1254,34 @@ async def run_reverse_search_for_verification(verify_id: int, keyframe_index: in
 
     if not img_path.is_file():
         raise ValueError("Image cible introuvable sur le disque.")
+    return detail, sdir, img_path, pub_url
 
-    rev = await run_reverse_image_search(img_path, pub_url)
-    reverse_map = dict(detail.get("reverse_results") or {})
-    reverse_map[str(keyframe_index)] = rev
 
+def _persist_verification_updates_sync(
+    verify_id: int,
+    *,
+    forensics: Optional[Dict[str, Any]] = None,
+    reverse_map: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    detail = get_verification_detail_sync(verify_id)
+    if not detail:
+        raise ValueError(f"Vérification #{verify_id} introuvable.")
+    f_new = forensics if forensics is not None else (detail.get("forensics") or {})
+    r_new = reverse_map if reverse_map is not None else (detail.get("reverse_results") or {})
     earliest_date, earliest_src, verdict_level, verdict_text = _compute_overall_verdict(
-        detail["media_type"], detail.get("forensics") or {}, reverse_map, kfs
+        detail["media_type"], f_new, r_new, detail.get("keyframes") or []
     )
-
     with get_db_connection() as conn:
         conn.execute(
             """
             UPDATE media_verifications
-            SET reverse_results_json = ?, earliest_date_found = ?, earliest_source = ?,
-                verdict_level = ?, verdict_text = ?
+            SET forensics_json = ?, reverse_results_json = ?, earliest_date_found = ?,
+                earliest_source = ?, verdict_level = ?, verdict_text = ?
             WHERE id = ?
             """,
             (
-                json.dumps(reverse_map, ensure_ascii=False),
+                json.dumps(f_new, ensure_ascii=False),
+                json.dumps(r_new, ensure_ascii=False),
                 earliest_date,
                 earliest_src[:180],
                 verdict_level,
@@ -1091,8 +1290,442 @@ async def run_reverse_search_for_verification(verify_id: int, keyframe_index: in
             ),
         )
         conn.commit()
-
     return get_verification_detail_sync(verify_id)  # type: ignore[return-value]
+
+
+async def run_reverse_search_for_verification(verify_id: int, keyframe_index: int = 0) -> Dict[str, Any]:
+    """Lance la recherche inversée (TinEye + Yandex + Google Lens + Baidu) sur un plan clé précis ou l'image principale."""
+    detail, _sdir, img_path, pub_url = await asyncio.to_thread(_resolve_session_and_frame_sync, verify_id, keyframe_index)
+    rev = await run_reverse_image_search(img_path, pub_url)
+    reverse_map = dict(detail.get("reverse_results") or {})
+    reverse_map[str(keyframe_index)] = rev
+    return await asyncio.to_thread(_persist_verification_updates_sync, verify_id, reverse_map=reverse_map)
+
+
+async def run_reverse_search_roi_for_verification(
+    verify_id: int,
+    *,
+    keyframe_index: int = 0,
+    x: float,
+    y: float,
+    w: float,
+    h: float,
+    label: str = "",
+) -> Dict[str, Any]:
+    """Découpe une zone précise (ROI à la souris) puis lance TinEye + Yandex + Google Lens + Baidu + OCR dessus."""
+    detail, sdir, img_path, _pub_url = await asyncio.to_thread(_resolve_session_and_frame_sync, verify_id, keyframe_index)
+    crop_bytes, box_meta = await asyncio.to_thread(crop_normalized_roi_bytes, img_path, x, y, w, h)
+
+    reverse_map = dict(detail.get("reverse_results") or {})
+    existing_rois = [k for k in reverse_map.keys() if k.startswith("roi_")]
+    roi_idx = len(existing_rois) + 1
+    roi_key = f"roi_{roi_idx}"
+    roi_asset = f"{roi_key}.jpg"
+    roi_path = sdir / roi_asset
+    roi_path.write_bytes(crop_bytes)
+
+    rev = await run_reverse_image_search(roi_path, "")
+    roi_ocr = await asyncio.to_thread(run_multilingual_ocr_sync, roi_path)
+    clean_lbl = (label or f"Zone #{roi_idx}").strip()[:60]
+    rev["roi_asset"] = roi_asset
+    rev["roi_box"] = box_meta
+    rev["roi_label"] = clean_lbl
+    rev["roi_frame_index"] = int(keyframe_index)
+    rev["roi_ocr"] = roi_ocr
+    reverse_map[roi_key] = rev
+    return await asyncio.to_thread(_persist_verification_updates_sync, verify_id, reverse_map=reverse_map)
+
+
+async def run_scan_top_keyframes_for_verification(verify_id: int) -> Dict[str, Any]:
+    """Scanne en parallèle jusqu'à 3 plans clés recommandés les plus nets d'une vidéo."""
+    detail = await asyncio.to_thread(get_verification_detail_sync, verify_id)
+    if not detail:
+        raise ValueError(f"Vérification #{verify_id} introuvable.")
+    if detail["media_type"] != "video":
+        return await run_reverse_search_for_verification(verify_id, 0)
+
+    kfs = detail.get("keyframes") or []
+    rec_idxs = [int(k["index"]) for k in kfs if k.get("is_recommended")] or _select_top_distinct_keyframes(kfs, 3)
+    reverse_map = dict(detail.get("reverse_results") or {})
+    to_scan = [i for i in rec_idxs[:3] if str(i) not in reverse_map] or rec_idxs[:3]
+
+    async def _do(idx: int) -> Tuple[str, Dict[str, Any]]:
+        _d, _s, ip, _p = await asyncio.to_thread(_resolve_session_and_frame_sync, verify_id, idx)
+        return str(idx), await run_reverse_image_search(ip, "")
+
+    pairs = await asyncio.gather(*[_do(i) for i in to_scan])
+    for k_str, rdata in pairs:
+        reverse_map[k_str] = rdata
+    return await asyncio.to_thread(_persist_verification_updates_sync, verify_id, reverse_map=reverse_map)
+
+
+def render_custom_ela_png_sync(verify_id: int, quality: int = 90, scale: int = 18, keyframe_index: int = 0) -> Tuple[bytes, Dict[str, Any]]:
+    """Génère à la volée une carte ELA interactive avec curseurs qualité/intensité."""
+    _detail, _sdir, img_path, _pub = _resolve_session_and_frame_sync(verify_id, keyframe_index)
+    return generate_ela_with_score_sync(img_path.read_bytes(), quality=quality, scale=scale)
+
+
+async def run_ocr_for_verification(
+    verify_id: int,
+    keyframe_index: int = 0,
+    all_keyframes: bool = False,
+) -> Dict[str, Any]:
+    """Exécute l'OCR multilingue CPU (Tesseract AR/FR/EN + RapidOCR) sur 1 plan ou tous les plans clés."""
+    detail = await asyncio.to_thread(get_verification_detail_sync, verify_id)
+    if not detail:
+        raise ValueError(f"Vérification #{verify_id} introuvable.")
+
+    if detail["media_type"] == "video" and all_keyframes:
+        kfs = detail.get("keyframes") or []
+        merged_lines: List[str] = []
+        dates_set = set()
+        handles_set = set()
+        iocs_seen = set()
+        iocs_all: List[Dict[str, str]] = []
+        engines = set()
+        for kf in kfs[:8]:
+            _d, _s, ip, _p = await asyncio.to_thread(_resolve_session_and_frame_sync, verify_id, int(kf["index"]))
+            rep = await asyncio.to_thread(run_multilingual_ocr_sync, ip)
+            if rep.get("engine"):
+                engines.add(rep["engine"])
+            for ln in rep.get("lines") or []:
+                if ln not in merged_lines:
+                    merged_lines.append(ln)
+            dates_set.update(rep.get("dates_found") or [])
+            handles_set.update(rep.get("handles_found") or [])
+            for ic in rep.get("iocs") or []:
+                key = (ic["ioc_type"], ic["value_defanged"])
+                if key not in iocs_seen:
+                    iocs_seen.add(key)
+                    iocs_all.append(ic)
+        raw_text = "\n".join(merged_lines)[:4000]
+        translated_fr = ""
+        if raw_text.strip() and not is_sovereign_strict_mode():
+            try:
+                from app.translator import _clients5_translate_many
+
+                src_lang = "ar" if re.search(r"[\u0600-\u06FF]", raw_text) else "auto"
+                tr = await asyncio.to_thread(_clients5_translate_many, [raw_text[:1100]], src_lang)
+                if tr and tr[0]:
+                    translated_fr = tr[0].strip()
+            except Exception:
+                pass
+        ocr_rep = {
+            "engine": " / ".join(sorted(engines)) or "OCR Multi-Plans",
+            "scope": f"Tous les plans clés ({len(kfs)})",
+            "raw_text": raw_text,
+            "lines": merged_lines[:60],
+            "translated_fr": translated_fr,
+            "dates_found": sorted(dates_set)[:15],
+            "handles_found": sorted(handles_set)[:15],
+            "iocs": iocs_all[:15],
+            "ocr_at": utc_now_iso(),
+        }
+    else:
+        _d, _s, ip, _p = await asyncio.to_thread(_resolve_session_and_frame_sync, verify_id, keyframe_index)
+        ocr_rep = await asyncio.to_thread(run_multilingual_ocr_sync, ip)
+        ocr_rep["scope"] = f"Plan #{keyframe_index + 1}" if detail["media_type"] == "video" else "Image principale"
+
+    forensics = dict(detail.get("forensics") or {})
+    forensics["ocr"] = ocr_rep
+    return await asyncio.to_thread(_persist_verification_updates_sync, verify_id, forensics=forensics)
+
+
+async def transcribe_verification_audio(verify_id: int, language: str = "fr") -> Dict[str, Any]:
+    """
+    Extrait la piste audio d'une vidéo vérifiée (`audio.wav` 16kHz mono via FFmpeg) puis lance
+    la transcription locale Whisper CPU (avec traduction auto FR si langue étrangère).
+    """
+    from app.services.audio_service import _run_transcription_backend, validate_audio_language
+
+    lang_info = validate_audio_language(language)
+    detail = await asyncio.to_thread(get_verification_detail_sync, verify_id)
+    if not detail:
+        raise ValueError(f"Vérification #{verify_id} introuvable.")
+    if detail["media_type"] != "video":
+        raise ValueError("La transcription audio s'applique uniquement aux vérifications vidéo.")
+
+    with get_db_connection() as conn:
+        row = conn.execute("SELECT session_dir FROM media_verifications WHERE id = ?", (verify_id,)).fetchone()
+    sdir = Path(row["session_dir"]).resolve()
+    vid_candidates = [p for p in sdir.iterdir() if p.is_file() and p.name.startswith("source.")]
+    if not vid_candidates:
+        raise ValueError("Fichier vidéo source absent de la session.")
+    video_path = vid_candidates[0]
+
+    ff_exe, _ = _detect_ffmpeg()
+    if not ff_exe:
+        raise ValueError("FFmpeg introuvable pour extraire la piste audio.")
+
+    wav_path = sdir / "audio.wav"
+    proc = await asyncio.to_thread(
+        subprocess.run,
+        [ff_exe, "-hide_banner", "-loglevel", "error", "-y", "-i", str(video_path), "-vn", "-ac", "1", "-ar", "16000", "-t", "300", str(wav_path)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        timeout=45,
+    )
+    if proc.returncode != 0 or not wav_path.is_file() or wav_path.stat().st_size < 1000:
+        raise ValueError("Cette vidéo ne contient aucune piste audio exploitable.")
+
+    transcript_report: Dict[str, Any] = {
+        "language": lang_info["code"],
+        "language_label": lang_info["label"],
+        "quality_warning": lang_info["warning"],
+        "audio_asset": "audio.wav",
+        "status": "ok",
+        "transcript": "",
+        "translated_fr": "",
+        "duration_sec": None,
+        "transcribed_at": utc_now_iso(),
+    }
+
+    try:
+        txt_raw, dur_sec = await _run_transcription_backend(str(wav_path), lang_info["code"])
+        txt = (txt_raw or "").strip()
+        transcript_report["transcript"] = txt
+        transcript_report["duration_sec"] = round(float(dur_sec), 1) if dur_sec else None
+        if txt and lang_info["code"] != "fr" and not is_sovereign_strict_mode():
+            try:
+                from app.translator import _clients5_translate_many
+
+                tr = await asyncio.to_thread(_clients5_translate_many, [txt[:1150]], lang_info["code"])
+                if tr and tr[0]:
+                    transcript_report["translated_fr"] = tr[0].strip()
+            except Exception:
+                pass
+    except Exception as exc:
+        transcript_report["status"] = "whisper_unavailable"
+        transcript_report["error"] = str(exc)
+
+    forensics = dict(detail.get("forensics") or {})
+    forensics["audio_transcript"] = transcript_report
+    return await asyncio.to_thread(_persist_verification_updates_sync, verify_id, forensics=forensics)
+
+
+async def run_weather_chrono_for_verification(
+    *,
+    city_query: str = "",
+    lat: Optional[float] = None,
+    lon: Optional[float] = None,
+    date_str: str,
+    hour_local: int = 12,
+    tz_offset_hours: int = 3,
+    verify_id: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Exécute le contrôle Météo Historique (Open-Meteo Archive 0 clé API) + Ombres Solaires et l'attache si verify_id."""
+    report = await verify_historical_weather_and_sun(
+        city_query=city_query,
+        lat=lat,
+        lon=lon,
+        date_str=date_str,
+        hour_local=hour_local,
+        tz_offset_hours=tz_offset_hours,
+    )
+    if verify_id is not None:
+        detail = await asyncio.to_thread(get_verification_detail_sync, verify_id)
+        if detail:
+            forensics = dict(detail.get("forensics") or {})
+            forensics["weather_chrono"] = report
+            await asyncio.to_thread(_persist_verification_updates_sync, verify_id, forensics=forensics)
+    return report
+
+
+def attach_verification_to_case_sync(
+    verify_id: int,
+    case_id: int,
+    note: str = "",
+    actor: str = "Analyste SDAT",
+    role: str = "analyst",
+) -> Dict[str, Any]:
+    """Rattache la vérification média à un Dossier d'Enquête SDAT et ajoute une synthèse dans la Timeline du dossier."""
+    detail = get_verification_detail_sync(verify_id)
+    if not detail:
+        raise ValueError(f"Vérification #{verify_id} introuvable.")
+    with get_db_connection() as conn:
+        c_row = conn.execute("SELECT id, code_ref, title FROM case_files WHERE id = ?", (case_id,)).fetchone()
+        if not c_row:
+            raise ValueError(f"Dossier d'enquête #{case_id} introuvable.")
+        conn.execute("UPDATE media_verifications SET case_id = ? WHERE id = ?", (case_id, verify_id))
+        conn.commit()
+
+    src_suffix = f" ({detail['earliest_source']})" if detail.get("earliest_source") else ""
+    lines = [
+        f"[VÉRIF MÉDIA {detail['verify_code']}] {detail['title']} ({detail['media_type'].upper()} · {detail['platform']})",
+        f"Verdict : {detail['verdict_text']}",
+        f"1ère trace détectée : {detail['earliest_date_found'] or 'Aucune'}{src_suffix}",
+        f"SHA-256 : {detail['sha256']}",
+    ]
+    if detail.get("source_url"):
+        lines.append(f"Lien source : {detail['source_url']}")
+    ocr_txt = ((detail.get("forensics") or {}).get("ocr") or {}).get("raw_text") or ""
+    if ocr_txt:
+        lines.append(f"Texte OCR extrait : {ocr_txt[:220]}")
+    if note.strip():
+        lines.append(f"Note analyste : {note.strip()[:500]}")
+    add_case_note(case_id, "\n".join(lines), author=actor)
+
+    record_audit_event(
+        actor=actor,
+        role=role,
+        action="media_verification_attached_case",
+        target_type="media_verification",
+        target_id=verify_id,
+        detail=f"{detail['verify_code']} -> {c_row['code_ref']}",
+    )
+    return get_verification_detail_sync(verify_id)  # type: ignore[return-value]
+
+
+def seal_verification_evidence_sync(
+    verify_id: int,
+    case_id: Optional[int] = None,
+    note: str = "",
+    actor: str = "Analyste SDAT",
+    role: str = "analyst",
+) -> Dict[str, Any]:
+    """Scelle cryptographiquement la vérification média (SHA-256) dans le coffre `EVIDENCE_DIR` + `evidence_seals`."""
+    detail = get_verification_detail_sync(verify_id)
+    if not detail:
+        raise ValueError(f"Vérification #{verify_id} introuvable.")
+
+    eff_case_id = case_id if case_id is not None else detail.get("case_id")
+    if eff_case_id is not None:
+        with get_db_connection() as conn:
+            if not conn.execute("SELECT 1 FROM case_files WHERE id = ?", (eff_case_id,)).fetchone():
+                raise ValueError(f"Dossier #{eff_case_id} introuvable.")
+
+    now_iso = utc_now_iso()
+    seal_code = f"SDAT-EV-{datetime.now(timezone.utc).strftime('%Y%m%d')}-{secrets.token_hex(3).upper()}"
+    ev_dir = _ensure_evidence_dir()
+    bundle_path = (ev_dir / f"{seal_code}.json").resolve()
+
+    bundle_payload = {
+        "schema": "openveille.evidence_bundle.v8.2.media_verification",
+        "seal_code": seal_code,
+        "sealed_at_utc": now_iso,
+        "sealed_by": actor,
+        "seal_note": note.strip()[:1000],
+        "case_id": eff_case_id,
+        "verification": detail,
+        "article": {
+            "content_fr": (
+                f"Vérification Média OSINT {detail['verify_code']} ({detail['media_type'].upper()})\n"
+                f"Verdict : {detail['verdict_text']}\n"
+                f"1ère apparition détectée : {detail['earliest_date_found'] or 'Aucune'} ({detail['earliest_source'] or '—'})\n"
+                f"SHA-256 original : {detail['sha256']}"
+            )
+        },
+        "iocs": ((detail.get("forensics") or {}).get("ocr") or {}).get("iocs") or [],
+    }
+    canonical = json.dumps(bundle_payload, ensure_ascii=False, sort_keys=True, indent=2).encode("utf-8")
+    bundle_path.write_bytes(canonical)
+    bundle_sha256 = hashlib.sha256(canonical).hexdigest()
+
+    with get_db_connection() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO evidence_seals (
+                seal_code, article_id, case_id, title, source_name, source_url,
+                captured_by, bundle_path, bundle_sha256, media_sha256,
+                file_size_bytes, metadata_json, created_at
+            )
+            VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                seal_code,
+                eff_case_id,
+                f"[{detail['verify_code']}] {detail['title']}"[:240],
+                f"Vérif Média · {detail['platform']}"[:120],
+                detail.get("source_url") or "",
+                actor[:80],
+                str(bundle_path),
+                bundle_sha256,
+                detail["sha256"],
+                len(canonical),
+                json.dumps({"verify_id": verify_id, "verify_code": detail["verify_code"], "verdict": detail["verdict_level"]}),
+                now_iso,
+            ),
+        )
+        seal_id = int(cur.lastrowid)
+        conn.execute(
+            "UPDATE media_verifications SET seal_id = ?, seal_code = ?, case_id = COALESCE(?, case_id) WHERE id = ?",
+            (seal_id, seal_code, eff_case_id, verify_id),
+        )
+        conn.commit()
+
+    record_audit_event(
+        actor=actor,
+        role=role,
+        action="media_verification_sealed",
+        target_type="evidence_seal",
+        target_id=seal_id,
+        detail=f"{seal_code} <- {detail['verify_code']} | sha256={bundle_sha256[:16]}...",
+    )
+    return {
+        "seal_id": seal_id,
+        "seal_code": seal_code,
+        "bundle_sha256": bundle_sha256,
+        "media_sha256": detail["sha256"],
+        "certificate_url": f"/api/evidence/{seal_id}/certificate",
+        "verification": get_verification_detail_sync(verify_id),
+    }
+
+
+async def archive_verification_wayback(
+    verify_id: int,
+    actor: str = "Analyste SDAT",
+    role: str = "analyst",
+) -> Dict[str, Any]:
+    """Tente de figer l'URL source sur Wayback Machine (avant suppression du post) + liens Archive.today."""
+    detail = await asyncio.to_thread(get_verification_detail_sync, verify_id)
+    if not detail:
+        raise ValueError(f"Vérification #{verify_id} introuvable.")
+    src_url = (detail.get("source_url") or "").strip()
+    if not src_url.startswith(("http://", "https://")):
+        raise ValueError("Aucune URL source publique à archiver pour cette vérification (fichier local).")
+
+    links = build_wayback_links(src_url)
+    wb_res: Dict[str, Any] = {
+        "source_url": src_url,
+        "status": "blocked_sovereign" if is_sovereign_strict_mode() else "manual_ready",
+        "snapshot_url": "",
+        "wayback_save_url": links.get("wayback_save", ""),
+        "wayback_history_url": links.get("wayback_history", ""),
+        "archive_today_url": links.get("archive_today", ""),
+        "archived_at": utc_now_iso(),
+    }
+
+    if not is_sovereign_strict_mode():
+        proxy = (get_settings().outbound_http_proxy or "").strip() or None
+        try:
+            async with httpx.AsyncClient(timeout=18.0, follow_redirects=True, proxy=proxy) as client:
+                # 1. Vérifier s'il existe déjà un instantané Wayback
+                avail = await client.get("https://archive.org/wayback/available", params={"url": src_url})
+                if avail.status_code == 200:
+                    closest = (avail.json().get("archived_snapshots") or {}).get("closest") or {}
+                    if closest.get("available") and closest.get("url"):
+                        wb_res["snapshot_url"] = str(closest["url"])
+                        wb_res["status"] = "archived"
+                # 2. Soumettre une nouvelle capture SavePageNow
+                save_resp = await client.get(
+                    f"https://web.archive.org/save/{src_url}",
+                    headers={"User-Agent": "OpenVeille-SDAT/8.2"},
+                )
+                content_loc = save_resp.headers.get("content-location") or save_resp.headers.get("location") or ""
+                if content_loc.startswith("/web/"):
+                    wb_res["snapshot_url"] = f"https://web.archive.org{content_loc}"
+                    wb_res["status"] = "archived"
+                elif str(save_resp.url).startswith("https://web.archive.org/web/"):
+                    wb_res["snapshot_url"] = str(save_resp.url)
+                    wb_res["status"] = "archived"
+        except Exception as exc:
+            wb_res["note"] = f"Sauvegarde auto différée ({type(exc).__name__}) — utilisez les liens directs ci-dessous."
+
+    forensics = dict(detail.get("forensics") or {})
+    forensics["wayback_archive"] = wb_res
+    updated = await asyncio.to_thread(_persist_verification_updates_sync, verify_id, forensics=forensics)
+    record_audit_event(actor, role, "media_verification_wayback", "media_verification", verify_id, wb_res["status"])
+    return updated
 
 
 def _hydrate_verification_row(row: Any) -> Dict[str, Any]:
@@ -1119,7 +1752,7 @@ def list_verifications_sync(limit: int = 40) -> List[Dict[str, Any]]:
             SELECT id, verify_code, media_type, input_mode, source_url, title, platform, uploader,
                    upload_date, main_asset, ela_asset, sha256, file_size_bytes,
                    earliest_date_found, earliest_source, verdict_level, verdict_text,
-                   captured_by, created_at
+                   case_id, seal_id, seal_code, captured_by, created_at
             FROM media_verifications
             ORDER BY created_at DESC, id DESC
             LIMIT ?
@@ -1151,8 +1784,16 @@ def resolve_verification_asset_sync(verify_id: int, filename: str) -> Tuple[Path
     target = (sdir / clean_name).resolve()
     if not str(sdir).startswith(str(root)) or not str(target).startswith(str(sdir)) or not target.is_file():
         raise ValueError("Asset introuvable.")
-    mime = "image/png" if target.suffix.lower() == ".png" else "image/jpeg"
-    return target, mime
+    suf = target.suffix.lower()
+    mime_map = {
+        ".png": "image/png",
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".webp": "image/webp",
+        ".wav": "audio/wav",
+        ".mp4": "video/mp4",
+    }
+    return target, mime_map.get(suf, "application/octet-stream")
 
 
 def delete_verification_sync(verify_id: int, actor: str = "Analyste SDAT", role: str = "analyst") -> bool:
@@ -1182,10 +1823,14 @@ def render_verification_report_html(verify_id: int) -> str:
 
     rows_html = ""
     for k_idx, rev in (detail.get("reverse_results") or {}).items():
+        if str(k_idx).isdigit():
+            plan_lbl = f"Plan #{int(k_idx) + 1}"
+        else:
+            plan_lbl = f"Zone ROI ({(rev or {}).get('roi_label') or k_idx})"
         te_items = ((rev or {}).get("tineye") or {}).get("items") or []
         for it in te_items[:8]:
             rows_html += (
-                f"<tr><td>Plan #{int(k_idx) + 1}</td><td>TinEye</td>"
+                f"<tr><td>{e(plan_lbl)}</td><td>TinEye</td>"
                 f"<td><strong>{e(str(it.get('crawl_date') or '—'))}</strong></td>"
                 f"<td>{e(str(it.get('domain') or ''))}</td>"
                 f"<td style='word-break:break-all;'>{e(str(it.get('url') or ''))}</td></tr>"
@@ -1193,13 +1838,34 @@ def render_verification_report_html(verify_id: int) -> str:
         yx_items = ((rev or {}).get("yandex") or {}).get("items") or []
         for it in yx_items[:6]:
             rows_html += (
-                f"<tr><td>Plan #{int(k_idx) + 1}</td><td>Yandex</td>"
+                f"<tr><td>{e(plan_lbl)}</td><td>Yandex</td>"
                 f"<td>{e(str(it.get('inferred_date') or '—'))}</td>"
                 f"<td>{e(str(it.get('domain') or ''))}</td>"
                 f"<td style='word-break:break-all;'>{e(str(it.get('title') or ''))} — {e(str(it.get('url') or ''))}</td></tr>"
             )
     if not rows_html:
         rows_html = "<tr><td colspan='5' style='color:#64748b;'>Aucune occurrence web enregistrée.</td></tr>"
+
+    forensics = detail.get("forensics") or {}
+    lab_rows = ""
+    if forensics.get("ela_stats"):
+        lab_rows += f"<tr><th>Analyse ELA</th><td>{e(str(forensics['ela_stats'].get('verdict') or '—'))}</td></tr>"
+    if forensics.get("clone_report"):
+        lab_rows += f"<tr><th>Détection Clones (Copy-Move)</th><td>{e(str(forensics['clone_report'].get('summary') or '—'))}</td></tr>"
+    if forensics.get("dqt_fft"):
+        dqt = forensics["dqt_fft"]
+        lab_rows += f"<tr><th>Signature JPEG / FFT</th><td>{e(str(dqt.get('platform_signature') or ''))} · {e(str(dqt.get('fft_note') or ''))}</td></tr>"
+    if (forensics.get("ocr") or {}).get("raw_text"):
+        ocr = forensics["ocr"]
+        ocr_snip = ocr["raw_text"][:400]
+        if ocr.get("translated_fr"):
+            ocr_snip += f" | FR : {ocr['translated_fr'][:300]}"
+        lab_rows += f"<tr><th>Texte OCR détecté</th><td>{e(ocr_snip)}</td></tr>"
+    if forensics.get("weather_chrono"):
+        wc = forensics["weather_chrono"]
+        lab_rows += f"<tr><th>Météo Historique &amp; Soleil</th><td>{e(str(wc.get('location_name')))} ({e(str(wc.get('date')))} {wc.get('hour_local')}h) : {e(' · '.join(wc.get('checklist') or []))}</td></tr>"
+    if detail.get("seal_code"):
+        lab_rows += f"<tr><th>Scellé Judiciaire SHA-256</th><td><strong>{e(str(detail['seal_code']))}</strong></td></tr>"
 
     return f"""<!DOCTYPE html>
 <html lang="fr"><head><meta charset="utf-8" />
@@ -1219,20 +1885,21 @@ def render_verification_report_html(verify_id: int) -> str:
     <button onclick="window.print()" style="background:#0f172a;color:#fff;border:none;padding:8px 14px;border-radius:6px;cursor:pointer;font-weight:600;">Imprimer / Enregistrer en PDF</button>
   </div>
   <div class="hdr">
-    <div style="font-size:11px;text-transform:uppercase;color:#475569;font-weight:700;">Police Nationale de Djibouti — SDAT · Vérification Média OSINT</div>
-    <h1 style="margin:4px 0 0;font-size:20px;">Fiche de Vérification d'Antériorité ({e(detail['media_type'].upper())})</h1>
+    <div style="font-size:11px;text-transform:uppercase;color:#475569;font-weight:700;">Police Nationale de Djibouti — SDAT · Labo Média OSINT V8.2</div>
+    <h1 style="margin:4px 0 0;font-size:20px;">Fiche de Vérification d'Antériorité &amp; Forensique ({e(detail['media_type'].upper())})</h1>
     <div style="font-size:12px;color:#334155;">Référence : <strong>{e(detail['verify_code'])}</strong> · Analysé le {e(str(detail['created_at']))} par {e(str(detail['captured_by']))}</div>
   </div>
   <div class="verdict">{e(str(detail['verdict_text']))}</div>
   <div class="hash">SHA-256 : {e(str(detail['sha256']))}</div>
   <table>
-    <tr><th style="width:24%;">Objet / Titre</th><td><strong>{e(str(detail['title']))}</strong></td></tr>
+    <tr><th style="width:26%;">Objet / Titre</th><td><strong>{e(str(detail['title']))}</strong></td></tr>
     <tr><th>Origine</th><td>{e(str(detail['platform']))} {f"· {e(str(detail['source_url']))}" if detail['source_url'] else ''}</td></tr>
     <tr><th>Plus ancienne date détectée</th><td><strong>{e(str(detail['earliest_date_found'] or 'Aucune'))}</strong> {f"({e(str(detail['earliest_source']))})" if detail['earliest_source'] else ''}</td></tr>
+    {lab_rows}
   </table>
-  <h3 style="margin:16px 0 6px;font-size:14px;">Occurrences Web détectées (TinEye / Yandex)</h3>
+  <h3 style="margin:16px 0 6px;font-size:14px;">Occurrences Web détectées (TinEye / Yandex / Zones ROI)</h3>
   <table>
-    <thead><tr><th>Plan</th><th>Moteur</th><th>Date</th><th>Domaine</th><th>URL / Titre</th></tr></thead>
+    <thead><tr><th>Plan / Zone</th><th>Moteur</th><th>Date</th><th>Domaine</th><th>URL / Titre</th></tr></thead>
     <tbody>{rows_html}</tbody>
   </table>
 </body></html>"""

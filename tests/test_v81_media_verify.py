@@ -66,8 +66,8 @@ def _make_real_mp4_bytes(tmp_path: Path) -> bytes:
 def test_v81_schema_version_11_and_ssrf_guard(client, isolated_env):
     with get_db_connection() as conn:
         ver = conn.execute("PRAGMA user_version").fetchone()[0]
-    assert SCHEMA_VERSION == 11
-    assert ver == 11
+    assert SCHEMA_VERSION >= 11
+    assert ver >= 11
 
     assert client.post("/api/verify/analyze-url", json={"url": "http://127.0.0.1:8080/x.jpg"}).status_code == 403
     assert client.post("/api/verify/analyze-url", json={"url": "http://169.254.169.254/latest"}).status_code == 403

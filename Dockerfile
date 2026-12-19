@@ -27,12 +27,18 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     VIDEOS_DIR=/data/videos \
     VERIFY_DIR=/data/verify_media
 
-# Dépendances système minimales (curl healthcheck, sqlite3 backups à chaud, DejaVu TrueType, ffmpeg capture vidéo HD)
+# Dépendances système (curl healthcheck, sqlite3 backups, DejaVu TrueType, ffmpeg/ffprobe, OCR multilingue FR/EN/AR)
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     sqlite3 \
     fonts-dejavu-core \
     ffmpeg \
+    tesseract-ocr \
+    tesseract-ocr-fra \
+    tesseract-ocr-eng \
+    tesseract-ocr-ara \
+    libgl1 \
+    libglib2.0-0 \
     && rm -rf /var/lib/apt/lists/*
 
 # Création de l'utilisateur non-privilégié openveille (UID/GID 1000)

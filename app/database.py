@@ -21,7 +21,7 @@ from app.core.security import normalize_nato_score, sanitize_hex_color
 
 logger = logging.getLogger("openveille.db")
 
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 
 # Aliases de rétrocompatibilité évalués au chargement (les fonctions lisent get_settings() à chaud)
 _initial_settings = get_settings()
@@ -819,7 +819,7 @@ def _create_base_schema(cursor: sqlite3.Cursor) -> None:
         );
     """)
 
-    # V8.1 : Poste autonome de Vérification Média (Image & Vidéo inversée — TinEye/Yandex/Google Lens/Baidu + Keyframes + ELA + C2PA)
+    # V8.1 / V8.2 : Poste autonome de Vérification Média & Labo Forensique SDAT
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS media_verifications (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -843,7 +843,31 @@ def _create_base_schema(cursor: sqlite3.Cursor) -> None:
             keyframes_json TEXT DEFAULT '[]',
             forensics_json TEXT DEFAULT '{}',
             reverse_results_json TEXT DEFAULT '{}',
+            case_id INTEGER NULL REFERENCES case_files(id) ON DELETE SET NULL,
+            seal_id INTEGER NULL REFERENCES evidence_seals(id) ON DELETE SET NULL,
+            seal_code TEXT DEFAULT '',
             captured_by TEXT DEFAULT 'Analyste SDAT',
+            created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now'))
+        );
+    """)
+
+    # V8.2 : Mémoire interne anti-recyclage multi-invariante (pHash DCT + dHash + Miroir + Crop central)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS verify_fingerprints (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            verify_id INTEGER NOT NULL REFERENCES media_verifications(id) ON DELETE CASCADE,
+            verify_code TEXT NOT NULL,
+            frame_index INTEGER NOT NULL DEFAULT 0,
+            title TEXT DEFAULT '',
+            platform TEXT DEFAULT '',
+            verdict_level TEXT DEFAULT '',
+            earliest_date_found TEXT DEFAULT '',
+            sha256 TEXT DEFAULT '',
+            dhash_hex TEXT NOT NULL,
+            dhash_mirror_hex TEXT NOT NULL,
+            phash_hex TEXT NOT NULL,
+            phash_mirror_hex TEXT NOT NULL,
+            center_dhash_hex TEXT NOT NULL,
             created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now'))
         );
     """)
@@ -940,6 +964,12 @@ def _ensure_columns_for_legacy_dbs(cursor: sqlite3.Cursor) -> None:
         ("entry_hash", "TEXT DEFAULT ''"),
     ])
 
+    _add_missing("media_verifications", [
+        ("case_id", "INTEGER NULL REFERENCES case_files(id) ON DELETE SET NULL"),
+        ("seal_id", "INTEGER NULL REFERENCES evidence_seals(id) ON DELETE SET NULL"),
+        ("seal_code", "TEXT DEFAULT ''"),
+    ])
+
 
 def _ensure_indexes(cursor: sqlite3.Cursor) -> None:
     """Crée les index optimisés V6 et supprime les index redondants avec UNIQUE/PK."""
@@ -1004,6 +1034,8 @@ def _ensure_indexes(cursor: sqlite3.Cursor) -> None:
         "CREATE INDEX IF NOT EXISTS idx_sanctions_name_norm ON sanctions_entries(name_norm);",
         "CREATE INDEX IF NOT EXISTS idx_sanctions_program ON sanctions_entries(program);",
         "CREATE INDEX IF NOT EXISTS idx_media_verif_created ON media_verifications(created_at DESC);",
+        "CREATE INDEX IF NOT EXISTS idx_verify_fp_verify ON verify_fingerprints(verify_id);",
+        "CREATE INDEX IF NOT EXISTS idx_verify_fp_created ON verify_fingerprints(created_at DESC);",
     ]
     for ddl in indexes:
         cursor.execute(ddl)

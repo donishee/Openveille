@@ -1212,7 +1212,71 @@ export interface SolarChronoResponse {
   verdict: string;
 }
 
-// === V8.1 POSTE AUTONOME DE VÉRIFICATION MÉDIA (IMAGE & VIDÉO INVERSÉE) ===
+// === V8.1 / V8.2 POSTE AUTONOME DE VÉRIFICATION MÉDIA & LABO FORENSIQUE SDAT ===
+
+export interface VerifyMemoryMatch {
+  verify_id: number;
+  verify_code: string;
+  frame_index: number;
+  title: string;
+  platform: string;
+  verdict_level: string;
+  earliest_date_found: string;
+  created_at: string;
+  distance: number;
+  match_kind: string;
+  mirrored: boolean;
+}
+
+export interface VerifyOcrReport {
+  engine: string;
+  scope?: string;
+  raw_text: string;
+  lines: string[];
+  translated_fr: string;
+  dates_found: string[];
+  handles_found: string[];
+  iocs: Array<{ ioc_type: string; value_defanged: string }>;
+  ocr_at?: string;
+}
+
+export interface WeatherChronoResponse {
+  location_name: string;
+  lat: number;
+  lon: number;
+  date: string;
+  hour_local: number;
+  tz_offset_hours: number;
+  weather: {
+    available: boolean;
+    blocked_by_sovereign_mode: boolean;
+    source: string;
+    weather_code?: number;
+    condition_fr?: string;
+    temperature_c?: number | null;
+    precipitation_mm?: number | null;
+    cloud_cover_pct?: number | null;
+    wind_kmh?: number | null;
+    daily_rain_sum_mm?: number | null;
+    daily_temp_max_c?: number | null;
+    daily_temp_min_c?: number | null;
+    sunrise_utc?: string;
+    sunset_utc?: string;
+    error?: string;
+  };
+  solar: SolarChronoResponse;
+  checklist: string[];
+  checked_at: string;
+}
+
+export interface VerifySealResponse {
+  seal_id: number;
+  seal_code: string;
+  bundle_sha256: string;
+  media_sha256: string;
+  certificate_url: string;
+  verification: MediaVerificationDetail;
+}
 
 export interface VideoKeyframeItem {
   index: number;
@@ -1220,7 +1284,10 @@ export interface VideoKeyframeItem {
   width: number;
   height: number;
   approx_sec: number | null;
+  sharpness_score?: number;
+  is_recommended?: boolean;
   dhash_hex: string;
+  phash_hex?: string;
   local_match?: {
     fingerprint_id: number;
     article_id?: number | null;
@@ -1231,6 +1298,7 @@ export interface VideoKeyframeItem {
     distance: number;
     mirrored?: boolean;
   } | null;
+  verify_memory_match?: VerifyMemoryMatch | null;
 }
 
 export interface ReverseSearchFrameResult {
@@ -1238,6 +1306,11 @@ export interface ReverseSearchFrameResult {
   searched_at: string;
   earliest_web_date: string;
   earliest_web_source: string;
+  roi_asset?: string;
+  roi_label?: string;
+  roi_frame_index?: number;
+  roi_box?: { norm: { x: number; y: number; w: number; h: number }; px: number[]; width: number; height: number };
+  roi_ocr?: VerifyOcrReport;
   tineye: {
     status: string;
     count: number;
@@ -1289,6 +1362,9 @@ export interface MediaVerificationSummary {
   earliest_source: string;
   verdict_level: "recycled_old" | "edited_or_ai" | "recent_or_new" | "unverified" | string;
   verdict_text: string;
+  case_id?: number | null;
+  seal_id?: number | null;
+  seal_code?: string;
   captured_by: string;
   created_at: string;
 }
@@ -1298,7 +1374,53 @@ export interface MediaVerificationDetail extends MediaVerificationSummary {
   forensics: {
     exif?: ExifInspectionReport;
     c2pa?: { has_c2pa: boolean; has_ai_marker: boolean; has_editor_marker: boolean; markers: string[] };
-    local_dhash?: { dhash_hex: string; dhash_mirror_hex: string; local_match?: VideoKeyframeItem["local_match"] };
+    local_dhash?: {
+      dhash_hex: string;
+      dhash_mirror_hex: string;
+      phash_hex?: string;
+      center_dhash_hex?: string;
+      local_match?: VideoKeyframeItem["local_match"];
+      verify_memory_match?: VerifyMemoryMatch | null;
+    };
+    auto_crop?: { trimmed: boolean; orig_size?: number[]; cropped_size?: number[]; asset?: string };
+    ela_stats?: { quality: number; scale: number; anomaly_score: number; p98_median_ratio: number; verdict: string };
+    noise_asset?: string;
+    clones_asset?: string;
+    clone_report?: { checked: boolean; suspicious: boolean; clusters_count: number; matched_pairs: number; summary?: string };
+    dqt_fft?: {
+      is_jpeg: boolean;
+      estimated_quality: number | null;
+      platform_signature: string;
+      luma_table_head?: number[];
+      fft_hf_ratio: number | null;
+      fft_note: string;
+    };
+    ocr?: VerifyOcrReport;
+    spectrogram_asset?: string;
+    audio_transcript?: {
+      language: string;
+      language_label: string;
+      quality_warning: string;
+      audio_asset: string;
+      status: string;
+      transcript: string;
+      translated_fr: string;
+      duration_sec: number | null;
+      error?: string;
+      transcribed_at: string;
+    };
+    weather_chrono?: WeatherChronoResponse;
+    archive_links?: { wayback_save?: string; wayback_history?: string; archive_today?: string };
+    wayback_archive?: {
+      source_url: string;
+      status: string;
+      snapshot_url: string;
+      wayback_save_url: string;
+      wayback_history_url: string;
+      archive_today_url: string;
+      note?: string;
+      archived_at: string;
+    };
     video_container?: {
       creation_time: string;
       encoder: string;
@@ -1307,6 +1429,21 @@ export interface MediaVerificationDetail extends MediaVerificationSummary {
       resolution: string;
       gps_iso6709: string;
       anomalies: string[];
+      deep_probe?: {
+        probe_tool: string;
+        format_name: string;
+        bit_rate_kbps: number | null;
+        video_codec: string;
+        video_profile: string;
+        pix_fmt: string;
+        fps: string;
+        has_audio: boolean;
+        audio_codec: string;
+        audio_sample_rate: number | null;
+        audio_channels: number | null;
+        tags: Record<string, string>;
+        editing_flags: string[];
+      };
       c2pa?: { has_c2pa: boolean; has_ai_marker: boolean; has_editor_marker: boolean; markers: string[] };
     };
     platform_upload_date?: string;

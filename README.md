@@ -1,4 +1,4 @@
-# OpenVeille V8.1 — Vérification Image & Vidéo Inversée, Suite OSINT XXL & Pack Cyber SDAT
+# OpenVeille V8.2 — Labo Média OSINT, Suite Cyber & Veille Stratégique SDAT
 
 > Plateforme souveraine 100 % CPU de veille stratégique, OSINT multilingue, Cyber Threat Intelligence (CTI), forensique probatoire, analyse assistée par IA hybride et production de Revues de Presse SDAT — Djibouti, Corne de l'Afrique, Mer Rouge & Péninsule Arabique.
 
@@ -6,10 +6,10 @@
 
 ## Démarrage rapide — Tour Windows avec Docker Desktop (Recommandé, 0 config)
 
-Aucune installation de Python ni de Node.js requise sur Windows : Docker construit et démarre toute la plateforme V8.1 (Backend + Interface React + Persistance `./data` et `./backups`) en **une seule commande**, sans aucune clé API obligatoire.
+Aucune installation de Python ni de Node.js requise sur Windows : Docker construit et démarre toute la plateforme V8.2 (Backend + Interface React + FFmpeg/ffprobe + OCR AR/FR/EN + Persistance `./data` et `./backups`) en **une seule commande**, sans aucune clé API obligatoire.
 
 ```bash
-# 1. Récupérer le projet (branche active V8.1)
+# 1. Récupérer le projet (branche active V8.2)
 git clone -b feature/openveille-v6 https://github.com/donishee/Openveille.git
 cd Openveille
 
@@ -61,13 +61,17 @@ docker compose up -d --build
 
 ---
 
-## Fonctionnalités majeures — Version 8.1 (« Poste Autonome Vérif Image / Vidéo » — 0 clé API)
+## Fonctionnalités majeures — Version 8.2 (« Labo Média SDAT XXL » — 0 clé API)
 
-- **Vérification Chronologique & Recherche Inversée Image / Vidéo Autonome** (`Onglet Cyber & OSINT` → **`Vérif Image / Vidéo`**, totalement indépendant des dépêches) :
-  - Collez **n'importe quel lien** (Facebook, TikTok, YouTube, X/Twitter, Instagram, Telegram, ou image directe) **ou déposez un fichier local** (JPG/PNG/WebP/MP4/MOV/WebM reçu par WhatsApp ou Telegram).
-  - **Vidéo inversée automatique (méthode InVID / AFP)** : téléchargement HD via `yt-dlp` + `curl_cffi`, extraction automatique des **plans clés (keyframes) par détection de changement de scène FFmpeg**, et recherche inversée en 1 clic sur n'importe quel plan clé.
-  - **Recherche inversée multi-moteurs 100 % sans clé API** (`PicImageSearch`) : **TinEye** trié par date d'indexation croissante (*1ère apparition exacte sur le web*), **Yandex Images** (lieux, visages, architectures, jusqu'à 200 correspondances), **Google Lens pré-chargé** (ouverture en 1 clic sans copier-coller) et **Baidu**.
-  - **Forensique locale & Anti-Tromperie** : carte de chaleur **ELA** (*Error Level Analysis* — détection de photomontage/copier-coller), détection de **retournement miroir** (`dHash 64-bit` normal + inversé contre votre historique local), scan des marqueurs **C2PA / IA** (Midjourney, DALL-E, Sora, Stable Diffusion), métadonnées cachées **EXIF / GPS** et conteneur vidéo **`ffmpeg`** (`creation_time`, encodeur, GPS ISO-6709), **Verdict Chronologique** automatique et **Rapport A4 imprimable (SHA-256)**.
+- **Poste Autonome de Vérification Média & Labo Forensique** (`Onglet Cyber & OSINT` → **`Vérif Image / Vidéo`**, totalement indépendant des dépêches) :
+  - **Entrée libre (Lien ou Fichier)** : collez **n'importe quel lien** (Facebook, TikTok, YouTube, X/Twitter, Instagram, Telegram, ou image directe) **ou déposez un fichier local** (JPG/PNG/WebP/MP4/MOV/WebM reçu par WhatsApp ou Telegram).
+  - **Auto-Crop anti-bandeaux + Sélection de Zone Précise (Crop ROI à la souris)** : suppression automatique des barres noires/blanches TikTok/WhatsApp et traçage interactif sur un visage, véhicule, écusson, plaque ou bâtiment pour cibler la recherche inversée & l'OCR uniquement sur ce détail.
+  - **Vidéo inversée Pro (InVID / AFP)** : extraction automatique des **plans clés FFmpeg** classés par score de netteté/entropie et **scan parallèle automatique des 3 meilleurs plans clés**.
+  - **Recherche inversée multi-moteurs 100 % sans clé API** (`PicImageSearch`) : **TinEye** trié par date d'indexation croissante (*1ère apparition exacte*), **Yandex Images** (lieux, visages, architectures), **Google Lens pré-chargé** en 1 clic et **Baidu**.
+  - **Labo Forensique Visuel Pro (100 % CPU)** : **ELA réglable** (curseurs qualité/échelle + score d'anomalie 0–100), **Carte de Bruit Capteur** (*Noise Residual*), **Détecteur de Clones** (*Copy-Move Forgery*), **Tables de Quantisation JPEG (`DQT`) & FFT 2D**, **C2PA / IA**, **Audit Vidéo profond `ffprobe`** et **Spectrogramme Audio FFmpeg** (repérage de collages/doublages audio).
+  - **OCR Multilingue CPU & Audio Whisper** : lecture des textes incrustés (Tesseract `FR/EN/AR` dans Docker + `RapidOCR ONNX`) + auto-traduction FR + extraction dates/`@comptes`/IOC + extraction/transcription audio Whisper 1-clic.
+  - **Météo Historique Officielle + Ombres Solaires (0 clé API)** : archives horaires mondiales depuis 1940 via **Open-Meteo Archive** couplées au calculateur solaire NOAA offline pour vérifier ou démentir une date/lieu sur des vidéos inédites.
+  - **Mémoire Interne Multi-Invariante & Passerelle Judiciaire 1-Clic** : mémorisation automatique des 5 empreintes (`dHash`, miroir, `pHash DCT`, crop central) de chaque vérification SDAT, **Rattachement Dossier d'Enquête**, **Scellé Probatoire SHA-256** (`SDAT-EV-...`), capture **Wayback Machine / Archive.today** et **Fiche A4 / PDF**.
 
 ## Fonctionnalités majeures — Version 8.0 (« Suite OSINT XXL & Capture Vidéo HD »)
 
@@ -124,7 +128,7 @@ npm run dev
 ### Tests automatisés & qualité
 
 ```bash
-# Backend (84 tests : sécurité SSRF/XSS/CORS, SQLite/FTS5, OSINT, Bulletin, Pack Cyber V7, Suite OSINT V8.0, Vérif Média V8.1, parité OpenAPI)
+# Backend (87 tests : sécurité SSRF/XSS/CORS, SQLite/FTS5, OSINT, Bulletin, Pack Cyber V7, Suite OSINT V8.0, Labo Média V8.1/V8.2, parité OpenAPI)
 uv run --python 3.12 pytest -v tests/
 
 # Frontend (TypeScript strict + Vitest + Build production)
