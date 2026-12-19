@@ -45,6 +45,7 @@ from app.routers import (
     cyber,
     intelligence,
     keywords_theaters,
+    osint_v8,
     reports,
     sources,
     system,
@@ -52,8 +53,10 @@ from app.routers import (
     v61_suite,
 )
 from app.services.clustering import rebuild_recent_clusters
+from app.services.cti_enrichment import sync_threat_feeds
 from app.services.cti_radar import scan_local_threat_claims_sync, sync_cyber_advisories
 from app.services.geo_engine import backfill_geolocations
+from app.services.sanctions_osint import ensure_baseline_sanctions_sync
 from app.services.image_forensics import fingerprint_recent_media_batch
 from app.services.notifier import broadcast_bulletin_digest
 from app.services.page_monitor import run_all_page_monitors
@@ -111,6 +114,7 @@ async def lifespan(app: FastAPI):
 
     # Initialisation SQLite & migrations versionnées (non-bloquant via thread)
     await asyncio.to_thread(init_db)
+    await asyncio.to_thread(ensure_baseline_sanctions_sync)
     await asyncio.to_thread(sanitize_existing_articles_in_db)
     await asyncio.to_thread(sanctuary_french_articles_in_db)
     await asyncio.to_thread(purge_old_articles, settings.retention_raw_hours, settings.retention_qualified_days)
@@ -233,6 +237,7 @@ async def lifespan(app: FastAPI):
         )
         async def _job_cyber_radar() -> None:
             await sync_cyber_advisories()
+            await sync_threat_feeds()
             await asyncio.to_thread(scan_local_threat_claims_sync, 14)
 
         scheduler.add_job(
@@ -252,7 +257,7 @@ async def lifespan(app: FastAPI):
             **job_defaults,
         )
         scheduler.start()
-        logger.info("Ordonnanceur APScheduler OpenVeille V7.0 démarré (13 tâches async vérifiées).")
+        logger.info("Ordonnanceur APScheduler OpenVeille V8.0 démarré (13 tâches async vérifiées).")
         _track_task(asyncio.to_thread(backfill_geolocations, 1500))
 
         # Amorçage initial uniquement si la base est vide
@@ -307,6 +312,7 @@ def create_app() -> FastAPI:
     application.include_router(reports.router)
     application.include_router(audio.router)
     application.include_router(cyber.router)
+    application.include_router(osint_v8.router)
 
     # 4. Montage médias locaux sanctuarisés
     os.makedirs(settings.media_dir, exist_ok=True)

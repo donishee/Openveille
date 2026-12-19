@@ -15,6 +15,7 @@ import html
 import io
 import json
 import logging
+import math
 import os
 import re
 import secrets
@@ -257,6 +258,175 @@ def inspect_pdf_bytes(raw_bytes: bytes, filename: str = "document.pdf") -> Dict[
     }
 
 
+def inspect_office_bytes(raw_bytes: bytes, filename: str = "document.docx") -> Dict[str, Any]:
+    """Extrait les métadonnées forensiques d'un fichier Word (.docx) ou Excel (.xlsx) + IOC embarqués."""
+    sha256 = hashlib.sha256(raw_bytes).hexdigest()
+    size_bytes = len(raw_bytes)
+    low = (filename or "").lower()
+    is_xlsx = low.endswith(".xlsx")
+    extracted_chunks: List[str] = []
+    anomalies: List[str] = []
+    metadata: Dict[str, str] = {}
+    summary_count = 0
+
+    if is_xlsx:
+        import openpyxl
+
+        wb = openpyxl.load_workbook(io.BytesIO(raw_bytes), read_only=True, data_only=True)
+        props = wb.properties
+        metadata = {
+            "title": str(getattr(props, "title", "") or "")[:200],
+            "author": str(getattr(props, "creator", "") or "")[:200],
+            "last_modified_by": str(getattr(props, "lastModifiedBy", "") or "")[:200],
+            "subject": str(getattr(props, "subject", "") or "")[:200],
+            "creator": "Microsoft Excel / OpenXML",
+            "producer": ", ".join(wb.sheetnames[:10]),
+            "creation_date": str(getattr(props, "created", "") or ""),
+            "mod_date": str(getattr(props, "modified", "") or ""),
+        }
+        summary_count = len(wb.sheetnames)
+        cells_scanned = 0
+        for ws in wb.worksheets[:8]:
+            for row in ws.iter_rows(values_only=True):
+                for val in row:
+                    if val is not None:
+                        extracted_chunks.append(str(val)[:500])
+                        cells_scanned += 1
+                        if cells_scanned >= 2000:
+                            break
+                if cells_scanned >= 2000:
+                    break
+        wb.close()
+    else:
+        import docx
+
+        doc = docx.Document(io.BytesIO(raw_bytes))
+        cp = doc.core_properties
+        metadata = {
+            "title": str(cp.title or "")[:200],
+            "author": str(cp.author or "")[:200],
+            "last_modified_by": str(cp.last_modified_by or "")[:200],
+            "subject": str(cp.subject or "")[:200],
+            "creator": str(cp.category or "Microsoft Word / OpenXML")[:200],
+            "producer": f"Révision {cp.revision or 1}",
+            "creation_date": str(cp.created or ""),
+            "mod_date": str(cp.modified or ""),
+        }
+        summary_count = len(doc.paragraphs)
+        for p in doc.paragraphs[:600]:
+            if p.text:
+                extracted_chunks.append(p.text[:2000])
+        for tbl in doc.tables[:20]:
+            for r in tbl.rows[:100]:
+                for c in r.cells:
+                    if c.text:
+                        extracted_chunks.append(c.text[:500])
+
+    full_text = "\n".join(extracted_chunks)
+    iocs = extract_iocs_from_text(full_text)
+    if metadata.get("author"):
+        anomalies.append(f"Auteur embarqué dans le fichier Office : {metadata['author']}")
+    if metadata.get("last_modified_by") and metadata["last_modified_by"] != metadata.get("author"):
+        anomalies.append(f"Dernier modificateur différent de l'auteur : {metadata['last_modified_by']}")
+    if iocs:
+        anomalies.append(f"{len(iocs)} indicateur(s) IOC détecté(s) dans le document Office.")
+
+    return {
+        "kind": "xlsx" if is_xlsx else "docx",
+        "filename": filename[:140],
+        "sha256": sha256,
+        "size_bytes": size_bytes,
+        "page_count": summary_count,
+        "is_encrypted": False,
+        "metadata": metadata,
+        "iocs": iocs,
+        "anomalies": anomalies,
+        "inspected_at": utc_now_iso(),
+    }
+
+
+def compute_solar_chronolocation(lat: float, lon: float, dt_iso: str) -> Dict[str, Any]:
+    """
+    Calculateur astronomique solaire 100 % offline (algorithme NOAA simplifié) pour la chronolocalisation
+    OSINT : calcule la position du soleil et la direction/longueur exacte des ombres à une date et un lieu donnés.
+    """
+    if not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
+        raise ValueError("Coordonnées GPS hors bornes (lat -90..90, lon -180..180).")
+    dt = _parse_iso_dt(dt_iso)
+    if not dt:
+        raise ValueError("Horodatage ISO invalide (ex: 2026-12-20T09:30:00+03:00).")
+
+    dt_utc = dt.astimezone(timezone.utc)
+    day_of_year = dt_utc.timetuple().tm_yday
+    utc_hour = dt_utc.hour + dt_utc.minute / 60.0 + dt_utc.second / 3600.0
+
+    # Angle fractionnaire de l'année (radians)
+    gamma = 2.0 * math.pi / 365.0 * (day_of_year - 1 + (utc_hour - 12.0) / 24.0)
+    eq_time = 229.18 * (
+        0.000075
+        + 0.001868 * math.cos(gamma)
+        - 0.032077 * math.sin(gamma)
+        - 0.014615 * math.cos(2 * gamma)
+        - 0.040849 * math.sin(2 * gamma)
+    )
+    decl = (
+        0.006918
+        - 0.399912 * math.cos(gamma)
+        + 0.070257 * math.sin(gamma)
+        - 0.006758 * math.cos(2 * gamma)
+        + 0.000907 * math.sin(2 * gamma)
+        - 0.002697 * math.cos(3 * gamma)
+        + 0.00148 * math.sin(3 * gamma)
+    )
+
+    time_offset = eq_time + 4.0 * lon
+    tst = (utc_hour * 60.0 + time_offset) % 1440.0
+    ha_deg = tst / 4.0 - 180.0
+    ha_rad = math.radians(ha_deg)
+    lat_rad = math.radians(lat)
+
+    sin_elev = math.sin(lat_rad) * math.sin(decl) + math.cos(lat_rad) * math.cos(decl) * math.cos(ha_rad)
+    sin_elev = max(-1.0, min(1.0, sin_elev))
+    elev_rad = math.asin(sin_elev)
+    elev_deg = math.degrees(elev_rad)
+
+    cos_az = (math.sin(decl) - math.sin(lat_rad) * sin_elev) / max(1e-9, math.cos(lat_rad) * math.cos(elev_rad))
+    cos_az = max(-1.0, min(1.0, cos_az))
+    az_deg = math.degrees(math.acos(cos_az))
+    if ha_deg > 0:
+        az_deg = (360.0 - az_deg) % 360.0
+
+    shadow_az = (az_deg + 180.0) % 360.0
+    dirs = ["Nord", "Nord-Est", "Est", "Sud-Est", "Sud", "Sud-Ouest", "Ouest", "Nord-Ouest"]
+    sun_compass = dirs[int(((az_deg + 22.5) % 360) // 45)]
+    shadow_compass = dirs[int(((shadow_az + 22.5) % 360) // 45)]
+
+    is_daylight = elev_deg > 0.5
+    shadow_ratio = round(1.0 / math.tan(elev_rad), 2) if is_daylight else None
+
+    if is_daylight:
+        verdict = (
+            f"Jour confirmé : soleil au {sun_compass} ({az_deg:.1f}°), élévation {elev_deg:.1f}°. "
+            f"L'ombre d'un objet de 1 m mesure ~{shadow_ratio} m et pointe vers le {shadow_compass} ({shadow_az:.1f}°)."
+        )
+    else:
+        verdict = f"Nuit / crépuscule à cet horaire (élévation solaire {elev_deg:.1f}°) : une photo en plein soleil serait incohérente."
+
+    return {
+        "lat": round(lat, 6),
+        "lon": round(lon, 6),
+        "datetime_utc": dt_utc.isoformat(timespec="seconds"),
+        "solar_elevation_deg": round(elev_deg, 2),
+        "solar_azimuth_deg": round(az_deg, 2),
+        "sun_compass": sun_compass,
+        "shadow_azimuth_deg": round(shadow_az, 2),
+        "shadow_compass": shadow_compass,
+        "shadow_length_ratio": shadow_ratio,
+        "is_daylight": is_daylight,
+        "verdict": verdict,
+    }
+
+
 async def inspect_article_image_exif(article_id: int) -> Dict[str, Any]:
     """Récupère l'image d'un article (locale ou distante brute via safe_fetch) et persiste son rapport EXIF."""
     settings = get_settings()
@@ -388,6 +558,23 @@ async def seal_article_evidence(
 
     sealed_at = utc_now_iso()
     seal_code = f"SEAL-{datetime.now(timezone.utc).strftime('%Y%m%d')}-{secrets.token_hex(3).upper()}"
+    ev_dir = _ensure_evidence_dir()
+
+    # Capture best-effort du HTML brut de la page d'origine (preuve avant modification/suppression)
+    raw_html_sha256 = ""
+    raw_html_bytes = 0
+    raw_html_filename = ""
+    src_url = (art["original_resolved_url"] or art["url"] or "").strip()
+    if src_url.startswith(("http://", "https://")):
+        try:
+            hres = await safe_fetch(src_url, timeout=8.0, max_bytes=1500 * 1024, use_curl_fallback=False)
+            if hres.status_code == 200 and hres.content and b"<" in hres.content[:400]:
+                raw_html_sha256 = hashlib.sha256(hres.content).hexdigest()
+                raw_html_bytes = len(hres.content)
+                raw_html_filename = f"{seal_code}.html"
+                (ev_dir / raw_html_filename).write_bytes(hres.content)
+        except Exception:
+            pass
 
     exif_parsed: Any = None
     if art["exif_metadata_json"]:
@@ -397,7 +584,7 @@ async def seal_article_evidence(
             exif_parsed = None
 
     bundle = {
-        "schema": "openveille-evidence-bundle/v1",
+        "schema": "openveille-evidence-bundle/v2",
         "seal_code": seal_code,
         "sealed_at_utc": sealed_at,
         "sealed_by": actor,
@@ -428,6 +615,11 @@ async def seal_article_evidence(
             "media_sha256": media_sha256,
             "media_size_bytes": media_size,
         },
+        "raw_html_snapshot": {
+            "filename": raw_html_filename,
+            "sha256": raw_html_sha256,
+            "size_bytes": raw_html_bytes,
+        },
         "tags": tags,
         "iocs": iocs,
         "exif_report": exif_parsed,
@@ -436,7 +628,6 @@ async def seal_article_evidence(
     bundle_bytes = json.dumps(bundle, ensure_ascii=False, sort_keys=True, indent=2).encode("utf-8")
     bundle_sha256 = hashlib.sha256(bundle_bytes).hexdigest()
 
-    ev_dir = _ensure_evidence_dir()
     bundle_file = ev_dir / f"{seal_code}.json"
     bundle_file.write_bytes(bundle_bytes)
 
@@ -444,6 +635,8 @@ async def seal_article_evidence(
         "seal_note": (note or "").strip()[:300],
         "ioc_count": len(iocs),
         "has_exif": bool(exif_parsed and exif_parsed.get("has_exif")),
+        "has_raw_html": bool(raw_html_sha256),
+        "raw_html_sha256": raw_html_sha256,
         "reliability_score": art["reliability_score"] or "",
     }
 

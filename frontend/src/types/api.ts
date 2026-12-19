@@ -848,6 +848,9 @@ export interface CyberSummaryResponse {
   evidence_seals_total: number;
   watch_stack_count: number;
   brand_watch_count: number;
+  videos_total?: number;
+  threat_feeds_regional?: number;
+  sanctions_total?: number;
   sovereign_strict_mode: boolean;
   media_proxy_enabled: boolean;
   audit_chain_valid: boolean;
@@ -960,7 +963,7 @@ export interface ExifInspectionReport {
 }
 
 export interface PdfInspectionReport {
-  kind: "pdf";
+  kind: "pdf" | "docx" | "xlsx";
   filename: string;
   sha256: string;
   size_bytes: number;
@@ -969,6 +972,7 @@ export interface PdfInspectionReport {
   metadata: {
     title: string;
     author: string;
+    last_modified_by?: string;
     subject: string;
     creator: string;
     producer: string;
@@ -1008,4 +1012,202 @@ export interface EvidenceVerifyResponse {
   file_size_bytes: number;
   verified_at: string;
   reason: string;
+}
+
+// === V8.0 SUITE OSINT XXL & CAPTURE VIDÉO PROBATOIRE ===
+
+export interface VideoArchiverStatus {
+  ready: boolean;
+  yt_dlp_installed: boolean;
+  yt_dlp_version: string;
+  ffmpeg_available: boolean;
+  ffmpeg_source: string;
+  curl_cffi_available: boolean;
+  cookies_file_present: boolean;
+  max_mb: number;
+  archived_count: number;
+}
+
+export interface VideoProbeResponse {
+  url: string;
+  platform: string;
+  title: string;
+  uploader: string;
+  upload_date: string;
+  duration_sec: number | null;
+  thumbnail_url: string;
+  view_count: number | null;
+  description: string;
+  best_resolution: string;
+  available_heights: number[];
+}
+
+export interface VideoArchiveItem {
+  id: number;
+  seal_code: string;
+  source_url: string;
+  platform: string;
+  title: string;
+  uploader: string;
+  upload_date: string;
+  duration_sec: number | null;
+  width: number | null;
+  height: number | null;
+  resolution_label: string;
+  filename: string;
+  file_size_bytes: number;
+  sha256: string;
+  thumbnail_url: string;
+  quality_mode: string;
+  status: "queued" | "downloading" | "processing" | "completed" | "failed" | string;
+  progress_pct: number;
+  error_msg: string;
+  case_id: number | null;
+  captured_by: string;
+  metadata?: Record<string, unknown>;
+  created_at: string;
+  completed_at: string | null;
+}
+
+export interface VideoVerifyResponse {
+  valid: boolean;
+  archive_id: number;
+  seal_code: string;
+  expected_sha256: string;
+  actual_sha256: string;
+  verified_at: string;
+  reason: string;
+}
+
+export interface EnrichmentResponse {
+  ioc_type: string;
+  value_raw: string;
+  value_defanged: string;
+  risk_score: number;
+  risk_level: "critical" | "high" | "medium" | "low" | "info" | string;
+  summary: string;
+  data: {
+    local_ioc_occurrences?: number;
+    local_threat_feed_hits?: Array<{ feed_source: string; title: string; actor_or_family: string; severity: string }>;
+    dns?: { A: string[]; MX: string[]; NS: string[]; TXT: string[] };
+    ptr?: string;
+    rdap?: Record<string, unknown>;
+    urlhaus?: { listed: boolean; url_count: number };
+    malwarebazaar?: { found: boolean; signature?: string; file_type?: string; tags?: string[] };
+    virustotal?: Record<string, number>;
+    blockchain?: { tx_count: number; total_received_btc: number; balance_btc: number };
+    advisories?: Array<{ source: string; advisory_id: string; title: string; is_kev: number }>;
+    explorers?: Array<{ label: string; url: string }>;
+    signals?: string[];
+  };
+  enriched_at: string;
+  cached: boolean;
+}
+
+export interface ThreatFeedItem {
+  id: number;
+  feed_source: "ransomware_live" | "urlhaus" | string;
+  title: string;
+  actor_or_family: string;
+  country: string;
+  sector: string;
+  indicator: string;
+  indicator_defanged: string;
+  severity: string;
+  url: string;
+  published_at: string;
+  is_regional: boolean;
+  detail: string;
+}
+
+export interface ThreatFeedsResponse {
+  items: ThreatFeedItem[];
+  total: number;
+  regional_total: number;
+}
+
+export interface CorrelationResponse {
+  cross_case_iocs: Array<{
+    ioc_type: string;
+    value_raw: string;
+    value_defanged: string;
+    cases_count: number;
+    cases_list: string;
+  }>;
+  multi_source_iocs: Array<{
+    ioc_type: string;
+    value_raw: string;
+    value_defanged: string;
+    articles_count: number;
+    sources_count: number;
+    sources_list: string;
+    last_seen_at: string;
+  }>;
+  cross_case_entities: Array<{
+    entity_name: string;
+    cases_count: number;
+    cases: string[];
+  }>;
+  stats: {
+    cross_case_iocs_count: number;
+    multi_source_iocs_count: number;
+    cross_case_entities_count: number;
+  };
+}
+
+export interface SanctionItem {
+  id: number;
+  source: string;
+  external_id: string;
+  name: string;
+  aliases: string[];
+  entity_type: string;
+  program: string;
+  nationality: string;
+  remarks: string;
+  listed_on: string;
+}
+
+export interface SanctionsSearchResponse {
+  items: SanctionItem[];
+  total_in_db: number;
+  programs: string[];
+}
+
+export interface SanctionEntityMatch {
+  sdat_entity: string;
+  sdat_category: string;
+  sanction_id: string;
+  sanction_name: string;
+  program: string;
+  listed_on: string;
+  remarks: string;
+}
+
+export interface OsintPivotResponse {
+  query: string;
+  detected_kind: string;
+  local_hits: {
+    articles: Array<{ id: number; title: string; source_name: string; published_at: string; engine: string; reliability_score: string }>;
+    cases: Array<{ id: number; code_ref: string; title: string; theater: string; status: string; priority: string }>;
+    iocs: Array<{ id: number; ioc_type: string; value_defanged: string; source_name: string; first_seen_at: string }>;
+    sanctions: SanctionItem[];
+  };
+  wayback: { available: boolean; url: string; timestamp?: string; status?: string } | null;
+  dorks: Array<{ label: string; query: string; url: string }>;
+  pivots: Array<{ label: string; url: string }>;
+}
+
+export interface SolarChronoResponse {
+  lat: number;
+  lon: number;
+  datetime_utc: string;
+  solar_elevation_deg: number;
+  solar_azimuth_deg: number;
+  sun_compass: string;
+  shadow_azimuth_deg: number;
+  shadow_compass: string;
+  shadow_length_ratio: number | null;
+  is_daylight: boolean;
+  verdict: string;
 }

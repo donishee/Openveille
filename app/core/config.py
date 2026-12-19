@@ -30,8 +30,8 @@ class Settings(BaseSettings):
     )
 
     # Identité & Runtime
-    app_name: str = "OpenVeille V7 — Desk Intelligence & Cyber SDAT"
-    app_version: str = "7.0.0"
+    app_name: str = "OpenVeille V8 — Suite OSINT XXL & Cyber SDAT"
+    app_version: str = "8.0.0"
     debug: bool = False
     app_base_url: str = Field(default="http://127.0.0.1:8080", alias="APP_BASE_URL")
     disable_scheduler: bool = Field(default=False, alias="DISABLE_SCHEDULER")
@@ -42,6 +42,9 @@ class Settings(BaseSettings):
     media_dir: str = Field(default="", alias="MEDIA_DIR")
     bulletins_dir: str = Field(default="", alias="BULLETINS_DIR")
     evidence_dir: str = Field(default="", alias="EVIDENCE_DIR")
+    videos_dir: str = Field(default="", alias="VIDEOS_DIR")
+    video_max_mb: int = Field(default=500, ge=25, le=2048, alias="VIDEO_MAX_MB")
+    virustotal_api_key: str = Field(default="", alias="VIRUSTOTAL_API_KEY")
 
     # Rétention SDAT
     retention_raw_hours: int = Field(default=48, ge=1, le=8760, alias="RETENTION_RAW_HOURS")
@@ -136,11 +139,13 @@ class Settings(BaseSettings):
             self.bulletins_dir = str(Path(self.database_path).parent / "bulletins")
         if not self.evidence_dir:
             self.evidence_dir = str(Path(self.database_path).parent / "evidence")
+        if not self.videos_dir:
+            self.videos_dir = str(Path(self.database_path).parent / "videos")
 
     def ensure_directories(self) -> None:
         """Crée les répertoires de persistance sans échouer sur chemins relatifs nus."""
         db_parent = os.path.dirname(os.path.abspath(self.database_path))
-        for path in (db_parent, self.backup_dir, self.media_dir, self.bulletins_dir, self.evidence_dir):
+        for path in (db_parent, self.backup_dir, self.media_dir, self.bulletins_dir, self.evidence_dir, self.videos_dir):
             if path:
                 os.makedirs(path, exist_ok=True)
 

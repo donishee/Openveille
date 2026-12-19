@@ -1,4 +1,4 @@
-# OpenVeille V7.0 — Desk d'Intelligence OSINT & Pack Cyber (SDAT)
+# OpenVeille V8.0 — Suite OSINT XXL, Pack Cyber SDAT & Capture Vidéo HD Probatoire
 
 > Plateforme souveraine 100 % CPU de veille stratégique, OSINT multilingue, Cyber Threat Intelligence (CTI), forensique probatoire, analyse assistée par IA hybride et production de Revues de Presse SDAT — Djibouti, Corne de l'Afrique, Mer Rouge & Péninsule Arabique.
 
@@ -61,7 +61,16 @@ docker compose up -d --build
 
 ---
 
-## Fonctionnalités majeures — Version 7.0 (« Pack Cyber SDAT »)
+## Fonctionnalités majeures — Version 8.0 (« Suite OSINT XXL & Capture Vidéo HD »)
+
+- **Capture & Archivage Vidéo HD Probatoire** (`yt-dlp` + impersonation Chrome `curl_cffi` + `ffmpeg`) : collez un lien **Facebook, TikTok (sans filigrane), YouTube, X/Twitter, Instagram, Telegram** (+1 800 sites), aperçu qualité/résolution, téléchargement meilleure qualité MP4 ou Audio MP3 192k, lecteur intégré, téléchargement sur poste, **empreinte SHA-256**, vérification d'intégrité et **Certificat A4 imprimable** (persisté dans `./data/videos`).
+- **Enrichisseur Technique IOC 1-Clic** : sur n'importe quel domaine, IPv4, hash, CVE ou wallet crypto — DNS passif (DoH), RDAP/WHOIS (âge du domaine anti-phishing), ASN/pays, **MalwareBazaar / URLhaus** (Abuse.ch), solde BTC public et score de risque 0–100 (cache 24 h).
+- **Flux Menaces Temps Réel** : synchronisation automatique **Ransomware.live** (alertes automatiques sur les victimes Afrique de l'Est / Corne / Mer Rouge) & **URLhaus**.
+- **Criblage Sanctions ONU 100 % Offline** : synchronisation locale de la Liste Consolidée officielle du Conseil de Sécurité de l'ONU (XML via `defusedxml`), recherche hors-ligne et criblage automatique de toutes vos **Cibles SDAT**.
+- **Atelier Pivot OSINT & Google Dorks SDAT** : croisement en 1 saisie (Nom, Domaine, IP, Email, `@pseudo`, `+253`, Hash, Crypto) sur toute la base interne + **Wayback Machine** + Google Dorks & liens pivots prêts à cliquer.
+- **Forensique Étendu & Corrélation Multi-Affaires** : inspection locale **Word (`.docx`) & Excel (`.xlsx`)** (en plus d'EXIF & PDF), capture du **HTML brut** dans les scellés probatoires, **Calculateur Solaire de Chronolocalisation 100 % offline** (vérification des ombres) et détection des **IOC / Cibles partagés entre plusieurs Dossiers**.
+
+## Pack Cyber SDAT — Version 7.0
 
 ### Lot 1 — OPSEC, Intégrité & Souveraineté
 - **Proxy Média Anti-Fuite IP (`/api/media/proxy`)** : toutes les images distantes transitent par le serveur (anti-SSRF, blocage SVG/HTML, suppression totale EXIF via Pillow JPEG, cache 48 h, `CSP: default-src 'none'`). Les navigateurs analystes ne contactent plus les serveurs d'images externes.

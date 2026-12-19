@@ -38,7 +38,7 @@ const NAV_TABS: Array<{ id: AppSection; label: string; icon: typeof Newspaper }>
   { id: "desk", label: "Desk", icon: Newspaper },
   { id: "map", label: "Carte", icon: Globe2 },
   { id: "cases", label: "Dossiers", icon: Briefcase },
-  { id: "cyber", label: "Cyber", icon: ShieldAlert },
+  { id: "cyber", label: "Cyber & OSINT", icon: ShieldAlert },
   { id: "sitrep", label: "SITREP", icon: Radar },
   { id: "entities", label: "Cibles", icon: Users },
   { id: "bulletin", label: "Revue SDAT", icon: BookOpen },
@@ -118,7 +118,7 @@ export function TopHeader({ searchInputRef }: { searchInputRef: React.RefObject<
             </span>
             <span className="leading-tight">
               <span className="block text-sm font-extrabold tracking-wide text-slate-100">
-                OPENVEILLE <span className="text-sky-400">V7.0</span>
+                OPENVEILLE <span className="text-sky-400">V8.0</span>
               </span>
               <span className="block text-[10px] font-medium uppercase tracking-wider text-slate-400">
                 Desk SDAT • OSINT &amp; Cyber

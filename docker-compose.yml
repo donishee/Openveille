@@ -3,7 +3,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: openveille:v7
+    image: openveille:v8
     container_name: openveille-desk
     restart: unless-stopped
     # Par défaut écoute locale (127.0.0.1:8080). Pour partager sur le LAN du bureau : OPENVEILLE_BIND_HOST=0.0.0.0 dans .env
@@ -22,6 +22,7 @@ services:
       - MEDIA_DIR=/data/media
       - BULLETINS_DIR=/data/bulletins
       - EVIDENCE_DIR=/data/evidence
+      - VIDEOS_DIR=/data/videos
       - PYTHONUNBUFFERED=1
     security_opt:
       - no-new-privileges:true

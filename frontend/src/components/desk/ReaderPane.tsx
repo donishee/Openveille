@@ -1129,8 +1129,15 @@ export function ReaderPane() {
                       {article.exif_metadata.datetime_original ? ` · Prise de vue : ${article.exif_metadata.datetime_original}` : ""}
                     </div>
                     {article.exif_metadata.gps_lat !== null && article.exif_metadata.gps_lon !== null && (
-                      <div className="text-emerald-300 font-semibold">
-                        GPS EXIF : {article.exif_metadata.gps_lat}, {article.exif_metadata.gps_lon}
+                      <div className="flex items-center justify-between gap-2 text-emerald-300 font-semibold">
+                        <span>GPS EXIF : {article.exif_metadata.gps_lat}, {article.exif_metadata.gps_lon}</span>
+                        <button
+                          type="button"
+                          onClick={() => setActiveSection("map")}
+                          className="rounded border border-emerald-500/40 bg-emerald-950/40 px-2 py-0.5 text-[10px] hover:bg-emerald-900/50"
+                        >
+                          Carte Tactique →
+                        </button>
                       </div>
                     )}
                     {article.exif_metadata.anomalies.length > 0 && (

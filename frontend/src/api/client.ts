@@ -14,6 +14,7 @@ import type {
   BulletinQualityCheck,
   CaseDetail,
   CaseSummary,
+  CorrelationResponse,
   CyberAdvisoryListResponse,
   CyberBrandWatchItem,
   CyberIocListResponse,
@@ -21,6 +22,7 @@ import type {
   CyberSurfaceAlertsResponse,
   CyberWatchStackItem,
   DeskStats,
+  EnrichmentResponse,
   EntityDirectoryItem,
   EntityDossier,
   EntityGraphResponse,
@@ -33,20 +35,29 @@ import type {
   MorningSitrepSettings,
   NotificationChannel,
   OpsecStatusResponse,
+  OsintPivotResponse,
   PageMonitorEvent,
   PageMonitorItem,
   PdfInspectionReport,
   PropagationAnalysisResponse,
   RuleItem,
+  SanctionEntityMatch,
+  SanctionsSearchResponse,
   SavedViewItem,
   SitrepArchiveItem,
   SitrepData,
+  SolarChronoResponse,
   SourceHealthEvent,
   SourceItem,
   SourcesHealthResponse,
   TacticalMapResponse,
   TagItem,
+  ThreatFeedsResponse,
   TranslationStatusResponse,
+  VideoArchiveItem,
+  VideoArchiverStatus,
+  VideoProbeResponse,
+  VideoVerifyResponse,
 } from "../types/api";
 import { useDeskStore } from "../stores/useDeskStore";
 
@@ -679,4 +690,49 @@ export const api = {
     apiFetch<EvidenceSealSummary[]>(`/api/evidence${buildQuery({ case_id: caseId })}`),
   verifyEvidenceSeal: (sealId: number) =>
     apiFetch<EvidenceVerifyResponse>(`/api/evidence/${sealId}/verify`, { method: "POST" }),
+
+  // === V8.0 SUITE OSINT XXL & CAPTURE VIDÉO PROBATOIRE ===
+  getVideosStatus: () => apiFetch<VideoArchiverStatus>("/api/videos/status"),
+  probeVideoUrl: (url: string) =>
+    apiFetch<VideoProbeResponse>("/api/videos/probe", { method: "POST", body: JSON.stringify({ url }) }),
+  startVideoDownload: (payload: { url: string; quality_mode: string; case_id?: number | null }) =>
+    apiFetch<{ id: number; seal_code: string; status: string }>("/api/videos/download", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  listVideoArchives: (caseId?: number) =>
+    apiFetch<VideoArchiveItem[]>(`/api/videos${buildQuery({ case_id: caseId })}`),
+  verifyVideoArchive: (archiveId: number) =>
+    apiFetch<VideoVerifyResponse>(`/api/videos/${archiveId}/verify`, { method: "POST" }),
+  deleteVideoArchive: (archiveId: number) =>
+    apiFetch<{ deleted: boolean; id: number }>(`/api/videos/${archiveId}`, { method: "DELETE" }),
+
+  enrichIndicator: (payload: { ioc_type?: string; value: string; force?: boolean }) =>
+    apiFetch<EnrichmentResponse>("/api/cyber/enrich", {
+      method: "POST",
+      body: JSON.stringify({ ioc_type: payload.ioc_type || "auto", value: payload.value, force: Boolean(payload.force) }),
+    }),
+  getThreatFeeds: (params: { feed_source?: string; regional_only?: boolean; limit?: number } = {}) =>
+    apiFetch<ThreatFeedsResponse>(`/api/cyber/threat-feeds${buildQuery(params)}`),
+  syncThreatFeeds: () =>
+    apiFetch<{ ransomware_inserted: number; urlhaus_inserted: number; regional_hits: number; errors: string[]; synced_at: string }>("/api/cyber/threat-feeds/sync", { method: "POST" }),
+  getCyberCorrelation: (limit = 40) =>
+    apiFetch<CorrelationResponse>(`/api/cyber/correlation${buildQuery({ limit })}`),
+
+  searchSanctions: (params: { q?: string; program?: string; limit?: number } = {}) =>
+    apiFetch<SanctionsSearchResponse>(`/api/sanctions${buildQuery(params)}`),
+  syncSanctions: () =>
+    apiFetch<{ synced: number; total_in_db: number; source: string; synced_at: string }>("/api/sanctions/sync", { method: "POST" }),
+  screenSdatEntitiesSanctions: () =>
+    apiFetch<{ matches: SanctionEntityMatch[]; count: number }>("/api/sanctions/screen-entities"),
+  runOsintPivot: (payload: { query: string; kind?: string; check_wayback?: boolean }) =>
+    apiFetch<OsintPivotResponse>("/api/osint/pivot", {
+      method: "POST",
+      body: JSON.stringify({ query: payload.query, kind: payload.kind || "auto", check_wayback: payload.check_wayback ?? true }),
+    }),
+  computeSolarChrono: (payload: { lat: number; lon: number; datetime_iso: string }) =>
+    apiFetch<SolarChronoResponse>("/api/cyber/forensics/solar", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
 };

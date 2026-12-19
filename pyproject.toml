@@ -1,7 +1,7 @@
 [project]
 name = "openveille"
-version = "6.0.0"
-description = "OpenVeille V6 — Plateforme souveraine de veille géopolitique, renseignement OSINT et Revue de Presse SDAT"
+version = "8.0.0"
+description = "OpenVeille V8 — Suite OSINT XXL, Pack Cyber SDAT, Capture Vidéo HD & Revue de Presse"
 readme = "README.md"
 requires-python = ">=3.12,<3.14"
 dependencies = [
@@ -28,6 +28,8 @@ dependencies = [
     "pypdf>=5.0.0,<6.0.0",
     "cryptography>=43.0.0",
     "openpyxl>=3.1.5,<4.0.0",
+    "yt-dlp[default]>=2025.1.0",
+    "imageio-ffmpeg>=0.5.1",
 ]
 
 [project.optional-dependencies]

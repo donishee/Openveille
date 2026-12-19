@@ -21,7 +21,7 @@ from app.core.security import normalize_nato_score, sanitize_hex_color
 
 logger = logging.getLogger("openveille.db")
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 # Aliases de rétrocompatibilité évalués au chargement (les fonctions lisent get_settings() à chaud)
 _initial_settings = get_settings()
@@ -736,6 +736,89 @@ def _create_base_schema(cursor: sqlite3.Cursor) -> None:
         );
     """)
 
+    # V8.0 (Suite OSINT XXL) : Capture Vidéo HD Probatoire, Enrichissement IOC, Threat Feeds & Sanctions ONU
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS video_archives (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            seal_code TEXT NOT NULL UNIQUE,
+            source_url TEXT NOT NULL,
+            platform TEXT DEFAULT 'web',
+            title TEXT NOT NULL,
+            uploader TEXT DEFAULT '',
+            upload_date TEXT DEFAULT '',
+            duration_sec REAL NULL,
+            width INTEGER NULL,
+            height INTEGER NULL,
+            resolution_label TEXT DEFAULT '',
+            file_path TEXT DEFAULT '',
+            filename TEXT DEFAULT '',
+            file_size_bytes INTEGER DEFAULT 0,
+            sha256 TEXT DEFAULT '',
+            thumbnail_url TEXT DEFAULT '',
+            quality_mode TEXT DEFAULT 'best_mp4',
+            status TEXT NOT NULL DEFAULT 'queued',
+            progress_pct INTEGER DEFAULT 0,
+            error_msg TEXT DEFAULT '',
+            case_id INTEGER NULL REFERENCES case_files(id) ON DELETE SET NULL,
+            captured_by TEXT DEFAULT 'Analyste SDAT',
+            metadata_json TEXT DEFAULT '{}',
+            created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now')),
+            completed_at TEXT NULL
+        );
+    """)
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS cyber_enrichments (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ioc_type TEXT NOT NULL,
+            value_raw TEXT NOT NULL,
+            risk_score INTEGER DEFAULT 0,
+            risk_level TEXT DEFAULT 'info',
+            summary TEXT DEFAULT '',
+            data_json TEXT NOT NULL DEFAULT '{}',
+            enriched_at TEXT NOT NULL,
+            UNIQUE(ioc_type, value_raw)
+        );
+    """)
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS cyber_threat_feeds (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            feed_source TEXT NOT NULL,
+            entry_key TEXT NOT NULL UNIQUE,
+            title TEXT NOT NULL,
+            actor_or_family TEXT DEFAULT '',
+            country TEXT DEFAULT '',
+            sector TEXT DEFAULT '',
+            indicator TEXT DEFAULT '',
+            indicator_defanged TEXT DEFAULT '',
+            severity TEXT DEFAULT 'high',
+            url TEXT DEFAULT '',
+            published_at TEXT NOT NULL,
+            is_regional INTEGER DEFAULT 0,
+            detail TEXT DEFAULT '',
+            created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now'))
+        );
+    """)
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS sanctions_entries (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            source TEXT NOT NULL DEFAULT 'UN_SC',
+            external_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            name_norm TEXT NOT NULL,
+            aliases_json TEXT DEFAULT '[]',
+            entity_type TEXT DEFAULT 'individual',
+            program TEXT DEFAULT '',
+            nationality TEXT DEFAULT '',
+            remarks TEXT DEFAULT '',
+            listed_on TEXT DEFAULT '',
+            updated_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now')),
+            UNIQUE(source, external_id)
+        );
+    """)
+
 
 def _ensure_columns_for_legacy_dbs(cursor: sqlite3.Cursor) -> None:
     """Ajoute les colonnes introduites au fil des versions V1..V6 si la base est pré-existante."""
@@ -886,6 +969,11 @@ def _ensure_indexes(cursor: sqlite3.Cursor) -> None:
         "CREATE INDEX IF NOT EXISTS idx_cyber_surface_det ON cyber_surface_alerts(status, detected_at DESC);",
         "CREATE INDEX IF NOT EXISTS idx_evidence_seals_case ON evidence_seals(case_id, created_at DESC);",
         "CREATE INDEX IF NOT EXISTS idx_evidence_seals_art ON evidence_seals(article_id);",
+        "CREATE INDEX IF NOT EXISTS idx_video_archives_created ON video_archives(created_at DESC);",
+        "CREATE INDEX IF NOT EXISTS idx_video_archives_case ON video_archives(case_id);",
+        "CREATE INDEX IF NOT EXISTS idx_cyber_threat_feeds_pub ON cyber_threat_feeds(is_regional DESC, published_at DESC);",
+        "CREATE INDEX IF NOT EXISTS idx_sanctions_name_norm ON sanctions_entries(name_norm);",
+        "CREATE INDEX IF NOT EXISTS idx_sanctions_program ON sanctions_entries(program);",
     ]
     for ddl in indexes:
         cursor.execute(ddl)

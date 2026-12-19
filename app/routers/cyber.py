@@ -46,6 +46,7 @@ from app.services.cti_radar import (
 from app.services.forensics_meta import (
     inspect_article_image_exif,
     inspect_image_exif_bytes,
+    inspect_office_bytes,
     inspect_pdf_bytes,
     list_evidence_seals_sync,
     render_evidence_certificate_html,
@@ -172,6 +173,9 @@ async def api_cyber_summary() -> Dict[str, Any]:
             seals_total = conn.execute("SELECT COUNT(*) FROM evidence_seals").fetchone()[0]
             stack_count = conn.execute("SELECT COUNT(*) FROM cyber_watch_stack WHERE is_active = 1").fetchone()[0]
             brand_count = conn.execute("SELECT COUNT(*) FROM cyber_brand_watch WHERE is_active = 1").fetchone()[0]
+            videos_total = conn.execute("SELECT COUNT(*) FROM video_archives WHERE status = 'completed'").fetchone()[0]
+            threat_feeds_reg = conn.execute("SELECT COUNT(*) FROM cyber_threat_feeds WHERE is_regional = 1").fetchone()[0]
+            sanctions_total = conn.execute("SELECT COUNT(*) FROM sanctions_entries").fetchone()[0]
 
         opsec = get_opsec_status_sync()
         return {
@@ -183,6 +187,9 @@ async def api_cyber_summary() -> Dict[str, Any]:
             "evidence_seals_total": int(seals_total),
             "watch_stack_count": int(stack_count),
             "brand_watch_count": int(brand_count),
+            "videos_total": int(videos_total),
+            "threat_feeds_regional": int(threat_feeds_reg),
+            "sanctions_total": int(sanctions_total),
             "sovereign_strict_mode": bool(opsec.get("sovereign_strict_mode")),
             "media_proxy_enabled": bool(opsec.get("media_proxy_enabled")),
             "audit_chain_valid": bool((opsec.get("audit_chain") or {}).get("valid", True)),
@@ -379,12 +386,18 @@ async def api_inspect_uploaded_file(file: UploadFile = File(...)) -> Dict[str, A
         except Exception as exc:
             raise HTTPException(status_code=422, detail=f"PDF illisible ou corrompu : {exc}")
 
+    if low_name.endswith((".docx", ".xlsx")) or "wordprocessingml" in ctype or "spreadsheetml" in ctype:
+        try:
+            return await asyncio.to_thread(inspect_office_bytes, raw, fname)
+        except Exception as exc:
+            raise HTTPException(status_code=422, detail=f"Document Office (.docx/.xlsx) illisible : {exc}")
+
     try:
         res = await asyncio.to_thread(inspect_image_exif_bytes, raw, None)
         res["filename"] = fname[:140]
         return res
     except Exception as exc:
-        raise HTTPException(status_code=422, detail=f"Format non supporté (Image ou PDF requis) : {exc}")
+        raise HTTPException(status_code=422, detail=f"Format non supporté (Image, PDF, Word .docx ou Excel .xlsx requis) : {exc}")
 
 
 @router.post("/articles/{article_id}/seal-evidence", status_code=201)

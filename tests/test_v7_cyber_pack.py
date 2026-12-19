@@ -111,8 +111,8 @@ def test_v7_schema_version_9_and_seed_no_ukmto(client, isolated_env):
         stack_rows = conn.execute("SELECT name FROM cyber_watch_stack").fetchall()
         brand_rows = conn.execute("SELECT name, keyword FROM cyber_brand_watch").fetchall()
 
-    assert SCHEMA_VERSION == 9
-    assert ver == 9
+    assert SCHEMA_VERSION >= 9
+    assert ver == SCHEMA_VERSION
     assert len(stack_rows) >= 8
     assert len(brand_rows) >= 5
     for r in brand_rows:

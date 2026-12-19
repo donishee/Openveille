@@ -3,19 +3,23 @@ import {
   AlertTriangle,
   Bug,
   CheckCircle2,
+  Compass,
   Copy,
   Download,
   ExternalLink,
   FileSearch,
+  Film,
   GlobeLock,
   Lock,
   Plus,
   Printer,
   RefreshCw,
+  Scale,
   Search,
   Shield,
   ShieldAlert,
   ShieldCheck,
+  Sparkles,
   Terminal,
   Trash2,
   Upload,
@@ -24,13 +28,17 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../../api/client";
 import { useDeskStore } from "../../stores/useDeskStore";
 import type {
+  EnrichmentResponse,
   EvidenceVerifyResponse,
   ExifInspectionReport,
   PdfInspectionReport,
 } from "../../types/api";
 import { formatFullDate, formatRelativeTime, getCleanArticleUrl } from "../../utils/safe";
+import { OsintPivotPanel, SanctionsOfflinePanel } from "./OsintPivotAndSanctionsPanel";
+import { CorrelationSubPanel, SolarChronoPanel, ThreatFeedsSubPanel } from "./SolarAndFeedsExtras";
+import { VideoArchiverPanel } from "./VideoArchiverPanel";
 
-type CyberTab = "radar" | "iocs" | "surface" | "evidence" | "opsec";
+type CyberTab = "videos" | "pivot" | "sanctions" | "radar" | "iocs" | "surface" | "evidence" | "opsec";
 
 const IOC_TYPE_LABELS: Record<string, { label: string; color: string }> = {
   cve: { label: "CVE", color: "bg-rose-500/20 text-rose-200 border-rose-500/40" },
@@ -54,7 +62,7 @@ export function CyberCtiView() {
   const setOpsecState = useDeskStore((s) => s.setOpsecState);
   const qc = useQueryClient();
 
-  const [tab, setTab] = useState<CyberTab>("radar");
+  const [tab, setTab] = useState<CyberTab>("videos");
 
   // Filtres Radar CVE
   const [advSource, setAdvSource] = useState("all");
@@ -77,9 +85,10 @@ export function CyberCtiView() {
   const [brandDomains, setBrandDomains] = useState("");
   const [brandCategory, setBrandCategory] = useState("Institution");
 
-  // Forensique fichier & vérifications scellés
+  // Forensique fichier & vérifications scellés & enrichissement IOC
   const [fileReport, setFileReport] = useState<ExifInspectionReport | PdfInspectionReport | null>(null);
   const [verifyBySeal, setVerifyBySeal] = useState<Record<number, EvidenceVerifyResponse>>({});
+  const [enrichedIoc, setEnrichedIoc] = useState<EnrichmentResponse | null>(null);
 
   // Queries
   const summaryQuery = useQuery({
@@ -319,6 +328,16 @@ export function CyberCtiView() {
     onError: (e: Error) => pushToast(e.message, "error"),
   });
 
+  const enrichIocMut = useMutation({
+    mutationFn: ({ ioc_type, value }: { ioc_type: string; value: string }) =>
+      api.enrichIndicator({ ioc_type, value }),
+    onSuccess: (res) => {
+      setEnrichedIoc(res);
+      pushToast(`Enrichissement ${res.ioc_type.toUpperCase()} : score ${res.risk_score}/100 (${res.risk_level}).`, res.risk_score >= 45 ? "warning" : "info");
+    },
+    onError: (e: Error) => pushToast(e.message, "error"),
+  });
+
   const copyText = async (txt: string, label = "Indicateur défangé copié.") => {
     try {
       await navigator.clipboard.writeText(txt);
@@ -345,10 +364,10 @@ export function CyberCtiView() {
           <div>
             <h1 className="text-lg font-extrabold text-white flex items-center gap-2">
               <ShieldAlert className="h-5 w-5 text-cyan-400" aria-hidden="true" />
-              Cellule Cyber SDAT — CTI, Radar CVE, Surface .dj &amp; OPSEC (V7.0)
+              Cellule Cyber &amp; OSINT XXL — SDAT (V8.0)
             </h1>
             <p className="text-xs text-slate-400 mt-0.5">
-              Plateforme souveraine 100 % CPU : extraction IOC défangés (STIX 2.1 / MISP), CISA KEV + CERT-FR, veille passive `.dj`, scellement probatoire SHA-256 &amp; audit infalsifiable.
+              Plateforme souveraine 100 % CPU : Capture Vidéo HD probatoire, Pivot &amp; Dorks, Sanctions ONU offline, Enrichisseur IOC (STIX/MISP), Radar CVE/Ransomware, Forensique EXIF/PDF/Office &amp; OPSEC.
             </p>
           </div>
           {summary && (
@@ -374,7 +393,21 @@ export function CyberCtiView() {
         </div>
 
         {/* Bandeau KPI synthétique */}
-        <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+          <button
+            type="button"
+            onClick={() => setTab("videos")}
+            className={`text-left rounded-xl border p-3 transition-colors ${
+              tab === "videos" ? "border-cyan-500/60 bg-cyan-950/25" : "border-slate-800 bg-slate-900/70 hover:border-slate-700"
+            }`}
+          >
+            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Vidéos HD</div>
+            <div className="mt-1 flex items-baseline gap-2">
+              <span className="text-xl font-extrabold text-white">{summary?.videos_total ?? 0}</span>
+              <span className="text-[11px] text-cyan-300">SHA-256</span>
+            </div>
+          </button>
+
           <button
             type="button"
             onClick={() => setTab("radar")}
@@ -382,7 +415,7 @@ export function CyberCtiView() {
               tab === "radar" ? "border-cyan-500/60 bg-cyan-950/25" : "border-slate-800 bg-slate-900/70 hover:border-slate-700"
             }`}
           >
-            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Radar CVE / CERT-FR</div>
+            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">CVE / Ransomware</div>
             <div className="mt-1 flex items-baseline gap-2">
               <span className="text-xl font-extrabold text-white">{summary?.advisories_total ?? 0}</span>
               <span className="text-[11px] font-semibold text-rose-300">{summary?.advisories_matched ?? 0} parc</span>
@@ -405,15 +438,29 @@ export function CyberCtiView() {
 
           <button
             type="button"
+            onClick={() => setTab("sanctions")}
+            className={`text-left rounded-xl border p-3 transition-colors ${
+              tab === "sanctions" ? "border-cyan-500/60 bg-cyan-950/25" : "border-slate-800 bg-slate-900/70 hover:border-slate-700"
+            }`}
+          >
+            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Sanctions ONU</div>
+            <div className="mt-1 flex items-baseline gap-2">
+              <span className="text-xl font-extrabold text-white">{summary?.sanctions_total ?? 0}</span>
+              <span className="text-[11px] text-rose-300">Offline</span>
+            </div>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setTab("surface")}
             className={`text-left rounded-xl border p-3 transition-colors ${
               tab === "surface" ? "border-cyan-500/60 bg-cyan-950/25" : "border-slate-800 bg-slate-900/70 hover:border-slate-700"
             }`}
           >
-            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Surface .dj &amp; Menaces</div>
+            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Surface .dj</div>
             <div className="mt-1 flex items-baseline gap-2">
               <span className="text-xl font-extrabold text-white">{summary?.surface_alerts_open ?? 0}</span>
-              <span className="text-[11px] text-amber-300">alerte(s) ouverte(s)</span>
+              <span className="text-[11px] text-amber-300">ouverte(s)</span>
             </div>
           </button>
 
@@ -427,22 +474,7 @@ export function CyberCtiView() {
             <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Preuves Scellées</div>
             <div className="mt-1 flex items-baseline gap-2">
               <span className="text-xl font-extrabold text-white">{summary?.evidence_seals_total ?? 0}</span>
-              <span className="text-[11px] text-emerald-300">SHA-256 + EXIF</span>
-            </div>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setTab("opsec")}
-            className={`text-left rounded-xl border p-3 transition-colors ${
-              tab === "opsec" ? "border-cyan-500/60 bg-cyan-950/25" : "border-slate-800 bg-slate-900/70 hover:border-slate-700"
-            }`}
-          >
-            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">OPSEC &amp; Audit</div>
-            <div className="mt-1 flex items-baseline gap-2">
-              <span className="text-sm font-extrabold text-emerald-300">
-                {summary?.sovereign_strict_mode ? "STRICT" : summary?.media_proxy_enabled ? "PROXY ACTIF" : "STANDARD"}
-              </span>
+              <span className="text-[11px] text-emerald-300">SHA-256</span>
             </div>
           </button>
         </div>
@@ -451,10 +483,13 @@ export function CyberCtiView() {
         <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-800 pb-2.5">
           {(
             [
-              { id: "radar", label: "Radar CVE & CERT-FR", icon: Bug },
-              { id: "iocs", label: "IOC & Exports STIX/MISP", icon: Terminal },
+              { id: "videos", label: "Capture Vidéo HD", icon: Film },
+              { id: "pivot", label: "Pivot & Dorks OSINT", icon: Compass },
+              { id: "sanctions", label: "Sanctions ONU", icon: Scale },
+              { id: "radar", label: "Radar CVE & Ransomware", icon: Bug },
+              { id: "iocs", label: "IOC & Corrélation", icon: Terminal },
               { id: "surface", label: "Surface .dj & Phishing", icon: GlobeLock },
-              { id: "evidence", label: "Preuves & Forensique EXIF/PDF", icon: FileSearch },
+              { id: "evidence", label: "Preuves & Forensique", icon: FileSearch },
               { id: "opsec", label: "OPSEC & Audit SHA-256", icon: Shield },
             ] as const
           ).map(({ id, label, icon: Icon }) => (
@@ -474,8 +509,14 @@ export function CyberCtiView() {
           ))}
         </div>
 
-        {/* ==================== ONGLET 1 : RADAR CVE & CERT-FR ==================== */}
+        {tab === "videos" && <VideoArchiverPanel />}
+        {tab === "pivot" && <OsintPivotPanel />}
+        {tab === "sanctions" && <SanctionsOfflinePanel />}
+
+        {/* ==================== ONGLET 1 : RADAR CVE & RANSOMWARE ==================== */}
         {tab === "radar" && (
+          <div className="space-y-5">
+          <ThreatFeedsSubPanel />
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
             <div className="lg:col-span-2 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-900/70 p-3">
@@ -708,11 +749,48 @@ export function CyberCtiView() {
               )}
             </aside>
           </div>
+          </div>
         )}
 
-        {/* ==================== ONGLET 2 : IOC & EXPORTS STIX/MISP ==================== */}
+        {/* ==================== ONGLET 2 : IOC & CORRÉLATION ==================== */}
         {tab === "iocs" && (
           <div className="space-y-4">
+            <CorrelationSubPanel />
+            {enrichedIoc && (
+              <div className="rounded-xl border border-violet-500/45 bg-violet-950/20 p-3.5 space-y-2 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Sparkles className="h-4 w-4 text-violet-300" aria-hidden="true" />
+                    <strong className="text-white">Enrichissement :</strong>
+                    <code className="font-mono text-cyan-200">{enrichedIoc.value_defanged}</code>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="rounded bg-slate-900 border border-violet-500/40 px-2 py-0.5 font-bold text-violet-200">
+                      Risque {enrichedIoc.risk_score}/100 ({enrichedIoc.risk_level})
+                    </span>
+                    <button type="button" onClick={() => setEnrichedIoc(null)} className="text-slate-400 hover:text-white text-[11px]">
+                      Fermer
+                    </button>
+                  </div>
+                </div>
+                <p className="text-[11px] text-slate-200">{enrichedIoc.summary}</p>
+                {enrichedIoc.data.explorers && enrichedIoc.data.explorers.length > 0 && (
+                  <div className="flex flex-wrap gap-2">
+                    {enrichedIoc.data.explorers.map((ex, idx) => (
+                      <a
+                        key={idx}
+                        href={getCleanArticleUrl(ex.url)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-950 px-2 py-0.5 text-[10px] text-cyan-200 hover:border-cyan-400"
+                      >
+                        {ex.label} <ExternalLink className="h-2.5 w-2.5" aria-hidden="true" />
+                      </a>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-900/70 p-3">
               <div className="flex flex-wrap items-center gap-2">
                 <div className="relative">
@@ -819,6 +897,15 @@ export function CyberCtiView() {
                           </td>
                           <td className="px-3 py-2.5 whitespace-nowrap text-right">
                             <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                disabled={enrichIocMut.isPending}
+                                onClick={() => enrichIocMut.mutate({ ioc_type: ioc.ioc_type, value: ioc.value_raw })}
+                                title="Enrichir cet indicateur (DNS/RDAP/Abuse.ch/Blockchain)"
+                                className="rounded border border-violet-500/40 bg-violet-950/35 px-2 py-0.5 text-[10px] font-semibold text-violet-200 hover:bg-violet-900/50 disabled:opacity-50"
+                              >
+                                Enrichir
+                              </button>
                               <button
                                 type="button"
                                 onClick={() => copyText(ioc.value_defanged)}
@@ -1151,25 +1238,26 @@ export function CyberCtiView() {
               )}
             </div>
 
-            {/* Laboratoire Forensique Local (Image EXIF / PDF) */}
-            <aside className="rounded-xl border border-slate-800 bg-slate-900/70 p-4 space-y-3 h-fit">
+            {/* Laboratoire Forensique Local (Image EXIF / PDF / Office) + Chronolocalisation Solaire */}
+            <aside className="space-y-4 h-fit">
+              <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4 space-y-3">
               <h2 className="text-xs font-extrabold uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
                 <FileSearch className="h-4 w-4" aria-hidden="true" />
-                Laboratoire EXIF &amp; PDF (100 % Local)
+                Laboratoire EXIF, PDF &amp; Office (100 % Local)
               </h2>
               <p className="text-[11px] text-slate-400">
-                Déposez une photo (JPEG/PNG/WebP) ou un document PDF saisi pour extraire ses métadonnées (GPS, appareil, logiciel de retouche, auteur PDF) et ses IOC sans envoyer le fichier sur Internet.
+                Déposez une photo (JPEG/PNG/WebP), un <strong>PDF</strong>, un <strong>Word (.docx)</strong> ou un <strong>Excel (.xlsx)</strong> pour extraire métadonnées cachées (GPS, auteur, dernier modificateur, logiciel) et IOC sans sortie réseau.
               </p>
 
               <label className="flex flex-col items-center justify-center rounded-xl border-2 border-dashed border-slate-700 bg-slate-950/70 p-4 text-center cursor-pointer hover:border-cyan-500/60 transition-colors">
                 <Upload className="h-5 w-5 text-cyan-400 mb-1.5" aria-hidden="true" />
                 <span className="text-xs font-semibold text-slate-200">
-                  {inspectFileMut.isPending ? "Analyse en cours..." : "Sélectionner une image ou un PDF"}
+                  {inspectFileMut.isPending ? "Analyse en cours..." : "Sélectionner Image, PDF, .docx ou .xlsx"}
                 </span>
                 <span className="text-[10px] text-slate-500 mt-0.5">Max 12 Mo · Traitement local CPU</span>
                 <input
                   type="file"
-                  accept="image/*,.pdf,application/pdf"
+                  accept="image/*,.pdf,.docx,.xlsx,application/pdf"
                   className="hidden"
                   onChange={(e) => {
                     const f = e.target.files?.[0];
@@ -1234,6 +1322,8 @@ export function CyberCtiView() {
                   )}
                 </div>
               )}
+              </div>
+              <SolarChronoPanel />
             </aside>
           </div>
         )}
