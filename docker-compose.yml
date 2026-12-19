@@ -3,10 +3,10 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: openveille:v6
+    image: openveille:v7
     container_name: openveille-desk
     restart: unless-stopped
-    # Par défaut écoute locale (ou sur l'interface Tailscale via OPENVEILLE_BIND_HOST)
+    # Par défaut écoute locale (127.0.0.1:8080). Pour partager sur le LAN du bureau : OPENVEILLE_BIND_HOST=0.0.0.0 dans .env
     ports:
       - "${OPENVEILLE_BIND_HOST:-127.0.0.1}:8080:8080"
     volumes:
@@ -21,6 +21,7 @@ services:
       - BACKUP_DIR=/backups
       - MEDIA_DIR=/data/media
       - BULLETINS_DIR=/data/bulletins
+      - EVIDENCE_DIR=/data/evidence
       - PYTHONUNBUFFERED=1
     security_opt:
       - no-new-privileges:true

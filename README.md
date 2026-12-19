@@ -1,78 +1,116 @@
-# OpenVeille V6 — Desk d'Intelligence & Veille Stratégique (SDAT)
+# OpenVeille V7.0 — Desk d'Intelligence OSINT & Pack Cyber (SDAT)
 
-> Plateforme souveraine de veille stratégique, OSINT multilingue, analyse assistée par IA hybride, alertes proactives et production de Revues de Presse SDAT — Corne de l'Afrique, Mer Rouge & Péninsule Arabique.
-
----
-
-## Nouveautés majeures — Version 6.1 (« Suite Renseignement SDAT »)
-
-- **Carte Tactique Corne de l'Afrique & Mer Rouge :** Géocodeur 100 % offline (FR/EN/AR/AM/SO), carte Leaflet sombre + mode SVG offline exportable pour la Revue SDAT, corridors stratégiques tracés (Djibouti–Addis, Bab el-Mandeb, Berbera) et foyers cliquables.
-- **Dossiers d'Enquête Persistants (« Affaires / Classeurs ») :** Suivi long terme multi-semaines avec **protection permanente contre la purge**, journal chronologique de notes datées, cibles/lieux agrégés et export **Note de Synthèse Word (.docx) & HTML A4**.
-- **Collecte YouTube (+ Sous-titres FR) & Diff Tracker Pages/PDF :** Abonnement natif aux chaînes YouTube par `@handle` ou `channel_id` (flux Atom gratuit + extraction sous-titres), et surveillance horaire des pages officielles/ministérielles avec détection de modifications (`difflib`) et ingestion automatique des nouveaux **PDF institutionnels (`pypdf`)**.
-- **Graphe Relationnel, « Patient Zéro » & Détecteur de Campagnes Coordonnées :** Graphe interactif des co-occurrences entre cibles, chaînes chronologiques de primo-émission par cluster, détection de rafales de copié-collé multi-sources, et référentiel de fiabilité OTAN (`A..F`) par source.
-- **RAG Souverain sur vos Archives :** Interrogation en français naturel de toute la base interne (hybride FTS5 + embeddings locaux Ollama optionnels) avec réponse strictement sourcée `[#ID]` cliquable (fonctionne aussi 100 % hors-IA).
-- **Workflow Analyste → Chef de Service & Journal d'Audit (Sans Login) :** Profil léger (ou auto-détection `Tailscale-User-Name`), circuit *Proposé → Validé SDAT / Écarté* et journal d'audit complet des cotations et validations.
-
-## Socle fondateur — Version 6.0
-
-- **Sécurité & Architecture Durcies (Zero-Trust sur Réseau Privé Tailscale) :**
-  - Accès direct fluide sur le maillage Tailscale (sans écran de login superflu), protégé par un pare-feu **Anti-SSRF unifié** bloquant IP privées, loopback, métadonnées cloud **et plage Tailscale CGNAT (`100.64.0.0/10`)** y compris sur les redirections HTTP.
-  - Validation TLS stricte (`verify=True`), plafonds anti-DoS sur les téléchargements HTML/médias/OPML, zéro XSS (templates Jinja2 `autoescape=True` + frontend React strict + validation `http:`/`https:`), en-têtes HTTP de sécurité (`CSP`, `X-Frame-Options`, `nosniff`, `Referrer-Policy`) et conteneur Docker non-root (`UID 1000`).
-- **Collecte OSINT Multilingue & Web Feeds (Sans RSS) :**
-  - Couverture native **Français, Anglais, Arabe (العربية), Amharique (አማርኛ) et Somali** sur Google News, Bing News, Yahoo News, GDELT 2.0, Telegram public (`t.me/s/`), Flux RSS directs (41 sources régionales curatées — sans flux UKMTO) et **Web Feeds** (scraping ciblé des sites officiels/ministériels dépourvus de flux RSS).
-  - Décodeur Google News `Fbv4je` JSON (`/articles/` & `/read/`), déduplication canonique unifiée, traducteur POST robuste avec réévaluation automatique des entités NER et des règles SDAT après traduction.
-- **Intelligence, Clustering & Fiches Cibles :**
-  - Clustering d'événements persistant en base (`event_clusters`), détection automatique des **signaux faibles / pics de vélocité**, tendances multi-jours (7j / 14j / 30j) et **Fiches Cibles** complètes (chronologie, co-occurrences cliquables, top sources).
-- **IA Hybride & Souveraine (Optionnelle & Commutable à Chaud) :**
-  - Mode `disabled` (100 % hors-IA), **Ollama local souverain** (`mistral:7b-instruct` / `llama3.1:8b`), **Google Gemini** (`google-genai` Interactions API avec `store=False`, zéro rétention), ou API **OpenAI-compatible** (vLLM / LM Studio).
-  - Résumé tactique en 3 points, suggestion de rubrique SDAT & cotation OTAN, rédaction de la Note du Chef de Service et synthèse SITREP.
-- **Alertes Proactives & Digest Matinal :**
-  - Envoi temps réel sur **Telegram Bot**, **Email SMTP** (avec Revue `.docx` en pièce jointe) et **Webhook HTTPS** anti-SSRF, protégés par un journal anti-spam (`notification_log`).
-  - Diffusion programmée du Digest Matinal en heure de Djibouti (**EAT — UTC+3**).
-- **Revue de Presse SDAT V6 :**
-  - **Quality Gate** pré-export (vérification rubriques, cotations OTAN unifiées `A1..F6`, traductions VF, doublons), **Comparateur d'éditions archivées**, rendu A4 HTML/PDF Jinja2 sécurisé et export Word `.docx` institutionnel à hauteurs d'images bornées.
-- **Interface Moderne React 19 + TypeScript + Tailwind CSS v4 :**
-  - Desk 3 volets ultra-rapide, raccourcis clavier Inoreader (`j/k/s/m/f/e/t/c/p/v/z/r/?` sans jamais bloquer `Cmd/Ctrl+C/R`), recherche FTS5 BM25 Unicode, graphiques interactifs Recharts et modales natives accessibles (`<dialog>`).
+> Plateforme souveraine 100 % CPU de veille stratégique, OSINT multilingue, Cyber Threat Intelligence (CTI), forensique probatoire, analyse assistée par IA hybride et production de Revues de Presse SDAT — Djibouti, Corne de l'Afrique, Mer Rouge & Péninsule Arabique.
 
 ---
 
-## Démarrage rapide
+## Démarrage rapide — Tour Windows avec Docker Desktop (Recommandé, 0 config)
 
-### 1. Déploiement Docker (Recommandé — Production & Tailscale)
+Aucune installation de Python ni de Node.js requise sur Windows : Docker construit et démarre toute la plateforme V7.0 (Backend + Interface React + Persistance `./data` et `./backups`) en **une seule commande**.
+
+```bash
+# 1. Récupérer le projet (branche active V7.0)
+git clone -b feature/openveille-v6 https://github.com/donishee/Openveille.git
+cd Openveille
+
+# 2. Démarrer immédiatement (zéro configuration obligatoire)
+docker compose up -d --build
+```
+
+Ouvrez **`http://localhost:8080`** dans votre navigateur : tout fonctionne immédiatement (collecte, Auto-FR, Carte, Dossiers, Revue SDAT et onglet **Cyber**).
+
+### Options utiles dans `.env` (facultatif)
+
+Copiez `.env.example` vers `.env` uniquement si vous souhaitez activer l'une de ces options :
 
 ```bash
 cp .env.example .env
-# (Optionnel) Éditer .env pour configurer Ollama / Gemini / Telegram / SMTP
-
-# Build multi-stage (React + Python non-root) et démarrage
-docker compose up -d --build
-
-# Option : démarrer également Ollama en conteneur local souverain
-docker compose --profile ollama up -d --build
 ```
 
-Interface disponible sur **`http://127.0.0.1:8080`** (ou `http://<IP_TAILSCALE>:8080` en définissant `OPENVEILLE_BIND_HOST=<IP_TAILSCALE>` dans `.env`).
+- **Partager OpenVeille aux collègues sur le réseau local (LAN du bureau)** :
+  ```env
+  OPENVEILLE_BIND_HOST=0.0.0.0
+  ```
+  *(Les postes du bureau y accèdent ensuite via `http://<IP_DE_LA_TOUR>:8080`.)*
+- **Verrouiller le rôle « Chef de Service » par code PIN (sans écran de login)** :
+  ```env
+  SDAT_CHIEF_PIN=123456
+  ```
+- **Activer l'IA locale 100 % souveraine (Ollama CPU)** :
+  ```bash
+  docker compose --profile ollama up -d --build
+  ```
+- **Activer la transcription Audio / Radio / YouTube locale (Whisper CPU)** :
+  ```bash
+  docker compose --profile audio up -d --build
+  ```
+- **Routage OPSEC sortant (VPN/Proxy dédié) ou Mode Souverain Strict** :
+  ```env
+  OUTBOUND_HTTP_PROXY=http://proxy.interne:3128
+  SOVEREIGN_STRICT_MODE=true
+  ```
 
-### 2. Développement local (macOS / Linux)
+### Mise à jour ultérieure sur la tour Windows
+
+Vos données SQLite, médias, bulletins et preuves scellées SHA-256 restent en sécurité dans `./data` et `./backups` :
+
+```bash
+git pull origin feature/openveille-v6
+docker compose up -d --build
+```
+
+---
+
+## Fonctionnalités majeures — Version 7.0 (« Pack Cyber SDAT »)
+
+### Lot 1 — OPSEC, Intégrité & Souveraineté
+- **Proxy Média Anti-Fuite IP (`/api/media/proxy`)** : toutes les images distantes transitent par le serveur (anti-SSRF, blocage SVG/HTML, suppression totale EXIF via Pillow JPEG, cache 48 h, `CSP: default-src 'none'`). Les navigateurs analystes ne contactent plus les serveurs d'images externes.
+- **Journal d'Audit Chaîné SHA-256** : chaque action critique est liée cryptographiquement à la précédente (`prev_hash` → `entry_hash`) avec vérificateur d'intégrité en 1 clic (`GET /api/audit-logs/verify`).
+- **Mode Souverain Strict (1 clic, Chef de Service)** : bloque les IA cloud (Gemini/OpenAI), coupe les traducteurs externes non officiels, force la carte en mode **SVG 100 % hors-ligne** et maintient le Proxy Média actif.
+- **HTTPS LAN optionnel** : générateur de certificat SAN autonome (`scripts/generate_lan_tls.py`) si vous déployez hors Docker sur un LAN partagé.
+
+### Lot 2 — Cœur CTI (Onglet `Cyber`)
+- **Extracteur IOC Déterministe & Défangé** : indexe automatiquement à l'ingestion `CVE`, `IPv4` publiques, `SHA-256`/`SHA-1`/`MD5`, domaines défangés/`.onion`, portefeuilles crypto (`BTC`, `ETH`, `TRON/USDT`), emails et canaux Telegram. Export en 1 clic aux standards **CSV (anti-injection)**, **STIX 2.1 Bundle** et **MISP Event JSON**.
+- **Radar Vulnérabilités CISA KEV + CERT-FR** : synchronisation automatique toutes les 2 h croisée avec le **parc technologique surveillé** (`cyber_watch_stack`, pré-chargé pour Djibouti / Corne de l'Afrique : Fortinet, Cisco, Microsoft Exchange, Windows Server, VMware, MikroTik, Huawei, Apache/Nginx, Ivanti, Oracle).
+- **Veille Passive Surface `.dj` & Anti-Phishing** : interrogation passive Certificate Transparency (`crt.sh`) sur les entités stratégiques `.dj` (hors domaines officiels) + détection locale des revendications ransomware / hacktivistes / câbles sous-marins.
+
+### Lot 3 — Forensique EXIF/PDF, Scellement Probatoire SHA-256 & Timeline Dossiers
+- **Laboratoire Forensique Local EXIF / GPS / PDF** : analyse d'une image de dépêche ou d'un fichier uploadé (image ou PDF) : détection GPS, appareil photo, logiciel de retouche/IA, décalage de prise de vue > 7 j et IOC embarqués dans les PDF.
+- **Scellement Probatoire SHA-256 (1 clic)** : fige un bundle JSON canonique dans `./data/evidence/`, calcule l'empreinte **SHA-256** du bundle et du média, **immunise la dépêche contre la purge**, vérifie l'intégrité disque à la demande et génère un **Certificat A4 / PDF imprimable**.
+- **Timeline Unifiée des Dossiers** : frise chronologique regroupant dépêches, notes d'analystes et scellés SHA-256 + IOC rattachés au dossier.
+
+---
+
+## Socle OSINT & Veille Stratégique (V6.0 → V6.4)
+
+- **Collecte Multi-Moteurs & Auto-Heal 3 niveaux** : Google News (6 éditions), Bing News, Yahoo News, GDELT 2.0, Telegram public (`t.me/s/`), YouTube (+ sous-titres FR), Flux RSS/Atom directs, Web Feeds (sites officiels sans RSS), Diff Tracker pages/PDF et transcription audio/radio locale **Whisper CPU**. Auto-découverte RSS intelligente et bascule de secours automatique sur erreurs 403/520/DNS/HTML.
+- **Traduction Auto-FR Rapide & Souveraine** : détection de langue multilingue (FR/EN/AR/AM/SO), traduction par lots multi-`q` en 2 vitesses (aperçus cartes instantanés + texte complet à l'ouverture), avec mode souverain local **NLLB-200 CPU** (`scripts/setup_local_nllb.py`) ou **Ollama**.
+- **Carte Tactique Corne de l'Afrique & Mer Rouge** : géocodeur 100 % offline, fonds Esri **Tactique Sombre / Satellite / Topographique** (0 clé API) + **SVG Offline** complet (côtes, pays, mers, corridors stratégiques) exportable pour la Revue SDAT.
+- **Forensique dHash 64-bit** : détection automatique des photos recyclées (> 7 jours, tolérante au redimensionnement et à la recompression JPEG).
+- **Revue de Presse SDAT, SITREP Matinal 07h EAT & Rapports Mensuels** : Quality Gate pré-export, cotations OTAN `A1..F6`, exports **HTML A4 / PDF**, **Word (.docx)**, **Excel (.xlsx)**, diffusion Telegram/Email/Webhook et sauvegarde SQLite chiffrée (`scripts/backup_encrypted.py`).
+
+---
+
+## Développement local (macOS / Linux)
 
 ```bash
 # Backend Python 3.12 via uv
 uv sync --python 3.12 --extra dev
-uv run --python 3.12 uvicorn app.main:app --host 127.0.0.1 --port 8080 --reload
+uv run --python 3.12 uvicorn app.main:app --host 127.0.0.1 --port 8090 --reload
 
-# Frontend React 19 + Vite (dans un second terminal pour HMR)
+# Frontend React 19 + Vite (HMR)
 cd frontend
 npm install
 npm run dev
 ```
 
-### 3. Tests automatisés & qualité
+### Tests automatisés & qualité
 
 ```bash
-# Tests Backend (sécurité SSRF/XSS/CORS, SQLite/FTS5, OSINT, Bulletin SDAT)
+# Backend (76 tests : sécurité SSRF/XSS/CORS, SQLite/FTS5, OSINT, Bulletin, Pack Cyber V7, parité OpenAPI)
 uv run --python 3.12 pytest -v tests/
 
-# Tests & Typecheck Frontend (TypeScript strict + Vitest)
+# Frontend (TypeScript strict + Vitest + Build production)
 cd frontend && npm run typecheck && npm run test -- --run && npm run build
 ```
 
@@ -81,29 +119,21 @@ cd frontend && npm run typecheck && npm run test -- --run && npm run build
 ## Exploitation & Sauvegarde
 
 ```bash
-# Sauvegarde SQLite à chaud (portable : lit DATABASE_PATH et BACKUP_DIR)
-./scripts/backup.sh
-
-# Ou via l'API REST
+# Sauvegarde SQLite à chaud
 curl -X POST http://127.0.0.1:8080/api/backup
 
-# Vérification de santé
+# Sauvegarde chiffrée AES-256 (Fernet) + test de restauration non destructif
+python scripts/backup_encrypted.py backup --verify
+
+# Vérification de santé & intégrité de la chaîne d'audit SHA-256
 curl http://127.0.0.1:8080/api/health
+curl http://127.0.0.1:8080/api/audit-logs/verify
 ```
 
 ---
 
 ## Documentation d'Ingénierie (`docs/`)
 
-- **[Doc 11 — Architecture V6, Sécurité, IA Hybride & Guide d'Exploitation](docs/DOC_11_ARCHITECTURE_V6_ET_GUIDE_EXPLOITATION.md)** *(Nouveau — Référence V6)*
-- [Doc 00 — Cadrage & Charte Projet](docs/DOC_00_CADRAGE_ET_CHARTE_PROJET.md)
-- [Doc 01 — Cahier des Charges Fonctionnel (CdCF)](docs/DOC_01_CAHIER_DES_CHARGES_FONCTIONNEL.md)
-- [Doc 02 — Dossier d'Architecture Technique (DAT)](docs/DOC_02_DOSSIER_ARCHITECTURE_TECHNIQUE.md)
-- [Doc 03 — PSSI & Dossier de Sécurité](docs/DOC_03_PSSI_ET_DOSSIER_SECURITE.md)
-- [Doc 04 — Documentation des API & Contrats d'Échange](docs/DOC_04_DOCUMENTATION_API_ET_CONTRATS_ECHANGE.md)
-- [Doc 05 — Plan d'Assurance Qualité & Recette (PAQ)](docs/DOC_05_PLAN_ASSURANCE_QUALITE_ET_RECETTE.md)
-- [Doc 06 — Dossier d'Exploitation (DEX / Runbook)](docs/DOC_06_DOSSIER_EXPLOITATION_ET_DETTE.md)
-- [Doc 07 — Benchmark & Rétroconception Inoreader](docs/DOC_07_BENCHMARK_ET_RETROCONCEPTION_INOREADER.md)
-- [Doc 08 — Plan d'Action Collecte Avancée](docs/DOC_08_PLAN_ACTION_COLLECTE_AVANCEE_INOREADER_PLUS.md)
-- [Doc 09 — Analyse des Écarts & Roadmap Parité Inoreader](docs/DOC_09_ANALYSE_ECARTS_ET_ROADMAP_PARITE_INOREADER.md)
-- [Doc 10 — Suivi des Tâches Inoreader Pro](docs/DOC_10_SUIVI_TACHES_INOREADER_PRO.md)
+- [Doc 12 — Plan de Sécurisation & Évolutions V6.2 → V6.4](docs/DOC_12_PLAN_TACHES_SECURISATION_ET_EVOLUTIONS_V6_2.md)
+- [Doc 11 — Architecture V6, Sécurité, IA Hybride & Guide d'Exploitation](docs/DOC_11_ARCHITECTURE_V6_ET_GUIDE_EXPLOITATION.md)
+- [Doc 00 à Doc 10](docs/) — Cadrage, CdCF, DAT, PSSI, Contrats API, PAQ, Runbook & Roadmap

@@ -22,7 +22,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     DATABASE_PATH=/data/veille.db \
     BACKUP_DIR=/backups \
     MEDIA_DIR=/data/media \
-    BULLETINS_DIR=/data/bulletins
+    BULLETINS_DIR=/data/bulletins \
+    EVIDENCE_DIR=/data/evidence
 
 # Dépendances système minimales (curl healthcheck, sqlite3 backups à chaud, DejaVu TrueType pour PNG accents FR)
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -48,7 +49,7 @@ COPY scripts /app/scripts
 COPY --from=frontend-builder /frontend/dist /app/frontend/dist
 
 # Création et attribution des répertoires de persistance
-RUN mkdir -p /data/media /data/bulletins /backups && \
+RUN mkdir -p /data/media /data/media/proxy_cache /data/bulletins /data/evidence /backups && \
     chown -R openveille:openveille /app /data /backups
 
 USER openveille
