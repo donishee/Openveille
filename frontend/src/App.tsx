@@ -3,6 +3,7 @@ import { BookOpen, Globe2, Newspaper, Radar, Rss } from "lucide-react";
 import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query";
 import { BulletinAtelierView } from "./components/bulletin/BulletinAtelierView";
 import { CasesView } from "./components/cases/CasesView";
+import { CyberCtiView } from "./components/cyber/CyberCtiView";
 import { FeedStream } from "./components/desk/FeedStream";
 import { ReaderPane } from "./components/desk/ReaderPane";
 import { EntitiesView } from "./components/entities/EntitiesView";
@@ -38,6 +39,7 @@ function OpenVeilleShell() {
   const setActiveSection = useDeskStore((s) => s.setActiveSection);
   const setSidebarOpen = useDeskStore((s) => s.setSidebarOpen);
   const setServerActorState = useDeskStore((s) => s.setServerActorState);
+  const setOpsecState = useDeskStore((s) => s.setOpsecState);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const lastHiddenAtRef = useRef<number | null>(null);
   const qc = useQueryClient();
@@ -57,10 +59,20 @@ function OpenVeilleShell() {
       .catch(() => {
         // Rester en mode analyste par défaut si hors-ligne
       });
+    api
+      .getOpsecStatus()
+      .then((opsec) => {
+        if (active) {
+          setOpsecState(Boolean(opsec.sovereign_strict_mode), Boolean(opsec.media_proxy_enabled));
+        }
+      })
+      .catch(() => {
+        // Valeurs par défaut si hors-ligne
+      });
     return () => {
       active = false;
     };
-  }, [setServerActorState]);
+  }, [setServerActorState, setOpsecState]);
 
   // Sur petit écran, replier la sidebar au démarrage pour dégager le flux
   useEffect(() => {
@@ -83,7 +95,7 @@ function OpenVeilleShell() {
     const rawSection = params.get("section");
     if (
       rawSection &&
-      ["desk", "map", "cases", "sitrep", "entities", "bulletin", "sources", "rules", "ai"].includes(rawSection)
+      ["desk", "map", "cases", "cyber", "sitrep", "entities", "bulletin", "sources", "rules", "ai"].includes(rawSection)
     ) {
       setActiveSection(rawSection as typeof activeSection);
     }
@@ -122,6 +134,7 @@ function OpenVeilleShell() {
         <div className="flex-1 flex min-h-0 overflow-hidden">
           {activeSection === "map" && <GeoMapView />}
           {activeSection === "cases" && <CasesView />}
+          {activeSection === "cyber" && <CyberCtiView />}
           {activeSection === "sitrep" && <SitrepView />}
           {activeSection === "entities" && <EntitiesView />}
           {activeSection === "bulletin" && <BulletinAtelierView />}

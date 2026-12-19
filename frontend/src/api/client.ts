@@ -6,6 +6,7 @@ import type {
   AudioJobItem,
   AudioStreamItem,
   AudioTranscriberStatus,
+  AuditChainVerifyResponse,
   AuditLogItem,
   BulletinArchiveItem,
   BulletinArticle,
@@ -13,17 +14,28 @@ import type {
   BulletinQualityCheck,
   CaseDetail,
   CaseSummary,
+  CyberAdvisoryListResponse,
+  CyberBrandWatchItem,
+  CyberIocListResponse,
+  CyberSummaryResponse,
+  CyberSurfaceAlertsResponse,
+  CyberWatchStackItem,
   DeskStats,
   EntityDirectoryItem,
   EntityDossier,
   EntityGraphResponse,
   EntityWatchRuleItem,
+  EvidenceSealSummary,
+  EvidenceVerifyResponse,
+  ExifInspectionReport,
   FolderItem,
   MonthlyReportPreview,
   MorningSitrepSettings,
   NotificationChannel,
+  OpsecStatusResponse,
   PageMonitorEvent,
   PageMonitorItem,
+  PdfInspectionReport,
   PropagationAnalysisResponse,
   RuleItem,
   SavedViewItem,
@@ -595,4 +607,76 @@ export const api = {
     }>(`/api/articles/${articleId}/transcribe-youtube?language=${encodeURIComponent(language)}`, {
       method: "POST",
     }),
+
+  // === V7.0 PACK CYBER SDAT (OPSEC, CTI IOC, RADAR CVE/CERT-FR, SURFACE .DJ, FORENSIQUE & PREUVES SHA-256) ===
+  getOpsecStatus: () => apiFetch<OpsecStatusResponse>("/api/security/opsec-status"),
+  updateOpsecSettings: (payload: { sovereign_strict_mode?: boolean; media_proxy_enabled?: boolean }) =>
+    apiFetch<OpsecStatusResponse>("/api/security/opsec-settings", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  verifyAuditChain: () => apiFetch<AuditChainVerifyResponse>("/api/audit-logs/verify"),
+
+  getCyberSummary: () => apiFetch<CyberSummaryResponse>("/api/cyber/summary"),
+  getCyberIocs: (params: { ioc_type?: string; q?: string; article_id?: number; limit?: number } = {}) =>
+    apiFetch<CyberIocListResponse>(`/api/cyber/iocs${buildQuery(params)}`),
+  backfillCyberIocs: (limit = 500) =>
+    apiFetch<{ scanned_articles: number; new_iocs_inserted: number; total_iocs: number; by_type: Record<string, number> }>(`/api/cyber/iocs/backfill${buildQuery({ limit })}`, {
+      method: "POST",
+    }),
+
+  getCyberAdvisories: (params: { source?: string; matched_only?: boolean; kev_only?: boolean; q?: string; limit?: number } = {}) =>
+    apiFetch<CyberAdvisoryListResponse>(`/api/cyber/advisories${buildQuery(params)}`),
+  syncCyberAdvisories: () =>
+    apiFetch<{ fetched: number; inserted: number; matched_stack_count: number; errors: string[]; synced_at: string }>("/api/cyber/advisories/sync", {
+      method: "POST",
+    }),
+
+  getCyberWatchStack: () => apiFetch<CyberWatchStackItem[]>("/api/cyber/watch-stack"),
+  addCyberWatchStack: (payload: { name: string; vendor: string; category: string; keywords: string[] }) =>
+    apiFetch<CyberWatchStackItem>("/api/cyber/watch-stack", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  deleteCyberWatchStack: (itemId: number) =>
+    apiFetch<{ deleted: boolean; id: number }>(`/api/cyber/watch-stack/${itemId}`, { method: "DELETE" }),
+
+  getCyberBrands: () => apiFetch<CyberBrandWatchItem[]>("/api/cyber/brands"),
+  addCyberBrand: (payload: { name: string; keyword: string; official_domains: string[]; category: string }) =>
+    apiFetch<CyberBrandWatchItem>("/api/cyber/brands", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  deleteCyberBrand: (brandId: number) =>
+    apiFetch<{ deleted: boolean; id: number }>(`/api/cyber/brands/${brandId}`, { method: "DELETE" }),
+
+  getCyberSurfaceAlerts: (params: { status?: string; alert_type?: string; limit?: number } = {}) =>
+    apiFetch<CyberSurfaceAlertsResponse>(`/api/cyber/surface-alerts${buildQuery(params)}`),
+  scanCyberSurfaceAlerts: (runCrtSh = true) =>
+    apiFetch<{ brands_scanned: number; crt_alerts_inserted: number; threat_claims_inserted: number; errors: string[]; scanned_at: string }>(`/api/cyber/surface-alerts/scan${buildQuery({ run_crt_sh: runCrtSh })}`, {
+      method: "POST",
+    }),
+  updateCyberSurfaceAlertStatus: (alertId: number, status: "open" | "confirmed" | "false_positive" | "dismissed") =>
+    apiFetch<{ id: number; status: string }>(`/api/cyber/surface-alerts/${alertId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ status }),
+    }),
+
+  inspectArticleExif: (articleId: number) =>
+    apiFetch<ExifInspectionReport>(`/api/articles/${articleId}/forensics-exif`, { method: "POST" }),
+  inspectUploadedFile: (formData: FormData) =>
+    apiFetch<ExifInspectionReport | PdfInspectionReport>("/api/cyber/forensics/inspect-file", {
+      method: "POST",
+      body: formData,
+    }),
+
+  sealArticleEvidence: (articleId: number, payload: { case_id?: number | null; note?: string } = {}) =>
+    apiFetch<EvidenceSealSummary>(`/api/articles/${articleId}/seal-evidence`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  listEvidenceSeals: (caseId?: number) =>
+    apiFetch<EvidenceSealSummary[]>(`/api/evidence${buildQuery({ case_id: caseId })}`),
+  verifyEvidenceSeal: (sealId: number) =>
+    apiFetch<EvidenceVerifyResponse>(`/api/evidence/${sealId}/verify`, { method: "POST" }),
 };

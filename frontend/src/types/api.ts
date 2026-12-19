@@ -66,6 +66,7 @@ export interface ArticleSummary {
   nato_rated_by?: string;
   source_reliability_grade?: string;
   image_recycled_flag?: boolean;
+  ioc_count?: number;
 }
 
 export interface RecycledImageMatch {
@@ -85,6 +86,9 @@ export interface ArticleDetail extends ArticleSummary {
   bulletin_summary_override?: string | null;
   image_recycled_match?: RecycledImageMatch | null;
   cases?: Array<{ id: number; code_ref: string; title: string }>;
+  iocs?: CyberIocItem[];
+  exif_metadata?: ExifInspectionReport | null;
+  evidence_seals?: EvidenceSealSummary[];
   corroborated_articles: Array<{
     id: number;
     title: string;
@@ -520,10 +524,22 @@ export interface CaseSummary {
   updated_at: string;
 }
 
+export interface CaseTimelineEvent {
+  kind: "article" | "note" | "seal";
+  timestamp: string;
+  display_time: string;
+  title: string;
+  subtitle: string;
+  ref_id: number;
+}
+
 export interface CaseDetail extends CaseSummary {
   top_entities: Array<{ name: string; count: number }>;
   top_locations: Array<{ name: string; count: number }>;
   notes: Array<{ id: number; case_id: number; author: string; content: string; created_at: string; created_display: string }>;
+  evidence_seals?: EvidenceSealSummary[];
+  iocs?: CyberIocItem[];
+  timeline?: CaseTimelineEvent[];
   articles: Array<{
     id: number;
     display_title: string;
@@ -651,6 +667,7 @@ export interface AuditLogItem {
   target_id: string;
   detail: string;
   created_at: string;
+  entry_hash?: string;
 }
 
 export interface EntityWatchRuleItem {
@@ -794,4 +811,201 @@ export interface AudioStreamItem {
   is_active: number;
   last_captured_at?: string | null;
   last_error?: string | null;
+}
+
+// === V7.0 PACK CYBER SDAT (OPSEC, CTI IOC, RADAR CVE/CERT-FR, SURFACE .DJ, FORENSIQUE & PREUVES SHA-256) ===
+
+export interface AuditChainVerifyResponse {
+  valid: boolean;
+  total_entries: number;
+  verified_entries: number;
+  broken_at_id: number | null;
+  head_hash: string;
+}
+
+export interface OpsecStatusResponse {
+  sovereign_strict_mode: boolean;
+  media_proxy_enabled: boolean;
+  outbound_proxy_configured: boolean;
+  outbound_proxy_masked: string;
+  allow_insecure_tls: boolean;
+  chief_pin_enabled: boolean;
+  effective_ai_provider: string;
+  ai_blocked_by_sovereign: boolean;
+  effective_translation_provider: string;
+  translation_blocked_by_sovereign: boolean;
+  tls_certs_present: boolean;
+  proxy_cache_files: number;
+  audit_chain: AuditChainVerifyResponse;
+}
+
+export interface CyberSummaryResponse {
+  iocs_total: number;
+  advisories_total: number;
+  advisories_kev: number;
+  advisories_matched: number;
+  surface_alerts_open: number;
+  evidence_seals_total: number;
+  watch_stack_count: number;
+  brand_watch_count: number;
+  sovereign_strict_mode: boolean;
+  media_proxy_enabled: boolean;
+  audit_chain_valid: boolean;
+}
+
+export interface CyberIocItem {
+  id: number;
+  article_id?: number | null;
+  ioc_type: string;
+  value_raw: string;
+  value_defanged: string;
+  context_snippet: string;
+  source_name?: string;
+  confidence: string;
+  first_seen_at: string;
+  article_title?: string;
+}
+
+export interface CyberIocListResponse {
+  items: CyberIocItem[];
+  counts_by_type: Record<string, number>;
+  total: number;
+}
+
+export interface CyberAdvisoryItem {
+  id: number;
+  source: string;
+  advisory_id: string;
+  title: string;
+  cve_ids: string[];
+  severity: string;
+  is_kev: boolean;
+  published_at: string;
+  due_date: string;
+  url: string;
+  summary: string;
+  matched_techs: string[];
+}
+
+export interface CyberAdvisoryListResponse {
+  items: CyberAdvisoryItem[];
+  total: number;
+  kev_total: number;
+  matched_total: number;
+}
+
+export interface CyberWatchStackItem {
+  id: number;
+  name: string;
+  vendor: string;
+  category: string;
+  keywords: string[];
+  is_active: boolean;
+  created_at?: string;
+}
+
+export interface CyberBrandWatchItem {
+  id: number;
+  name: string;
+  keyword: string;
+  official_domains: string[];
+  category: string;
+  is_active: boolean;
+  created_at?: string;
+}
+
+export interface CyberSurfaceAlertItem {
+  id: number;
+  alert_type: "crt_lookalike" | "threat_claim" | string;
+  brand_name: string;
+  indicator: string;
+  indicator_defanged: string;
+  issuer_or_group: string;
+  severity: string;
+  detail: string;
+  status: "open" | "confirmed" | "false_positive" | "dismissed" | string;
+  detected_at: string;
+}
+
+export interface CyberSurfaceAlertsResponse {
+  items: CyberSurfaceAlertItem[];
+  open_count: number;
+  total: number;
+}
+
+export interface ExifInspectionReport {
+  kind: "image";
+  filename?: string;
+  article_id?: number;
+  source_used?: string;
+  sha256: string;
+  size_bytes: number;
+  format: string;
+  width: number;
+  height: number;
+  has_exif: boolean;
+  exif_tag_count: number;
+  camera_make: string;
+  camera_model: string;
+  software: string;
+  artist: string;
+  datetime_original: string;
+  gps_lat: number | null;
+  gps_lon: number | null;
+  date_mismatch_alert: boolean;
+  software_edited_alert: boolean;
+  anomalies: string[];
+  raw_tags: Record<string, string>;
+  inspected_at: string;
+}
+
+export interface PdfInspectionReport {
+  kind: "pdf";
+  filename: string;
+  sha256: string;
+  size_bytes: number;
+  page_count: number;
+  is_encrypted: boolean;
+  metadata: {
+    title: string;
+    author: string;
+    subject: string;
+    creator: string;
+    producer: string;
+    creation_date: string;
+    mod_date: string;
+  };
+  iocs: Array<{ ioc_type: string; value_raw: string; value_defanged: string; confidence: string; context_snippet: string }>;
+  anomalies: string[];
+  inspected_at: string;
+}
+
+export interface EvidenceSealSummary {
+  id: number;
+  seal_code: string;
+  article_id?: number | null;
+  case_id?: number | null;
+  title?: string;
+  source_name?: string;
+  source_url?: string;
+  captured_by: string;
+  bundle_sha256: string;
+  media_sha256?: string;
+  file_size_bytes: number;
+  bundle_filename?: string;
+  metadata?: Record<string, unknown>;
+  created_at: string;
+  created_display?: string;
+}
+
+export interface EvidenceVerifyResponse {
+  valid: boolean;
+  seal_id: number;
+  seal_code: string;
+  expected_sha256: string;
+  actual_sha256: string;
+  file_exists: boolean;
+  file_size_bytes: number;
+  verified_at: string;
+  reason: string;
 }

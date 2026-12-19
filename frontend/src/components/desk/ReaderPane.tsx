@@ -6,10 +6,12 @@ import {
   Copy,
   ExternalLink,
   FileDown,
+  FileSearch,
   FileText,
   Languages,
   Link2,
   Loader2,
+  Lock,
   MapPin,
   Maximize2,
   Mic,
@@ -35,6 +37,7 @@ import {
   detectTtsLang,
   formatFullDate,
   getCleanArticleUrl,
+  getProxiedImageUrl,
   sanitizeHexColor,
 } from "../../utils/safe";
 
@@ -110,6 +113,7 @@ export function ReaderPane() {
   const showOriginalByArticle = useDeskStore((s) => s.showOriginalByArticle);
   const toggleArticleOriginal = useDeskStore((s) => s.toggleArticleOriginal);
   const setArticleOriginal = useDeskStore((s) => s.setArticleOriginal);
+  const mediaProxyEnabled = useDeskStore((s) => s.mediaProxyEnabled);
   const pushToast = useDeskStore((s) => s.pushToast);
 
   const queryClient = useQueryClient();
@@ -331,6 +335,38 @@ export function ReaderPane() {
     onError: (e: Error) => pushToast(e.message, "error"),
   });
 
+  const exifInspectMut = useMutation({
+    mutationFn: () => api.inspectArticleExif(selectedArticleId!),
+    onSuccess: (res) => {
+      queryClient.invalidateQueries({ queryKey: ["article", selectedArticleId] });
+      pushToast(
+        res.anomalies.length > 0
+          ? `Analyse EXIF : ${res.anomalies.length} point(s) d'attention détecté(s).`
+          : res.has_exif
+            ? `EXIF extrait (${res.exif_tag_count} champ(s)), aucune anomalie.`
+            : "Aucune métadonnée EXIF présente (nettoyée par le média).",
+        res.anomalies.length > 0 ? "warning" : "info"
+      );
+    },
+    onError: (e: Error) => pushToast(e.message, "error"),
+  });
+
+  const sealEvidenceMut = useMutation({
+    mutationFn: () =>
+      api.sealArticleEvidence(selectedArticleId!, {
+        case_id: article?.cases?.[0]?.id ?? null,
+        note: noteText.trim().slice(0, 300),
+      }),
+    onSuccess: (res) => {
+      queryClient.invalidateQueries({ queryKey: ["article", selectedArticleId] });
+      queryClient.invalidateQueries({ queryKey: ["evidence-seals"] });
+      queryClient.invalidateQueries({ queryKey: ["cyber-summary"] });
+      queryClient.invalidateQueries({ queryKey: ["case-detail"] });
+      pushToast(`Preuve scellée (${res.seal_code}) · SHA-256 : ${res.bundle_sha256.slice(0, 14)}…`, "success");
+    },
+    onError: (e: Error) => pushToast(e.message, "error"),
+  });
+
   const isViewingFrench = !showOriginal && Boolean(article?.title_fr || article?.content_fr);
   const displayTitle = isViewingFrench ? article?.title_fr || article?.title || "" : article?.title || "";
   const displayBody = isViewingFrench
@@ -341,7 +377,7 @@ export function ReaderPane() {
     .map((p) => p.trim())
     .filter(Boolean);
   const safeHref = getCleanArticleUrl(article?.original_resolved_url || article?.url);
-  const imgSrc = article?.local_image_path || article?.image_url;
+  const imgSrc = getProxiedImageUrl(article?.image_url, article?.local_image_path, mediaProxyEnabled);
 
   const handleToggleTts = () => {
     if (!("speechSynthesis" in window)) {
@@ -737,6 +773,21 @@ export function ReaderPane() {
                   </button>
                 )}
 
+                <button
+                  type="button"
+                  disabled={sealEvidenceMut.isPending}
+                  onClick={() => sealEvidenceMut.mutate()}
+                  title="Sceller cryptographiquement cette dépêche en preuve SHA-256 (protégée de la purge + certificat A4)"
+                  className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-950/35 px-2.5 py-1 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-900/45 disabled:opacity-50"
+                >
+                  {sealEvidenceMut.isPending ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Lock className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+                  )}
+                  <span>Sceller preuve</span>
+                </button>
+
                 <div className="relative">
                   <button
                     type="button"
@@ -785,6 +836,66 @@ export function ReaderPane() {
                 </div>
               </div>
             </div>
+
+            {/* Scellés probatoires SHA-256 rattachés à cette dépêche */}
+            {article.evidence_seals && article.evidence_seals.length > 0 && (
+              <div className="mb-4 rounded-xl border border-emerald-500/35 bg-emerald-950/20 p-3 space-y-1.5">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-300 flex items-center gap-1.5">
+                  <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+                  Preuve(s) Scellée(s) SHA-256 ({article.evidence_seals.length})
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {article.evidence_seals.map((seal) => (
+                    <a
+                      key={seal.id}
+                      href={`/api/evidence/${seal.id}/certificate`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-slate-950/80 px-2.5 py-1 text-[11px] text-emerald-200 hover:bg-emerald-900/35"
+                    >
+                      <span className="font-mono font-bold">{seal.seal_code}</span>
+                      <span className="font-mono text-[10px] text-slate-400">{seal.bundle_sha256.slice(0, 12)}…</span>
+                      <Printer className="h-3 w-3" aria-hidden="true" />
+                    </a>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Indicateurs techniques Cyber (IOC défangés) */}
+            {article.iocs && article.iocs.length > 0 && (
+              <div className="mb-4 rounded-xl border border-cyan-500/35 bg-cyan-950/20 p-3 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-cyan-300">
+                    IOC Cyber Détectés ({article.iocs.length} — défangés)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setActiveSection("cyber")}
+                    className="text-[10px] font-semibold text-cyan-300 hover:underline"
+                  >
+                    Ouvrir console Cyber →
+                  </button>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {article.iocs.slice(0, 14).map((ioc) => (
+                    <button
+                      key={ioc.id}
+                      type="button"
+                      onClick={() => {
+                        void navigator.clipboard?.writeText(ioc.value_defanged);
+                        pushToast(`IOC défangé copié : ${ioc.value_defanged}`, "info");
+                      }}
+                      title="Cliquer pour copier l'indicateur défangé"
+                      className="inline-flex items-center gap-1 rounded-md border border-cyan-500/35 bg-slate-950/90 px-2 py-0.5 font-mono text-[10px] text-cyan-200 hover:bg-cyan-950/60"
+                    >
+                      <span className="uppercase text-[9px] text-cyan-400 font-bold">{ioc.ioc_type}</span>
+                      <span>{ioc.value_defanged}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {/* Encart Analyse IA SDAT */}
             {article.ai_summary && (
@@ -975,8 +1086,21 @@ export function ReaderPane() {
                   }}
                   className="w-full max-h-72 object-cover rounded-xl border border-slate-800"
                 />
-                {!article.image_recycled_flag && (
-                  <div className="flex justify-end">
+                <div className="flex flex-wrap justify-end gap-2">
+                  <button
+                    type="button"
+                    disabled={exifInspectMut.isPending}
+                    onClick={() => exifInspectMut.mutate()}
+                    className="inline-flex items-center gap-1 rounded-md border border-slate-800 bg-slate-900/80 px-2 py-0.5 text-[11px] font-medium text-cyan-300 hover:border-cyan-500/40 hover:text-cyan-200 disabled:opacity-50"
+                  >
+                    {exifInspectMut.isPending ? (
+                      <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <FileSearch className="h-3 w-3" aria-hidden="true" />
+                    )}
+                    <span>Analyser EXIF / GPS</span>
+                  </button>
+                  {!article.image_recycled_flag && (
                     <button
                       type="button"
                       disabled={checkImageMut.isPending}
@@ -990,6 +1114,32 @@ export function ReaderPane() {
                       )}
                       <span>Vérifier l&apos;image (dHash 180 j)</span>
                     </button>
+                  )}
+                </div>
+
+                {article.exif_metadata && (
+                  <div className="rounded-xl border border-slate-800 bg-slate-900/80 p-3 text-[11px] space-y-1">
+                    <div className="flex items-center justify-between text-slate-300 font-semibold">
+                      <span>Rapport Forensique EXIF ({article.exif_metadata.width}×{article.exif_metadata.height} {article.exif_metadata.format})</span>
+                      <span className="font-mono text-[10px] text-slate-400">sha256:{article.exif_metadata.sha256.slice(0, 12)}…</span>
+                    </div>
+                    <div className="text-slate-400">
+                      Appareil : {[article.exif_metadata.camera_make, article.exif_metadata.camera_model].filter(Boolean).join(" ") || "Non renseigné"}
+                      {article.exif_metadata.software ? ` · Logiciel : ${article.exif_metadata.software}` : ""}
+                      {article.exif_metadata.datetime_original ? ` · Prise de vue : ${article.exif_metadata.datetime_original}` : ""}
+                    </div>
+                    {article.exif_metadata.gps_lat !== null && article.exif_metadata.gps_lon !== null && (
+                      <div className="text-emerald-300 font-semibold">
+                        GPS EXIF : {article.exif_metadata.gps_lat}, {article.exif_metadata.gps_lon}
+                      </div>
+                    )}
+                    {article.exif_metadata.anomalies.length > 0 && (
+                      <div className="rounded-lg border border-amber-500/40 bg-amber-950/30 p-2 text-amber-200 space-y-0.5 mt-1">
+                        {article.exif_metadata.anomalies.map((an, idx) => (
+                          <div key={idx}>⚠ {an}</div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>

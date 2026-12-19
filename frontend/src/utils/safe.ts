@@ -122,3 +122,25 @@ export function detectTtsLang(text: string, isViewingFrench: boolean): string {
   if (/\b(the|and|forces|president|minister|attack|security)\b/i.test(text)) return "en-US";
   return "fr-FR";
 }
+
+/**
+ * Route toute image distante http(s) via le Proxy Média durci OPSEC (`/api/media/proxy`)
+ * afin d'éliminer les fuites d'IP publique et les pixels traceurs côté navigateur analyste.
+ * Les images déjà sanctuarisées localement (`/media/...`) restent servies directement.
+ */
+export function getProxiedImageUrl(
+  remoteUrl?: string | null,
+  localPath?: string | null,
+  proxyEnabled = true
+): string | null {
+  if (localPath && localPath.trim()) {
+    return localPath.trim();
+  }
+  const clean = (remoteUrl || "").trim();
+  if (!clean) return null;
+  if (!proxyEnabled) return clean;
+  if (/^https?:\/\//i.test(clean)) {
+    return `/api/media/proxy?url=${encodeURIComponent(clean)}`;
+  }
+  return clean;
+}

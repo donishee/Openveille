@@ -17,7 +17,7 @@ import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tansta
 import { api } from "../../api/client";
 import { useDeskStore } from "../../stores/useDeskStore";
 import type { ArticleSummary } from "../../types/api";
-import { ENGINE_META, NATO_OPTIONS, formatRelativeTime, sanitizeHexColor } from "../../utils/safe";
+import { ENGINE_META, NATO_OPTIONS, formatRelativeTime, getProxiedImageUrl, sanitizeHexColor } from "../../utils/safe";
 
 const ENGINE_KEYS = ["gdelt", "telegram", "youtube", "audio_transcript", "web_feed", "monitor", "bing", "google", "yahoo", "direct", "rss_regional"];
 
@@ -35,6 +35,7 @@ export function FeedStream() {
   const showOriginalByArticle = useDeskStore((s) => s.showOriginalByArticle);
   const toggleArticleOriginal = useDeskStore((s) => s.toggleArticleOriginal);
   const setArticleOriginal = useDeskStore((s) => s.setArticleOriginal);
+  const mediaProxyEnabled = useDeskStore((s) => s.mediaProxyEnabled);
   const pushToast = useDeskStore((s) => s.pushToast);
 
   const queryClient = useQueryClient();
@@ -473,7 +474,7 @@ export function FeedStream() {
                 const excerpt = showingFrench ? art.content_fr || art.summary : art.summary || art.content_fr;
                 const isTranslatingThis = translatingIds.has(art.id);
                 const engMeta = ENGINE_META[art.engine] || ENGINE_META.google;
-                const imgSrc = art.local_image_path || art.image_url;
+                const imgSrc = getProxiedImageUrl(art.image_url, art.local_image_path, mediaProxyEnabled);
 
                 const renderTranslateBtn = (compact = false) => {
                   if (isNativeFr) {
@@ -687,6 +688,11 @@ export function FeedStream() {
                           <span className="inline-flex items-center gap-0.5 rounded bg-violet-500/20 border border-violet-500/40 px-1.5 py-0.5 text-[10px] font-semibold text-violet-200">
                             <Sparkles className="h-2.5 w-2.5" aria-hidden="true" />
                             IA
+                          </span>
+                        )}
+                        {(art.ioc_count ?? 0) > 0 && (
+                          <span className="rounded bg-cyan-500/20 border border-cyan-500/40 px-1.5 py-0.5 font-mono text-[10px] font-bold text-cyan-200">
+                            IOC ({art.ioc_count})
                           </span>
                         )}
                         {art.tags.slice(0, 2).map((tg) => (

@@ -34,15 +34,20 @@ MAX_TRANSLATION_ATTEMPTS = 3
 
 
 def _get_clients5_client() -> httpx.Client:
-    """Client HTTP keep-alive réutilisé pour clients5.google.com (élimine le coût TCP/TLS de ~4s par appel)."""
+    """Client HTTP keep-alive réutilisé pour clients5.google.com (respecte OUTBOUND_HTTP_PROXY)."""
     global _CLIENTS5_CLIENT
     with _CLIENTS5_LOCK:
         if _CLIENTS5_CLIENT is None or _CLIENTS5_CLIENT.is_closed:
-            _CLIENTS5_CLIENT = httpx.Client(
-                timeout=8.0,
-                verify=True,
-                headers={"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36"},
-            )
+            settings = get_settings()
+            proxy = (settings.outbound_http_proxy or "").strip() or None
+            kwargs: Dict[str, Any] = {
+                "timeout": 8.0,
+                "verify": True,
+                "headers": {"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36"},
+            }
+            if proxy:
+                kwargs["proxy"] = proxy
+            _CLIENTS5_CLIENT = httpx.Client(**kwargs)
         return _CLIENTS5_CLIENT
 
 
@@ -280,6 +285,16 @@ def get_effective_translation_config() -> Dict[str, Any]:
                     base[k] = stored[k]
     except Exception:
         pass
+
+    from app.services.opsec import is_sovereign_strict_mode
+    if is_sovereign_strict_mode():
+        base["allow_unofficial_fallback"] = False
+        base["disable_mymemory"] = True
+        if base["provider"] == "unofficial_legacy":
+            base["provider"] = "disabled"
+        base["blocked_by_sovereign_mode"] = True
+    else:
+        base["blocked_by_sovereign_mode"] = False
     return base
 
 

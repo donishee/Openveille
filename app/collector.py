@@ -41,6 +41,7 @@ from app.core.security import (
 from app.database import get_db_connection, get_priority_tag_ids, utc_now_iso, utc_offset_iso
 from app.entity_engine import detect_article_entities
 from app.services.dedup import compute_title_fingerprint, compute_url_hash, normalize_title_for_dedup
+from app.services.cti_engine import extract_and_store_article_iocs_sync
 from app.services.geo_engine import detect_article_geolocations
 from app.services.web_feed_scraper import scrape_web_feed
 from app.services.youtube_collector import fetch_youtube_channel_videos
@@ -970,6 +971,7 @@ async def parse_and_insert_feed_entries(
     # 4. Insertion atomique en base + évaluation règles SDAT
     inserted = 0
     pending_notifications: List[Dict[str, Any]] = []
+    inserted_for_cti: List[Tuple[int, str, str, str, str]] = []
 
     with get_db_connection() as conn:
         cursor = conn.cursor()
@@ -1033,9 +1035,26 @@ async def parse_and_insert_feed_entries(
                 )
                 if kept:
                     inserted += 1
+                    inserted_for_cti.append((
+                        int(art_id),
+                        item["title"],
+                        f"{item['summary'] or ''}\n{item['content_clean'] or ''}",
+                        item["source_name"],
+                        item["published_at"],
+                    ))
             except sqlite3.IntegrityError:
                 continue
         conn.commit()
+
+    # Extraction CTI IOC déterministe hors transaction d'ingestion
+    if inserted_for_cti:
+        try:
+            with get_db_connection() as cti_conn:
+                for aid, atitle, abody, asrc, apub in inserted_for_cti:
+                    extract_and_store_article_iocs_sync(aid, atitle, abody, asrc, apub, conn=cti_conn)
+                cti_conn.commit()
+        except Exception as exc:
+            logger.debug(f"Extraction IOC post-ingestion ignorée : {exc}")
 
     if pending_notifications:
         asyncio.create_task(_dispatch_pending_notifications(pending_notifications))

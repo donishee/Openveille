@@ -474,13 +474,17 @@ async def safe_fetch(
         req_headers.update(headers)
 
     current_url = await validate_external_url(url)
+    outbound_proxy = (settings.outbound_http_proxy or "").strip() or None
 
     try:
-        async with httpx.AsyncClient(
-            timeout=httpx.Timeout(timeout, connect=min(5.0, timeout)),
-            follow_redirects=False,
-            verify=verify,
-        ) as client:
+        client_kwargs: Dict[str, object] = {
+            "timeout": httpx.Timeout(timeout, connect=min(5.0, timeout)),
+            "follow_redirects": False,
+            "verify": verify,
+        }
+        if outbound_proxy:
+            client_kwargs["proxy"] = outbound_proxy
+        async with httpx.AsyncClient(**client_kwargs) as client:
             for _ in range(max_redirects + 1):
                 async with client.stream(
                     method,
@@ -545,6 +549,8 @@ async def safe_fetch(
 
     async def _run_curl_fetch(force_http1: bool = False) -> SafeFetchResult:
         sess_kwargs: Dict[str, object] = {"impersonate": "chrome131", "verify": verify}
+        if outbound_proxy:
+            sess_kwargs["proxies"] = {"http": outbound_proxy, "https": outbound_proxy}
         if force_http1:
             from curl_cffi import CurlHttpVersion
             sess_kwargs["http_version"] = CurlHttpVersion.V1_1

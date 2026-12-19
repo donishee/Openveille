@@ -1,6 +1,6 @@
 import { create } from "zustand";
 
-export type AppSection = "desk" | "map" | "cases" | "sitrep" | "entities" | "bulletin" | "sources" | "rules" | "ai";
+export type AppSection = "desk" | "map" | "cases" | "cyber" | "sitrep" | "entities" | "bulletin" | "sources" | "rules" | "ai";
 export type LayoutMode = "cards" | "magazine" | "list";
 export type AnalystRole = "analyst" | "chief";
 
@@ -84,8 +84,11 @@ interface DeskState {
   analystName: string;
   analystRole: AnalystRole;
   chiefPinRequired: boolean;
+  sovereignStrictMode: boolean;
+  mediaProxyEnabled: boolean;
   setAnalystProfile: (name: string, role?: AnalystRole) => void;
   setServerActorState: (role: AnalystRole, chiefPinRequired: boolean) => void;
+  setOpsecState: (sovereignStrictMode: boolean, mediaProxyEnabled: boolean) => void;
 
   setActiveSection: (section: AppSection) => void;
   setFilter: <K extends keyof DeskFilters>(key: K, value: DeskFilters[K]) => void;
@@ -122,6 +125,8 @@ export const useDeskStore = create<DeskState>((set) => ({
   analystName: INITIAL_ACTOR_NAME,
   analystRole: "analyst",
   chiefPinRequired: false,
+  sovereignStrictMode: false,
+  mediaProxyEnabled: true,
 
   setAnalystProfile: (name, role) => {
     const cleanName = name.trim() || "Analyste SDAT";
@@ -143,6 +148,12 @@ export const useDeskStore = create<DeskState>((set) => ({
     set({
       analystRole: role,
       chiefPinRequired,
+    }),
+
+  setOpsecState: (sovereignStrictMode, mediaProxyEnabled) =>
+    set({
+      sovereignStrictMode,
+      mediaProxyEnabled,
     }),
 
   setActiveSection: (activeSection) => set({ activeSection }),

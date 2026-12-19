@@ -176,15 +176,23 @@ const BASEMAP_OPTIONS: Array<{ id: BasemapMode; label: string }> = [
 export function GeoMapView() {
   const setActiveSection = useDeskStore((s) => s.setActiveSection);
   const selectArticle = useDeskStore((s) => s.selectArticle);
+  const sovereignStrictMode = useDeskStore((s) => s.sovereignStrictMode);
   const pushToast = useDeskStore((s) => s.pushToast);
 
   const [hours, setHours] = useState(48);
   const [country, setCountry] = useState("");
   const [urgentOnly, setUrgentOnly] = useState(false);
-  const [basemap, setBasemap] = useState<BasemapMode>("dark");
+  const [basemap, setBasemap] = useState<BasemapMode>(sovereignStrictMode ? "svg" : "dark");
   const [selectedName, setSelectedName] = useState<string | null>(null);
 
-  const renderMode = basemap === "svg" ? "svg" : "leaflet";
+  useEffect(() => {
+    if (sovereignStrictMode && basemap !== "svg") {
+      setBasemap("svg");
+    }
+  }, [sovereignStrictMode, basemap]);
+
+  const effectiveBasemap: BasemapMode = sovereignStrictMode ? "svg" : basemap;
+  const renderMode = effectiveBasemap === "svg" ? "svg" : "leaflet";
 
   const mapDivRef = useRef<HTMLDivElement | null>(null);
   const mapInstanceRef = useRef<L.Map | null>(null);
@@ -444,18 +452,23 @@ export function GeoMapView() {
 
           <div role="group" aria-label="Fond de carte" className="inline-flex items-center rounded-lg border border-slate-700 bg-slate-950 p-0.5">
             <Layers className="h-3.5 w-3.5 text-sky-400 mx-1.5 shrink-0" aria-hidden="true" />
-            {BASEMAP_OPTIONS.map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => setBasemap(opt.id)}
-                className={`rounded-md px-2 py-1 text-[11px] font-semibold transition-colors ${
-                  basemap === opt.id ? "bg-sky-600 text-white" : "text-slate-300 hover:text-white"
-                }`}
-              >
-                {opt.label}
-              </button>
-            ))}
+            {BASEMAP_OPTIONS.map((opt) => {
+              const blocked = sovereignStrictMode && opt.id !== "svg";
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  disabled={blocked}
+                  title={blocked ? "Désactivé en Mode Souverain Strict (zéro requête tuile externe)" : undefined}
+                  onClick={() => setBasemap(opt.id)}
+                  className={`rounded-md px-2 py-1 text-[11px] font-semibold transition-colors disabled:opacity-35 disabled:cursor-not-allowed ${
+                    effectiveBasemap === opt.id ? "bg-sky-600 text-white" : "text-slate-300 hover:text-white"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
           </div>
 
           <button

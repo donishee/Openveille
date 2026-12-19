@@ -1,8 +1,10 @@
 import { useState } from "react";
 import {
   Briefcase,
+  Clock,
   FileDown,
   FileText,
+  Lock,
   MapPin,
   Pin,
   Plus,
@@ -552,6 +554,103 @@ export function CasesView() {
                 </ul>
               )}
             </div>
+
+            {/* V7 : Preuves scellées SHA-256 & IOC du dossier */}
+            {((detail.evidence_seals && detail.evidence_seals.length > 0) || (detail.iocs && detail.iocs.length > 0)) && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {detail.evidence_seals && detail.evidence_seals.length > 0 && (
+                  <div className="rounded-2xl border border-emerald-500/30 bg-emerald-950/15 p-4 space-y-2.5">
+                    <h3 className="text-xs font-extrabold uppercase tracking-wider text-emerald-300 flex items-center gap-1.5">
+                      <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+                      Preuves Scellées SHA-256 ({detail.evidence_seals.length})
+                    </h3>
+                    <div className="space-y-2">
+                      {detail.evidence_seals.map((seal) => (
+                        <div
+                          key={seal.id}
+                          className="rounded-xl border border-emerald-500/25 bg-slate-950/80 p-2.5 flex items-center justify-between gap-2 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-mono font-bold text-emerald-200">{seal.seal_code}</div>
+                            <div className="text-[11px] text-slate-300 truncate">{seal.title}</div>
+                            <div className="font-mono text-[10px] text-slate-500">sha256:{seal.bundle_sha256.slice(0, 18)}…</div>
+                          </div>
+                          <a
+                            href={`/api/evidence/${seal.id}/certificate`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-500 shrink-0"
+                          >
+                            <Printer className="h-3 w-3" aria-hidden="true" />
+                            Certificat
+                          </a>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {detail.iocs && detail.iocs.length > 0 && (
+                  <div className="rounded-2xl border border-cyan-500/30 bg-cyan-950/15 p-4 space-y-2.5">
+                    <h3 className="text-xs font-extrabold uppercase tracking-wider text-cyan-300">
+                      IOC Liés au Dossier ({detail.iocs.length} — défangés)
+                    </h3>
+                    <div className="flex flex-wrap gap-1.5">
+                      {detail.iocs.slice(0, 24).map((ioc) => (
+                        <span
+                          key={ioc.id}
+                          className="inline-flex items-center gap-1 rounded-md border border-cyan-500/35 bg-slate-950 px-2 py-0.5 font-mono text-[10px] text-cyan-200"
+                        >
+                          <span className="uppercase text-[9px] text-cyan-400 font-bold">{ioc.ioc_type}</span>
+                          {ioc.value_defanged}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* V7 : Timeline chronologique unifiée (dépêches + notes + scellés SHA-256) */}
+            {detail.timeline && detail.timeline.length > 0 && (
+              <div className="rounded-2xl border border-slate-800 bg-slate-900/80 p-4 space-y-3">
+                <h3 className="text-xs font-extrabold uppercase tracking-wider text-sky-300 flex items-center gap-1.5">
+                  <Clock className="h-3.5 w-3.5" aria-hidden="true" />
+                  Chronologie de l&apos;Enquête ({detail.timeline.length} événement(s))
+                </h3>
+                <ol className="relative border-l border-slate-700 ml-2 space-y-3 pl-4">
+                  {detail.timeline.slice(0, 30).map((ev, idx) => (
+                    <li key={`${ev.kind}-${ev.ref_id}-${idx}`} className="relative">
+                      <span
+                        className={`absolute -left-[21px] top-1 h-2.5 w-2.5 rounded-full ring-4 ring-slate-900 ${
+                          ev.kind === "seal"
+                            ? "bg-emerald-400"
+                            : ev.kind === "note"
+                              ? "bg-amber-400"
+                              : "bg-sky-400"
+                        }`}
+                      />
+                      <div className="flex flex-wrap items-center gap-2 text-[10px] text-slate-400">
+                        <span className="font-mono">{ev.display_time || formatRelativeTime(ev.timestamp)}</span>
+                        <span
+                          className={`rounded px-1.5 py-0.2 font-bold uppercase ${
+                            ev.kind === "seal"
+                              ? "bg-emerald-500/20 text-emerald-200"
+                              : ev.kind === "note"
+                                ? "bg-amber-500/20 text-amber-200"
+                                : "bg-sky-500/20 text-sky-200"
+                          }`}
+                        >
+                          {ev.kind === "seal" ? "Scellé SHA-256" : ev.kind === "note" ? "Note" : "Dépêche"}
+                        </span>
+                        <span className="text-slate-400">{ev.subtitle}</span>
+                      </div>
+                      <p className="text-xs font-semibold text-slate-100 mt-0.5">{ev.title}</p>
+                    </li>
+                  ))}
+                </ol>
+              </div>
+            )}
           </div>
         )}
       </section>

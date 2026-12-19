@@ -225,6 +225,7 @@ def _query_articles_sync(
                        a.detected_entities_json, a.geo_mentions_json, a.sdat_rubrique, a.analyst_note, a.reliability_score,
                        a.workflow_status, a.proposed_by, a.validated_by, a.nato_rated_by,
                        COALESCE(a.image_recycled_flag, 0) AS image_recycled_flag,
+                       COALESCE(a.ioc_count, 0) AS ioc_count,
                        a.ai_summary, a.ai_cluster_id, a.ai_rubrique_suggested, a.ai_nato_suggested,
                        COALESCE(src_meta.reliability_grade, '') AS source_reliability_grade,
                        ec.sources_count AS cluster_sources_count,
@@ -396,6 +397,35 @@ async def get_article_detail(article_id: int, mark_read: bool = Query(default=Fa
                 (article_id,),
             ).fetchall()
             d["cases"] = [dict(cr) for cr in c_rows]
+            ioc_rows = conn.execute(
+                """
+                SELECT id, ioc_type, value_raw, value_defanged, context_snippet, confidence, first_seen_at
+                FROM cyber_iocs
+                WHERE article_id = ?
+                ORDER BY CASE confidence WHEN 'high' THEN 0 ELSE 1 END, id ASC
+                """,
+                (article_id,),
+            ).fetchall()
+            d["iocs"] = [dict(ir) for ir in ioc_rows]
+            d["ioc_count"] = len(d["iocs"])
+            try:
+                d["exif_metadata"] = (
+                    json.loads(d.get("exif_metadata_json") or "null")
+                    if d.get("exif_metadata_json")
+                    else None
+                )
+            except Exception:
+                d["exif_metadata"] = None
+            seal_rows = conn.execute(
+                """
+                SELECT id, seal_code, case_id, captured_by, bundle_sha256, media_sha256, file_size_bytes, created_at
+                FROM evidence_seals
+                WHERE article_id = ?
+                ORDER BY created_at DESC
+                """,
+                (article_id,),
+            ).fetchall()
+            d["evidence_seals"] = [dict(sr) for sr in seal_rows]
         d["corroborated_articles"] = get_cluster_articles(d.get("ai_cluster_id") or "", exclude_article_id=article_id)
         return d
 

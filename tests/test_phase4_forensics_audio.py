@@ -99,8 +99,8 @@ def _insert_article(
 def test_schema_version_is_8(isolated_env):
     with get_db_connection() as conn:
         ver = conn.execute("PRAGMA user_version").fetchone()[0]
-    assert SCHEMA_VERSION == 8
-    assert ver == 8
+    assert SCHEMA_VERSION >= 8
+    assert ver == SCHEMA_VERSION
 
 
 def test_t41_recycled_image_detection_resized_recompressed_and_quality_gate(client, isolated_env):

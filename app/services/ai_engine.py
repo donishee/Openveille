@@ -99,7 +99,13 @@ def get_effective_ai_config(mask_secrets: bool = False) -> Dict[str, Any]:
         "openai_compat_base_url": persisted.get("openai_compat_base_url") or settings.openai_compat_base_url,
         "openai_compat_api_key": persisted.get("openai_compat_api_key") if "openai_compat_api_key" in persisted else settings.openai_compat_api_key,
         "openai_compat_model": persisted.get("openai_compat_model") or settings.openai_compat_model,
+        "blocked_by_sovereign_mode": False,
     }
+
+    from app.services.opsec import is_sovereign_strict_mode
+    if is_sovereign_strict_mode() and cfg["provider"] in ("gemini", "openai_compat"):
+        cfg["provider"] = "disabled"
+        cfg["blocked_by_sovereign_mode"] = True
 
     if mask_secrets:
         out = dict(cfg)

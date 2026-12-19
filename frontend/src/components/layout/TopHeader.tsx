@@ -14,6 +14,7 @@ import {
   Rss,
   Search,
   Shield,
+  ShieldAlert,
   ShieldCheck,
   UserCheck,
   Users,
@@ -37,6 +38,7 @@ const NAV_TABS: Array<{ id: AppSection; label: string; icon: typeof Newspaper }>
   { id: "desk", label: "Desk", icon: Newspaper },
   { id: "map", label: "Carte", icon: Globe2 },
   { id: "cases", label: "Dossiers", icon: Briefcase },
+  { id: "cyber", label: "Cyber", icon: ShieldAlert },
   { id: "sitrep", label: "SITREP", icon: Radar },
   { id: "entities", label: "Cibles", icon: Users },
   { id: "bulletin", label: "Revue SDAT", icon: BookOpen },
@@ -54,6 +56,7 @@ export function TopHeader({ searchInputRef }: { searchInputRef: React.RefObject<
   const setShowShortcutsModal = useDeskStore((s) => s.setShowShortcutsModal);
   const analystName = useDeskStore((s) => s.analystName);
   const analystRole = useDeskStore((s) => s.analystRole);
+  const sovereignStrictMode = useDeskStore((s) => s.sovereignStrictMode);
   const pushToast = useDeskStore((s) => s.pushToast);
   const [profileOpen, setProfileOpen] = useState(false);
 
@@ -66,6 +69,11 @@ export function TopHeader({ searchInputRef }: { searchInputRef: React.RefObject<
   const { data: aiStatus } = useQuery({
     queryKey: ["ai-status"],
     queryFn: () => api.getAiStatus(),
+    staleTime: 60_000,
+  });
+  const { data: cyberSummary } = useQuery({
+    queryKey: ["cyber-summary"],
+    queryFn: () => api.getCyberSummary(),
     staleTime: 60_000,
   });
 
@@ -110,10 +118,10 @@ export function TopHeader({ searchInputRef }: { searchInputRef: React.RefObject<
             </span>
             <span className="leading-tight">
               <span className="block text-sm font-extrabold tracking-wide text-slate-100">
-                OPENVEILLE <span className="text-sky-400">V6.4</span>
+                OPENVEILLE <span className="text-sky-400">V7.0</span>
               </span>
               <span className="block text-[10px] font-medium uppercase tracking-wider text-slate-400">
-                Desk SDAT • OSINT
+                Desk SDAT • OSINT &amp; Cyber
               </span>
             </span>
           </button>
@@ -129,7 +137,9 @@ export function TopHeader({ searchInputRef }: { searchInputRef: React.RefObject<
                 ? stats.bookmarked_count
                 : tab.id === "sources" && stats?.sources_active
                   ? stats.sources_active
-                  : null;
+                  : tab.id === "cyber" && ((cyberSummary?.advisories_matched ?? 0) + (cyberSummary?.surface_alerts_open ?? 0)) > 0
+                    ? (cyberSummary?.advisories_matched ?? 0) + (cyberSummary?.surface_alerts_open ?? 0)
+                    : null;
             return (
               <button
                 key={tab.id}
@@ -165,6 +175,17 @@ export function TopHeader({ searchInputRef }: { searchInputRef: React.RefObject<
 
         {/* Droite : Actions rapides */}
         <div className="flex items-center gap-1.5 shrink-0">
+          {sovereignStrictMode && (
+            <button
+              type="button"
+              onClick={() => setActiveSection("cyber")}
+              title="Mode Souverain Strict actif (zéro IA/traduction/tuile externe)"
+              className="hidden lg:inline-flex items-center gap-1 rounded-lg border border-amber-500/50 bg-amber-950/45 px-2 py-1.5 text-[10px] font-extrabold uppercase tracking-wider text-amber-200 hover:bg-amber-900/50"
+            >
+              <Shield className="h-3 w-3 text-amber-400" aria-hidden="true" />
+              Souverain
+            </button>
+          )}
           <div className="hidden xl:flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900/80 px-2.5 py-1.5 text-[11px] text-slate-300">
             <Activity className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
             <span>{stats?.articles_24h ?? 0} / 24h</span>

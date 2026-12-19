@@ -212,6 +212,42 @@ def get_case_detail(case_id: int) -> Optional[Dict[str, Any]]:
             (case_id,),
         ).fetchall()
 
+        art_ids = [int(r["id"]) for r in art_rows]
+        if art_ids:
+            ph = ",".join("?" for _ in art_ids)
+            seal_rows = conn.execute(
+                f"""
+                SELECT id, seal_code, article_id, case_id, title, source_name, captured_by,
+                       bundle_sha256, media_sha256, file_size_bytes, created_at
+                FROM evidence_seals
+                WHERE case_id = ? OR article_id IN ({ph})
+                ORDER BY created_at DESC
+                """,
+                [case_id, *art_ids],
+            ).fetchall()
+            ioc_rows = conn.execute(
+                f"""
+                SELECT id, article_id, ioc_type, value_raw, value_defanged, confidence, source_name, first_seen_at
+                FROM cyber_iocs
+                WHERE article_id IN ({ph})
+                ORDER BY first_seen_at DESC
+                LIMIT 100
+                """,
+                art_ids,
+            ).fetchall()
+        else:
+            seal_rows = conn.execute(
+                """
+                SELECT id, seal_code, article_id, case_id, title, source_name, captured_by,
+                       bundle_sha256, media_sha256, file_size_bytes, created_at
+                FROM evidence_seals
+                WHERE case_id = ?
+                ORDER BY created_at DESC
+                """,
+                (case_id,),
+            ).fetchall()
+            ioc_rows = []
+
     articles: List[Dict[str, Any]] = []
     entity_counter: Counter[str] = Counter()
     geo_counter: Counter[str] = Counter()
@@ -249,10 +285,58 @@ def get_case_detail(case_id: int) -> Optional[Dict[str, Any]]:
         nd["created_display"] = _format_dt(nd.get("created_at"))
         notes.append(nd)
 
+    seals = []
+    for s in seal_rows:
+        sd = dict(s)
+        sd["created_display"] = _format_dt(sd.get("created_at"))
+        seals.append(sd)
+
+    seen_iocs = set()
+    case_iocs = []
+    for ir in ioc_rows:
+        key = (ir["ioc_type"], ir["value_raw"])
+        if key not in seen_iocs:
+            seen_iocs.add(key)
+            case_iocs.append(dict(ir))
+
+    # Chronologie unifiée (Timeline d'enquête V7 : dépêches + notes + scellés SHA-256)
+    timeline: List[Dict[str, Any]] = []
+    for a in articles:
+        timeline.append({
+            "kind": "article",
+            "timestamp": a.get("published_at") or a.get("added_at") or "",
+            "display_time": a.get("published_display") or "",
+            "title": a.get("display_title") or a.get("title") or "",
+            "subtitle": f"{a.get('source_name') or 'Source'}" + (f" · OTAN {a['reliability_score']}" if a.get("reliability_score") else ""),
+            "ref_id": a["id"],
+        })
+    for n in notes:
+        timeline.append({
+            "kind": "note",
+            "timestamp": n.get("created_at") or "",
+            "display_time": n.get("created_display") or "",
+            "title": (n.get("content") or "")[:160],
+            "subtitle": f"Note analyste · {n.get('author') or 'Analyste SDAT'}",
+            "ref_id": n["id"],
+        })
+    for s in seals:
+        timeline.append({
+            "kind": "seal",
+            "timestamp": s.get("created_at") or "",
+            "display_time": s.get("created_display") or "",
+            "title": f"Scellé probatoire {s['seal_code']} — {s.get('title') or ''}"[:160],
+            "subtitle": f"SHA-256 {str(s.get('bundle_sha256') or '')[:16]}… · {s.get('captured_by') or 'SDAT'}",
+            "ref_id": s["id"],
+        })
+    timeline.sort(key=lambda e: e.get("timestamp") or "", reverse=True)
+
     case_data["articles_count"] = len(articles)
     case_data["notes_count"] = len(notes)
     case_data["articles"] = articles
     case_data["notes"] = notes
+    case_data["evidence_seals"] = seals
+    case_data["iocs"] = case_iocs
+    case_data["timeline"] = timeline
     case_data["top_entities"] = [{"name": k, "count": v} for k, v in entity_counter.most_common(12)]
     case_data["top_locations"] = [{"name": k, "count": v} for k, v in geo_counter.most_common(10)]
     return case_data

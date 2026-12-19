@@ -42,6 +42,7 @@ from app.routers import (
     articles,
     audio,
     bulletin,
+    cyber,
     intelligence,
     keywords_theaters,
     reports,
@@ -51,6 +52,7 @@ from app.routers import (
     v61_suite,
 )
 from app.services.clustering import rebuild_recent_clusters
+from app.services.cti_radar import scan_local_threat_claims_sync, sync_cyber_advisories
 from app.services.geo_engine import backfill_geolocations
 from app.services.image_forensics import fingerprint_recent_media_batch
 from app.services.notifier import broadcast_bulletin_digest
@@ -229,6 +231,10 @@ async def lifespan(app: FastAPI):
             replace_existing=True,
             **job_defaults,
         )
+        async def _job_cyber_radar() -> None:
+            await sync_cyber_advisories()
+            await asyncio.to_thread(scan_local_threat_claims_sync, 14)
+
         scheduler.add_job(
             fingerprint_recent_media_batch,
             "interval",
@@ -237,8 +243,16 @@ async def lifespan(app: FastAPI):
             replace_existing=True,
             **job_defaults,
         )
+        scheduler.add_job(
+            _job_cyber_radar,
+            "interval",
+            minutes=120,
+            id="cyber_advisories_job",
+            replace_existing=True,
+            **job_defaults,
+        )
         scheduler.start()
-        logger.info("Ordonnanceur APScheduler OpenVeille V6.4 démarré (12 tâches async vérifiées).")
+        logger.info("Ordonnanceur APScheduler OpenVeille V7.0 démarré (13 tâches async vérifiées).")
         _track_task(asyncio.to_thread(backfill_geolocations, 1500))
 
         # Amorçage initial uniquement si la base est vide
@@ -280,7 +294,7 @@ def create_app() -> FastAPI:
         allow_headers=["Content-Type", "Accept", "X-Requested-With", "X-SDAT-Analyst", "X-SDAT-Role"],
     )
 
-    # 3. Enregistrement des 10 routeurs modulaires (V6 + V6.1 + V6.2 + V6.3)
+    # 3. Enregistrement des 12 routeurs modulaires (V6 + V6.1 + V6.2 + V6.3 + V6.4 + V7 Pack Cyber)
     application.include_router(system.router)
     application.include_router(keywords_theaters.router)
     application.include_router(sources.router)
@@ -292,6 +306,7 @@ def create_app() -> FastAPI:
     application.include_router(v61_suite.router)
     application.include_router(reports.router)
     application.include_router(audio.router)
+    application.include_router(cyber.router)
 
     # 4. Montage médias locaux sanctuarisés
     os.makedirs(settings.media_dir, exist_ok=True)

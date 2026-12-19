@@ -7,6 +7,7 @@ Module de gestion de la base de données SQLite pour OpenVeille V6.
 - Sauvegarde à chaud atomique via sqlite3.backup()
 """
 
+import hashlib
 import json
 import logging
 import os
@@ -20,7 +21,7 @@ from app.core.security import normalize_nato_score, sanitize_hex_color
 
 logger = logging.getLogger("openveille.db")
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 # Aliases de rétrocompatibilité évalués au chargement (les fonctions lisent get_settings() à chaud)
 _initial_settings = get_settings()
@@ -639,6 +640,102 @@ def _create_base_schema(cursor: sqlite3.Cursor) -> None:
         );
     """)
 
+    # V7.0 (Pack Cyber SDAT) : IOC défangés, Radar CVE/CERT-FR, Surface .dj & Scellement probatoire SHA-256
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS cyber_iocs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            article_id INTEGER NULL REFERENCES articles(id) ON DELETE SET NULL,
+            ioc_type TEXT NOT NULL,
+            value_raw TEXT NOT NULL,
+            value_defanged TEXT NOT NULL,
+            context_snippet TEXT DEFAULT '',
+            source_name TEXT DEFAULT '',
+            confidence TEXT DEFAULT 'medium',
+            first_seen_at TEXT NOT NULL,
+            created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now')),
+            UNIQUE(article_id, ioc_type, value_raw)
+        );
+    """)
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS cyber_watch_stack (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL UNIQUE,
+            vendor TEXT DEFAULT '',
+            category TEXT DEFAULT 'Infrastructure',
+            keywords_json TEXT NOT NULL DEFAULT '[]',
+            is_active INTEGER DEFAULT 1,
+            created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now'))
+        );
+    """)
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS cyber_advisories (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            source TEXT NOT NULL,
+            advisory_id TEXT NOT NULL UNIQUE,
+            title TEXT NOT NULL,
+            cve_ids_json TEXT DEFAULT '[]',
+            severity TEXT DEFAULT 'high',
+            is_kev INTEGER DEFAULT 0,
+            published_at TEXT NOT NULL,
+            due_date TEXT DEFAULT '',
+            url TEXT DEFAULT '',
+            summary TEXT DEFAULT '',
+            matched_techs_json TEXT DEFAULT '[]',
+            alerted INTEGER DEFAULT 0,
+            created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now'))
+        );
+    """)
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS cyber_brand_watch (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL UNIQUE,
+            keyword TEXT NOT NULL,
+            official_domains_json TEXT NOT NULL DEFAULT '[]',
+            category TEXT DEFAULT 'Institution',
+            is_active INTEGER DEFAULT 1,
+            created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now'))
+        );
+    """)
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS cyber_surface_alerts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            alert_type TEXT NOT NULL,
+            brand_name TEXT DEFAULT '',
+            indicator TEXT NOT NULL,
+            indicator_defanged TEXT NOT NULL,
+            issuer_or_group TEXT DEFAULT '',
+            severity TEXT DEFAULT 'high',
+            detail TEXT DEFAULT '',
+            status TEXT DEFAULT 'open',
+            detected_at TEXT NOT NULL,
+            created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now')),
+            UNIQUE(alert_type, indicator)
+        );
+    """)
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS evidence_seals (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            seal_code TEXT NOT NULL UNIQUE,
+            article_id INTEGER NULL REFERENCES articles(id) ON DELETE SET NULL,
+            case_id INTEGER NULL REFERENCES case_files(id) ON DELETE SET NULL,
+            title TEXT NOT NULL,
+            source_name TEXT DEFAULT '',
+            source_url TEXT DEFAULT '',
+            captured_by TEXT DEFAULT 'Analyste SDAT',
+            bundle_path TEXT NOT NULL,
+            bundle_sha256 TEXT NOT NULL,
+            media_sha256 TEXT DEFAULT '',
+            file_size_bytes INTEGER DEFAULT 0,
+            metadata_json TEXT DEFAULT '{}',
+            created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now'))
+        );
+    """)
+
 
 def _ensure_columns_for_legacy_dbs(cursor: sqlite3.Cursor) -> None:
     """Ajoute les colonnes introduites au fil des versions V1..V6 si la base est pré-existante."""
@@ -688,6 +785,8 @@ def _ensure_columns_for_legacy_dbs(cursor: sqlite3.Cursor) -> None:
         ("translation_provider", "TEXT DEFAULT ''"),
         ("image_recycled_flag", "INTEGER DEFAULT 0"),
         ("image_recycled_match_json", "TEXT NULL"),
+        ("exif_metadata_json", "TEXT NULL"),
+        ("ioc_count", "INTEGER DEFAULT 0"),
     ])
 
     _add_missing("sources", [
@@ -722,6 +821,11 @@ def _ensure_columns_for_legacy_dbs(cursor: sqlite3.Cursor) -> None:
 
     _add_missing("notification_channels", [
         ("trigger_sitrep", "INTEGER DEFAULT 0"),
+    ])
+
+    _add_missing("audit_log", [
+        ("prev_hash", "TEXT DEFAULT ''"),
+        ("entry_hash", "TEXT DEFAULT ''"),
     ])
 
 
@@ -776,6 +880,12 @@ def _ensure_indexes(cursor: sqlite3.Cursor) -> None:
         "CREATE INDEX IF NOT EXISTS idx_media_fp_sha256 ON media_fingerprints(sha256);",
         "CREATE INDEX IF NOT EXISTS idx_media_fp_created ON media_fingerprints(created_at DESC);",
         "CREATE INDEX IF NOT EXISTS idx_audio_jobs_created ON audio_transcription_jobs(created_at DESC);",
+        "CREATE INDEX IF NOT EXISTS idx_cyber_iocs_type_seen ON cyber_iocs(ioc_type, first_seen_at DESC);",
+        "CREATE INDEX IF NOT EXISTS idx_cyber_iocs_article ON cyber_iocs(article_id);",
+        "CREATE INDEX IF NOT EXISTS idx_cyber_adv_pub ON cyber_advisories(is_kev DESC, published_at DESC);",
+        "CREATE INDEX IF NOT EXISTS idx_cyber_surface_det ON cyber_surface_alerts(status, detected_at DESC);",
+        "CREATE INDEX IF NOT EXISTS idx_evidence_seals_case ON evidence_seals(case_id, created_at DESC);",
+        "CREATE INDEX IF NOT EXISTS idx_evidence_seals_art ON evidence_seals(article_id);",
     ]
     for ddl in indexes:
         cursor.execute(ddl)
@@ -982,6 +1092,29 @@ def _run_versioned_migrations(cursor: sqlite3.Cursor) -> None:
             "WHERE is_active = 1 AND COALESCE(consecutive_errors, 0) = 0 AND last_polled_at IS NOT NULL"
         )
 
+    # Migration 9 (V7.0 Pack Cyber SDAT) : chaînage SHA-256 initial des lignes existantes d'audit_log
+    if current_version < 9:
+        rows = cursor.execute(
+            "SELECT id, actor, role, action, target_type, target_id, detail, created_at FROM audit_log ORDER BY id ASC"
+        ).fetchall()
+        prev_h = "GENESIS"
+        for r in rows:
+            h = _compute_audit_entry_hash(
+                prev_h,
+                r["actor"] or "",
+                r["role"] or "",
+                r["action"] or "",
+                r["target_type"] or "",
+                r["target_id"] or "",
+                r["detail"] or "",
+                r["created_at"] or "",
+            )
+            cursor.execute(
+                "UPDATE audit_log SET prev_hash = ?, entry_hash = ? WHERE id = ?",
+                (prev_h, h, r["id"]),
+            )
+            prev_h = h
+
     cursor.execute(f"PRAGMA user_version = {SCHEMA_VERSION};")
 
 
@@ -1153,6 +1286,47 @@ def _seed_defaults(cursor: sqlite3.Cursor) -> None:
                 (r_name, r_cond, r_act),
             )
 
+    # V7.0 : Inventaire technologique par défaut pour le Radar CVE / CERT-FR (parc Afrique de l'Est / Djibouti)
+    default_watch_stack = [
+        ("Fortinet / FortiOS", "Fortinet", "Pare-feu & VPN", ["fortinet", "fortios", "fortigate", "fortimanager", "fortianalyzer", "fortiproxy"]),
+        ("Cisco / IOS XE / ASA", "Cisco", "Réseau & Sécurité", ["cisco", "ios xe", "cisco asa", "ftd", "anyconnect", "nx-os"]),
+        ("MikroTik RouterOS", "MikroTik", "Réseau", ["mikrotik", "routeros", "winbox"]),
+        ("Microsoft Windows / Exchange", "Microsoft", "Système & Messagerie", ["windows server", "microsoft exchange", "active directory", "sharepoint", "outlook", "rdp", "mshtml"]),
+        ("Linux / OpenSSH / Kernel", "Linux", "Serveurs", ["openssh", "linux kernel", "ubuntu", "debian", "sudo", "systemd"]),
+        ("WordPress / CMS Web", "WordPress", "Web Institutionnel", ["wordpress", "joomla", "drupal", "php", "elementor"]),
+        ("Hikvision / Dahua / Caméras IP", "Hikvision", "Vidéosurveillance", ["hikvision", "dahua", "axis", "nvr", "ip camera"]),
+        ("Ivanti / Palo Alto / VMware", "Multi", "Périmètre & Virtualisation", ["ivanti", "palo alto", "pan-os", "vmware", "esxi", "vcenter", "citrix", "netscaler"]),
+        ("Huawei / ZTE Télécom", "Télécom", "Infrastructure Télécom", ["huawei", "zte", "bgp", "5g", "gpon", "olt"]),
+        ("Apache / Nginx / Tomcat", "Web", "Serveurs Web", ["apache", "nginx", "tomcat", "openssl", "http server"]),
+    ]
+    for st_name, vendor, cat, kws in default_watch_stack:
+        cursor.execute(
+            """
+            INSERT OR IGNORE INTO cyber_watch_stack (name, vendor, category, keywords_json, is_active)
+            VALUES (?, ?, ?, ?, 1)
+            """,
+            (st_name, vendor, cat, json.dumps(kws, ensure_ascii=False)),
+        )
+
+    # V7.0 : Surveillance passive de marques/entités institutionnelles Djibouti (anti-phishing crt.sh)
+    default_brands = [
+        ("Djibouti Telecom", "djiboutitelecom", ["djiboutitelecom.dj", "intnet.dj"], "Télécoms"),
+        ("Présidence & Gouvernement .dj", "presidence", ["presidence.dj", "gouvernement.dj", "primature.dj"], "Institution"),
+        ("Police Nationale / SDAT", "police-djibouti", ["police.dj", "interieur.gouv.dj"], "Sécurité"),
+        ("Ports & Doraleh (DPFZA / SGTD)", "doraleh", ["dpfza.gov.dj", "sgtd-terminal.com", "portdedjibouti.com"], "Infrastructures"),
+        ("Banques Djibouti (BCI / CAC / Salaam)", "bci-djibouti", ["bcimr.dj", "cacintbank.com", "salaamabank.dj", "eximbank-dj.com"], "Finance"),
+        ("Portail e-Visa Djibouti", "evisa-djibouti", ["evisa.gouv.dj"], "Institution"),
+        ("Médias Officiels (La Nation / ADI / RTD)", "lanation", ["lanation.dj", "adi.dj", "rtd.dj"], "Média Officiel"),
+    ]
+    for b_name, kw, doms, cat in default_brands:
+        cursor.execute(
+            """
+            INSERT OR IGNORE INTO cyber_brand_watch (name, keyword, official_domains_json, category, is_active)
+            VALUES (?, ?, ?, ?, 1)
+            """,
+            (b_name, kw, json.dumps(doms, ensure_ascii=False), cat),
+        )
+
 
 def _repair_outdated_catalog_sources(cursor: sqlite3.Cursor) -> None:
     """
@@ -1318,12 +1492,15 @@ def purge_old_articles(hours: Optional[int] = None, qualified_days: Optional[int
         cursor = conn.cursor()
 
         # Identifier les articles à supprimer et leurs éventuels médias locaux avant suppression
-        # Protection absolue : is_bookmarked = 1 OU lié à un Dossier d'enquête persistant (case_articles)
+        # Protection absolue : is_bookmarked = 1 OU lié à un Dossier d'enquête (case_articles) OU preuve scellée (evidence_seals)
         select_sql = """
             SELECT id, local_image_path FROM articles
             WHERE is_bookmarked = 0
               AND NOT EXISTS (
                 SELECT 1 FROM case_articles ca WHERE ca.article_id = articles.id
+              )
+              AND NOT EXISTS (
+                SELECT 1 FROM evidence_seals es WHERE es.article_id = articles.id
               )
               AND (
                 (
@@ -1794,8 +1971,22 @@ def set_app_setting(key: str, value: Any) -> None:
 
 
 # -------------------------------------------------------------
-# JOURNAL D'AUDIT & TRAÇABILITÉ SDAT (V6.1)
+# JOURNAL D'AUDIT & TRAÇABILITÉ SDAT (V6.1 -> V7 CHAÎNÉ SHA-256)
 # -------------------------------------------------------------
+
+def _compute_audit_entry_hash(
+    prev_hash: str,
+    actor: str,
+    role: str,
+    action: str,
+    target_type: str,
+    target_id: str,
+    detail: str,
+    created_at: str,
+) -> str:
+    payload = f"{prev_hash}|{actor}|{role}|{action}|{target_type}|{target_id}|{detail}|{created_at}"
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
 
 def record_audit_event(
     actor: str,
@@ -1807,22 +1998,79 @@ def record_audit_event(
 ) -> None:
     clean_actor = (actor or "Analyste SDAT").strip()[:80]
     clean_role = role if role in ("analyst", "chief", "system") else "analyst"
+    clean_action = action[:60]
+    clean_ttype = target_type[:40]
+    clean_tid = str(target_id)[:60]
+    clean_detail = (detail or "")[:400]
+    created_at = utc_now_iso()
+
     with get_db_connection() as conn:
+        last_row = conn.execute("SELECT entry_hash FROM audit_log ORDER BY id DESC LIMIT 1").fetchone()
+        prev_hash = (last_row["entry_hash"] or "GENESIS") if last_row else "GENESIS"
+        entry_hash = _compute_audit_entry_hash(
+            prev_hash, clean_actor, clean_role, clean_action, clean_ttype, clean_tid, clean_detail, created_at
+        )
         conn.execute(
             """
-            INSERT INTO audit_log (actor, role, action, target_type, target_id, detail, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO audit_log (actor, role, action, target_type, target_id, detail, created_at, prev_hash, entry_hash)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (clean_actor, clean_role, action[:60], target_type[:40], str(target_id)[:60], (detail or "")[:400], utc_now_iso()),
+            (clean_actor, clean_role, clean_action, clean_ttype, clean_tid, clean_detail, created_at, prev_hash, entry_hash),
         )
         conn.commit()
+
+
+def verify_audit_chain_sync() -> Dict[str, Any]:
+    """Vérifie l'intégrité cryptographique SHA-256 de l'ensemble du journal d'audit SDAT."""
+    with get_db_connection() as conn:
+        rows = conn.execute(
+            """
+            SELECT id, actor, role, action, target_type, target_id, detail, created_at,
+                   COALESCE(prev_hash, '') AS prev_hash, COALESCE(entry_hash, '') AS entry_hash
+            FROM audit_log
+            ORDER BY id ASC
+            """
+        ).fetchall()
+
+    expected_prev = "GENESIS"
+    verified = 0
+    for r in rows:
+        expected_hash = _compute_audit_entry_hash(
+            expected_prev,
+            r["actor"] or "",
+            r["role"] or "",
+            r["action"] or "",
+            r["target_type"] or "",
+            r["target_id"] or "",
+            r["detail"] or "",
+            r["created_at"] or "",
+        )
+        if r["prev_hash"] != expected_prev or r["entry_hash"] != expected_hash:
+            return {
+                "valid": False,
+                "total_entries": len(rows),
+                "verified_entries": verified,
+                "broken_at_id": int(r["id"]),
+                "head_hash": expected_prev,
+            }
+        expected_prev = expected_hash
+        verified += 1
+
+    return {
+        "valid": True,
+        "total_entries": len(rows),
+        "verified_entries": verified,
+        "broken_at_id": None,
+        "head_hash": expected_prev,
+    }
 
 
 def get_recent_audit_logs(limit: int = 100) -> List[Dict[str, Any]]:
     with get_db_connection() as conn:
         rows = conn.execute(
             """
-            SELECT id, actor, role, action, target_type, target_id, detail, created_at
+            SELECT id, actor, role, action, target_type, target_id, detail, created_at,
+                   COALESCE(entry_hash, '') AS entry_hash
             FROM audit_log
             ORDER BY id DESC
             LIMIT ?

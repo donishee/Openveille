@@ -16,11 +16,13 @@ def isolated_env(tmp_path, monkeypatch):
     backup_dir = tmp_path / "backups"
     media_dir = tmp_path / "data" / "media"
     bulletins_dir = tmp_path / "data" / "bulletins"
+    evidence_dir = tmp_path / "data" / "evidence"
 
     monkeypatch.setenv("DATABASE_PATH", str(db_path))
     monkeypatch.setenv("BACKUP_DIR", str(backup_dir))
     monkeypatch.setenv("MEDIA_DIR", str(media_dir))
     monkeypatch.setenv("BULLETINS_DIR", str(bulletins_dir))
+    monkeypatch.setenv("EVIDENCE_DIR", str(evidence_dir))
     monkeypatch.setenv("DISABLE_SCHEDULER", "true")
     monkeypatch.setenv("AI_PROVIDER", "disabled")
 
@@ -33,6 +35,7 @@ def isolated_env(tmp_path, monkeypatch):
         "backup_dir": backup_dir,
         "media_dir": media_dir,
         "bulletins_dir": bulletins_dir,
+        "evidence_dir": evidence_dir,
     }
 
 

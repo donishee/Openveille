@@ -6,6 +6,7 @@ veille.db
 *.db-shm
 *.db-wal
 backups/
+certs/
 
 # Python virtual environment and cache
 venv/

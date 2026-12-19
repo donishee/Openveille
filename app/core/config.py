@@ -30,8 +30,8 @@ class Settings(BaseSettings):
     )
 
     # Identité & Runtime
-    app_name: str = "OpenVeille V6 — Desk Intelligence SDAT"
-    app_version: str = "6.0.0"
+    app_name: str = "OpenVeille V7 — Desk Intelligence & Cyber SDAT"
+    app_version: str = "7.0.0"
     debug: bool = False
     app_base_url: str = Field(default="http://127.0.0.1:8080", alias="APP_BASE_URL")
     disable_scheduler: bool = Field(default=False, alias="DISABLE_SCHEDULER")
@@ -41,6 +41,7 @@ class Settings(BaseSettings):
     backup_dir: str = Field(default="", alias="BACKUP_DIR")
     media_dir: str = Field(default="", alias="MEDIA_DIR")
     bulletins_dir: str = Field(default="", alias="BULLETINS_DIR")
+    evidence_dir: str = Field(default="", alias="EVIDENCE_DIR")
 
     # Rétention SDAT
     retention_raw_hours: int = Field(default=48, ge=1, le=8760, alias="RETENTION_RAW_HOURS")
@@ -60,6 +61,9 @@ class Settings(BaseSettings):
         alias="CORS_ORIGIN_REGEX",
     )
     allow_insecure_tls: bool = Field(default=False, alias="ALLOW_INSECURE_TLS")
+    outbound_http_proxy: str = Field(default="", alias="OUTBOUND_HTTP_PROXY")
+    sovereign_strict_mode: bool = Field(default=False, alias="SOVEREIGN_STRICT_MODE")
+    media_proxy_enabled: bool = Field(default=True, alias="MEDIA_PROXY_ENABLED")
     max_html_bytes: int = Field(default=5 * 1024 * 1024, alias="MAX_HTML_BYTES")
     max_media_bytes: int = Field(default=15 * 1024 * 1024, alias="MAX_MEDIA_BYTES")
     max_opml_bytes: int = Field(default=5 * 1024 * 1024, alias="MAX_OPML_BYTES")
@@ -130,11 +134,13 @@ class Settings(BaseSettings):
             self.media_dir = str(Path(self.database_path).parent / "media")
         if not self.bulletins_dir:
             self.bulletins_dir = str(Path(self.database_path).parent / "bulletins")
+        if not self.evidence_dir:
+            self.evidence_dir = str(Path(self.database_path).parent / "evidence")
 
     def ensure_directories(self) -> None:
         """Crée les répertoires de persistance sans échouer sur chemins relatifs nus."""
         db_parent = os.path.dirname(os.path.abspath(self.database_path))
-        for path in (db_parent, self.backup_dir, self.media_dir, self.bulletins_dir):
+        for path in (db_parent, self.backup_dir, self.media_dir, self.bulletins_dir, self.evidence_dir):
             if path:
                 os.makedirs(path, exist_ok=True)
 
