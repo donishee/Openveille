@@ -48,6 +48,7 @@ from app.routers import (
     media_verify,
     osint_v8,
     reports,
+    socmint,
     sources,
     system,
     tags_rules,
@@ -315,6 +316,7 @@ def create_app() -> FastAPI:
     application.include_router(cyber.router)
     application.include_router(osint_v8.router)
     application.include_router(media_verify.router)
+    application.include_router(socmint.router)
 
     # 4. Montage médias locaux sanctuarisés
     os.makedirs(settings.media_dir, exist_ok=True)

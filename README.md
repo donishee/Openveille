@@ -1,4 +1,4 @@
-# OpenVeille V8.2 — Labo Média OSINT, Suite Cyber & Veille Stratégique SDAT
+# OpenVeille V9.0 — Centre SOCMINT, Anti-Avatar, Labo Média & Cyber SDAT
 
 > Plateforme souveraine 100 % CPU de veille stratégique, OSINT multilingue, Cyber Threat Intelligence (CTI), forensique probatoire, analyse assistée par IA hybride et production de Revues de Presse SDAT — Djibouti, Corne de l'Afrique, Mer Rouge & Péninsule Arabique.
 
@@ -6,10 +6,10 @@
 
 ## Démarrage rapide — Tour Windows avec Docker Desktop (Recommandé, 0 config)
 
-Aucune installation de Python ni de Node.js requise sur Windows : Docker construit et démarre toute la plateforme V8.2 (Backend + Interface React + FFmpeg/ffprobe + OCR AR/FR/EN + Persistance `./data` et `./backups`) en **une seule commande**, sans aucune clé API obligatoire.
+Aucune installation de Python ni de Node.js requise sur Windows : Docker construit et démarre toute la plateforme V9.0 (Backend + Interface React + FFmpeg/ffprobe + OCR AR/FR/EN + SOCMINT/Anti-Avatar + Persistance `./data` et `./backups`) en **une seule commande**, sans aucune clé API obligatoire.
 
 ```bash
-# 1. Récupérer le projet (branche active V8.2)
+# 1. Récupérer le projet (branche active V9.0)
 git clone -b feature/openveille-v6 https://github.com/donishee/Openveille.git
 cd Openveille
 
@@ -60,6 +60,15 @@ docker compose up -d --build
 ```
 
 ---
+
+## Fonctionnalités majeures — Version 9.0 (« Centre SOCMINT & Anti-Avatar SDAT » — 0 clé API)
+
+- **Démasquage de Comptes Avatars & SOCMINT Multi-Réseaux** (`Onglet Cyber & OSINT` → **`SOCMINT & Anti-Avatar`**) :
+  - **Chasseur de Pseudos 62 Plateformes + Mutations** (inspiré *Maigret / Blackbird*) : teste un pseudo et ses variantes (`_`, `.`, `253`, `dj`) via votre Proxy OPSEC, extrait noms affichés, bios, photos de profil et **`@pseudos` / emails secondaires** pour pivot récursif (API officielles GitHub, Reddit, Bluesky, Gravatar + pages publiques Telegram, TikTok, Instagram, X, YouTube, Linktree…).
+  - **Autopsie Forensique d'Avatar (StyleGAN Bellingcat + Clustering Multi-Comptes)** : superpose la **grille d'alignement oculaire fixe StyleGAN**, analyse symétrie/FFT/EXIF/C2PA, détecte la réutilisation d'un même avatar (même miroir/recadré) via **`pHash DCT`** dans la base SDAT, et bascule en 1 clic vers **Vérif Image** (TinEye/Yandex/Google Lens).
+  - **SOCMINT Telegram Profond, Fils & Campagnes Coordonnées (CIB / DISARM)** : scanne les canaux Telegram publics (abonnés, bio, **graphe des transferts `Forwarded from`**, mentions `@`, hashtags, chronobiologie auto), profile les liens sociaux publics, analyse les fils de commentaires Facebook/TikTok/X/WhatsApp (**détection bots copiés-collés / astroturfing**, `+253`, tonalité), détecte les **campagnes coordonnées internes (Patient Zéro)** et génère des **opérateurs SOCMINT Pro**.
+  - **Stylométrie Forensique Multilingue (FR / AR / EN / SO — 100 % CPU Offline)** : comparaison *Burrows' Delta* + n-grammes de caractères (`2–4`) + structure + emojis partagés pour attribuer un compte anonyme à un suspect ou relier deux avatars.
+  - **Chronobiologie & Inférence du Vrai Fuseau Horaire (Heatmap 24h × 7j)** : isole la fenêtre de sommeil, alerte sur toute **incohérence géographique**, détecte les bots programmés et corrèle les relais rapides entre deux comptes (< 15 min) + **Rapport d'Attribution A4 (SHA-256)** & rattachement **Dossier SDAT**.
 
 ## Fonctionnalités majeures — Version 8.2 (« Labo Média SDAT XXL » — 0 clé API)
 
@@ -128,7 +137,7 @@ npm run dev
 ### Tests automatisés & qualité
 
 ```bash
-# Backend (87 tests : sécurité SSRF/XSS/CORS, SQLite/FTS5, OSINT, Bulletin, Pack Cyber V7, Suite OSINT V8.0, Labo Média V8.1/V8.2, parité OpenAPI)
+# Backend (92 tests : sécurité SSRF/XSS/CORS, SQLite/FTS5, OSINT, Bulletin, Pack Cyber V7, Suite OSINT V8.0, Labo Média V8.1/V8.2, SOCMINT/Anti-Avatar V9.0, parité OpenAPI)
 uv run --python 3.12 pytest -v tests/
 
 # Frontend (TypeScript strict + Vitest + Build production)

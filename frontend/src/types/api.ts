@@ -1451,3 +1451,257 @@ export interface MediaVerificationDetail extends MediaVerificationSummary {
   };
   reverse_results: Record<string, ReverseSearchFrameResult>;
 }
+
+// === V9.0 CENTRE SOCMINT & ANTI-AVATAR (SOCKPUPPET UNMASKER) ===
+
+export interface SocmintInvestigationSummary {
+  id: number;
+  case_code: string;
+  target_handle: string;
+  target_kind: "username" | "avatar" | "telegram" | "social_url" | "thread" | "stylometry" | "chronobiology" | string;
+  risk_score: number;
+  risk_level: "low" | "medium" | "high" | "critical" | string;
+  summary: string;
+  avatar_asset: string;
+  case_id?: number | null;
+  captured_by: string;
+  created_at: string;
+}
+
+export interface SocmintInvestigationDetail extends SocmintInvestigationSummary {
+  avatar_dhash?: string;
+  avatar_phash?: string;
+  data: Record<string, unknown>;
+}
+
+export interface UsernameHuntHit {
+  platform: string;
+  category: string;
+  url: string;
+  username: string;
+  display_name: string;
+  bio: string;
+  avatar_url: string;
+  secondary_handles: string[];
+  emails: string[];
+  links: string[];
+  verified_method: string;
+  is_mutation?: boolean;
+}
+
+export interface UsernameHuntResponse {
+  username: string;
+  blocked_by_sovereign_mode: boolean;
+  platforms_checked: number;
+  hits_count: number;
+  hits: UsernameHuntHit[];
+  mutations_suggested: string[];
+  discovered_pivots: {
+    secondary_handles: string[];
+    emails: string[];
+    avatars: Array<{ platform: string; url: string; display_name: string }>;
+  };
+  scanned_at: string;
+  investigation?: SocmintInvestigationDetail;
+}
+
+export interface AvatarForensicsResponse {
+  sha256: string;
+  avatar_url: string;
+  avatar_asset: string;
+  grid_asset: string;
+  geometry: {
+    width: number;
+    height: number;
+    aspect_ratio: number;
+    is_square: boolean;
+    is_ai_standard_dim: boolean;
+    eye_symmetry_corr: number;
+    eye_zone_contrast: number;
+  };
+  exif: ExifInspectionReport;
+  c2pa: { has_c2pa: boolean; has_ai_marker: boolean; has_editor_marker: boolean; markers: string[] };
+  dqt_fft: {
+    is_jpeg: boolean;
+    estimated_quality: number | null;
+    platform_signature: string;
+    fft_hf_ratio: number | null;
+    fft_note: string;
+  };
+  cluster_matches: Array<{
+    source: string;
+    id: number;
+    ref_code: string;
+    target: string;
+    distance: number;
+    match_kind: string;
+    created_at: string;
+  }>;
+  ai_face_score: number;
+  overall_risk: number;
+  signals: string[];
+  verdict: string;
+  investigation?: SocmintInvestigationDetail;
+}
+
+export interface ChronobiologySingleProfile {
+  total_events: number;
+  date_range: [string, string];
+  heatmap_7x24_utc: number[][];
+  hour_histogram_utc: number[];
+  sleep_window_utc: string;
+  sleep_window_eat: string;
+  inferred_tz_offset: number;
+  inferred_tz_label: string;
+  claimed_tz_offset: number;
+  tz_delta_hours: number;
+  tz_mismatch_alert: boolean;
+  peak_hour_utc: number;
+  peak_hour_eat: number;
+  bot_score: number;
+  bot_flags: string[];
+  verdict: string;
+}
+
+export interface ChronobiologyResponse {
+  label_a: string;
+  profile_a: ChronobiologySingleProfile;
+  comparison_b?: {
+    label_b: string;
+    events_b: number;
+    inferred_tz_b: string;
+    sleep_window_b_eat: string;
+    rhythm_correlation_pct: number;
+    rapid_relays_15min: number;
+    exact_collisions_5s: number;
+    same_sleep_cycle: boolean;
+    verdict: string;
+  } | null;
+  analyzed_at: string;
+  investigation?: SocmintInvestigationDetail;
+}
+
+export interface TelegramScanResponse {
+  handle: string;
+  channel_url: string;
+  title: string;
+  bio: string;
+  subscribers: string;
+  avatar_url: string;
+  posts_analyzed: number;
+  forward_ratio_pct: number;
+  top_forwarded_sources: Array<{ source: string; count: number }>;
+  top_mentions: Array<{ handle: string; count: number }>;
+  top_hashtags: Array<{ tag: string; count: number }>;
+  top_external_domains: Array<{ domain: string; count: number }>;
+  phones_found: string[];
+  iocs: Array<{ ioc_type: string; value_defanged: string }>;
+  recent_posts: Array<{ datetime: string; text: string; views: string; forwarded_from: string }>;
+  stylometry_corpus_sample: string;
+  chronobiology: ChronobiologyResponse | null;
+  risk_score: number;
+  scanned_at: string;
+  investigation?: SocmintInvestigationDetail;
+}
+
+export interface SocialProfileUrlResponse {
+  url: string;
+  platform: string;
+  title: string;
+  author: string;
+  handle: string;
+  upload_date: string;
+  description: string;
+  view_count?: number | null;
+  like_count?: number | null;
+  comment_count?: number | null;
+  thumbnail: string;
+  hashtags: string[];
+  mentions: string[];
+  phones: string[];
+  iocs: Array<{ ioc_type: string; value_defanged: string }>;
+  archive_links: { wayback_save?: string; wayback_history?: string; archive_today?: string };
+  profiled_at: string;
+  investigation?: SocmintInvestigationDetail;
+}
+
+export interface ThreadAnalyzeResponse {
+  platform: string;
+  lines_count: number;
+  top_authors: Array<{ name: string; count: number }>;
+  top_mentions: Array<{ handle: string; count: number }>;
+  top_hashtags: Array<{ tag: string; count: number }>;
+  urls: string[];
+  phones: string[];
+  emails: string[];
+  iocs: Array<{ ioc_type: string; value_defanged: string }>;
+  copypaste_clusters: Array<{ count: number; sample_text: string }>;
+  influence_tone_hits: Record<string, string[]>;
+  chronobiology: ChronobiologyResponse | null;
+  risk_score: number;
+  summary: string;
+  analyzed_at: string;
+  investigation?: SocmintInvestigationDetail;
+}
+
+export interface StylometryResponse {
+  unknown_label: string;
+  unknown_stats: {
+    word_count: number;
+    sentence_count: number;
+    avg_word_len: number;
+    avg_sent_words: number;
+    lexical_richness: number;
+    top_emojis: string[];
+    tics: string[];
+  };
+  rankings: Array<{
+    candidate_name: string;
+    word_count: number;
+    avg_word_len: number;
+    avg_sent_words: number;
+    top_emojis: string[];
+    tics: string[];
+    score_pct: number;
+    char_ngram_pct: number;
+    burrows_delta_pct: number;
+    structure_pct: number;
+    emoji_overlap_pct: number | null;
+    shared_emojis: string[];
+    shared_tics: string[];
+    shared_distinctive_words: string[];
+    verdict: string;
+  }>;
+  top_match: StylometryResponse["rankings"][number];
+  pairwise_matrix: Array<{ account_a: string; account_b: string; score_pct: number }>;
+  confidence_note: string;
+  analyzed_at: string;
+  investigation?: SocmintInvestigationDetail;
+}
+
+export interface CibCampaignsResponse {
+  hours_analyzed: number;
+  window_minutes: number;
+  campaigns_detected: number;
+  campaigns: Array<{
+    campaign_key: string;
+    headline: string;
+    patient_zero_source: string;
+    patient_zero_at: string;
+    patient_zero_article_id: number;
+    distinct_sources_count: number;
+    burst_span_minutes: number;
+    coordination_score: number;
+    disarm_tags: string[];
+    amplifiers: Array<{ article_id: number; source: string; engine: string; published_at: string; delay_min: number }>;
+  }>;
+  analyzed_at: string;
+}
+
+export interface SocmintDorksResponse {
+  query: string;
+  city: string;
+  date_from: string;
+  date_to: string;
+  dorks: Array<{ platform: string; query: string; url: string }>;
+}

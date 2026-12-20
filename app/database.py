@@ -21,7 +21,7 @@ from app.core.security import normalize_nato_score, sanitize_hex_color
 
 logger = logging.getLogger("openveille.db")
 
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 
 # Aliases de rétrocompatibilité évalués au chargement (les fonctions lisent get_settings() à chaud)
 _initial_settings = get_settings()
@@ -872,6 +872,26 @@ def _create_base_schema(cursor: sqlite3.Cursor) -> None:
         );
     """)
 
+    # V9.0 : Enquêtes SOCMINT & Anti-Avatar (Chasseur 60+ sites, StyleGAN, Stylométrie, Chronobiologie, Telegram/CIB)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS socmint_investigations (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            case_code TEXT NOT NULL UNIQUE,
+            target_handle TEXT NOT NULL,
+            target_kind TEXT NOT NULL DEFAULT 'username',
+            risk_score INTEGER DEFAULT 0,
+            risk_level TEXT DEFAULT 'low',
+            summary TEXT DEFAULT '',
+            avatar_asset TEXT DEFAULT '',
+            avatar_dhash TEXT DEFAULT '',
+            avatar_phash TEXT DEFAULT '',
+            data_json TEXT NOT NULL DEFAULT '{}',
+            case_id INTEGER NULL REFERENCES case_files(id) ON DELETE SET NULL,
+            captured_by TEXT DEFAULT 'Analyste SDAT',
+            created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now'))
+        );
+    """)
+
 
 def _ensure_columns_for_legacy_dbs(cursor: sqlite3.Cursor) -> None:
     """Ajoute les colonnes introduites au fil des versions V1..V6 si la base est pré-existante."""
@@ -1036,6 +1056,8 @@ def _ensure_indexes(cursor: sqlite3.Cursor) -> None:
         "CREATE INDEX IF NOT EXISTS idx_media_verif_created ON media_verifications(created_at DESC);",
         "CREATE INDEX IF NOT EXISTS idx_verify_fp_verify ON verify_fingerprints(verify_id);",
         "CREATE INDEX IF NOT EXISTS idx_verify_fp_created ON verify_fingerprints(created_at DESC);",
+        "CREATE INDEX IF NOT EXISTS idx_socmint_inv_created ON socmint_investigations(created_at DESC);",
+        "CREATE INDEX IF NOT EXISTS idx_socmint_inv_phash ON socmint_investigations(avatar_phash);",
     ]
     for ddl in indexes:
         cursor.execute(ddl)

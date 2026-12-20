@@ -62,6 +62,17 @@ import type {
   VideoVerifyResponse,
   VerifySealResponse,
   WeatherChronoResponse,
+  AvatarForensicsResponse,
+  ChronobiologyResponse,
+  CibCampaignsResponse,
+  SocialProfileUrlResponse,
+  SocmintDorksResponse,
+  SocmintInvestigationDetail,
+  SocmintInvestigationSummary,
+  StylometryResponse,
+  TelegramScanResponse,
+  ThreadAnalyzeResponse,
+  UsernameHuntResponse,
 } from "../types/api";
 import { useDeskStore } from "../stores/useDeskStore";
 
@@ -811,4 +822,77 @@ export const api = {
     }),
   deleteVerification: (verifyId: number) =>
     apiFetch<{ deleted: boolean; id: number }>(`/api/verify/${verifyId}`, { method: "DELETE" }),
+
+  // === V9.0 CENTRE SOCMINT & ANTI-AVATAR (SOCKPUPPET UNMASKER) ===
+  runSocmintUsernameHunt: (payload: { username: string; include_mutations?: boolean; save_investigation?: boolean }) =>
+    apiFetch<UsernameHuntResponse>("/api/socmint/username-hunt", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  analyzeSocmintAvatarUrl: (avatar_url: string, target_handle = "Avatar suspect") =>
+    apiFetch<AvatarForensicsResponse>("/api/socmint/avatar-analyze-url", {
+      method: "POST",
+      body: JSON.stringify({ avatar_url, target_handle }),
+    }),
+  analyzeSocmintAvatarFile: (formData: FormData) =>
+    apiFetch<AvatarForensicsResponse>("/api/socmint/avatar-analyze-file", {
+      method: "POST",
+      body: formData,
+    }),
+  scanSocmintTelegram: (channel: string, claimed_tz_offset = 3) =>
+    apiFetch<TelegramScanResponse>("/api/socmint/telegram-scan", {
+      method: "POST",
+      body: JSON.stringify({ channel, claimed_tz_offset }),
+    }),
+  profileSocmintUrl: (url: string) =>
+    apiFetch<SocialProfileUrlResponse>("/api/socmint/profile-url", {
+      method: "POST",
+      body: JSON.stringify({ url }),
+    }),
+  analyzeSocmintThread: (raw_text: string, platform = "facebook", save_investigation = true) =>
+    apiFetch<ThreadAnalyzeResponse>("/api/socmint/thread-analyze", {
+      method: "POST",
+      body: JSON.stringify({ raw_text, platform, save_investigation }),
+    }),
+  runSocmintStylometry: (payload: {
+    unknown_label: string;
+    unknown_text: string;
+    candidates: Array<{ name: string; text: string }>;
+    save_investigation?: boolean;
+  }) =>
+    apiFetch<StylometryResponse>("/api/socmint/stylometry", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  runSocmintChronobiology: (payload: {
+    label_a: string;
+    timestamps_a: string;
+    claimed_tz_offset?: number;
+    input_tz_offset?: number;
+    label_b?: string;
+    timestamps_b?: string;
+    save_investigation?: boolean;
+  }) =>
+    apiFetch<ChronobiologyResponse>("/api/socmint/chronobiology", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  getSocmintCibCampaigns: (hours = 72, window_minutes = 35) =>
+    apiFetch<CibCampaignsResponse>(`/api/socmint/cib-campaigns${buildQuery({ hours, window_minutes })}`),
+  buildSocmintDorks: (payload: { query: string; city?: string; date_from?: string; date_to?: string }) =>
+    apiFetch<SocmintDorksResponse>("/api/socmint/dorks", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  getSocmintHistory: (limit = 40) =>
+    apiFetch<SocmintInvestigationSummary[]>(`/api/socmint/history${buildQuery({ limit })}`),
+  getSocmintDetail: (invId: number) =>
+    apiFetch<SocmintInvestigationDetail>(`/api/socmint/${invId}`),
+  attachSocmintToCase: (invId: number, case_id: number, note = "") =>
+    apiFetch<SocmintInvestigationDetail>(`/api/socmint/${invId}/attach-case`, {
+      method: "POST",
+      body: JSON.stringify({ case_id, note }),
+    }),
+  deleteSocmintInvestigation: (invId: number) =>
+    apiFetch<{ deleted: boolean; id: number }>(`/api/socmint/${invId}`, { method: "DELETE" }),
 };

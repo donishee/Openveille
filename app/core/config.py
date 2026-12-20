@@ -30,8 +30,8 @@ class Settings(BaseSettings):
     )
 
     # Identité & Runtime
-    app_name: str = "OpenVeille V8.2 — Labo Média OSINT, Suite Cyber & Veille SDAT"
-    app_version: str = "8.2.0"
+    app_name: str = "OpenVeille V9.0 — Centre SOCMINT, Anti-Avatar, Labo Média & Cyber SDAT"
+    app_version: str = "9.0.0"
     debug: bool = False
     app_base_url: str = Field(default="http://127.0.0.1:8080", alias="APP_BASE_URL")
     disable_scheduler: bool = Field(default=False, alias="DISABLE_SCHEDULER")

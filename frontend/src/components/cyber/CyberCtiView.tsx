@@ -24,6 +24,7 @@ import {
   Terminal,
   Trash2,
   Upload,
+  UserSearch,
 } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../../api/client";
@@ -37,10 +38,11 @@ import type {
 import { formatFullDate, formatRelativeTime, getCleanArticleUrl } from "../../utils/safe";
 import { MediaVerifyPanel } from "./MediaVerifyPanel";
 import { OsintPivotPanel, SanctionsOfflinePanel } from "./OsintPivotAndSanctionsPanel";
+import { SocmintAvatarPanel } from "./SocmintAvatarPanel";
 import { CorrelationSubPanel, SolarChronoPanel, ThreatFeedsSubPanel } from "./SolarAndFeedsExtras";
 import { VideoArchiverPanel } from "./VideoArchiverPanel";
 
-type CyberTab = "verify" | "videos" | "pivot" | "sanctions" | "radar" | "iocs" | "surface" | "evidence" | "opsec";
+type CyberTab = "verify" | "socmint" | "videos" | "pivot" | "sanctions" | "radar" | "iocs" | "surface" | "evidence" | "opsec";
 
 const IOC_TYPE_LABELS: Record<string, { label: string; color: string }> = {
   cve: { label: "CVE", color: "bg-rose-500/20 text-rose-200 border-rose-500/40" },
@@ -486,6 +488,7 @@ export function CyberCtiView() {
           {(
             [
               { id: "verify", label: "Vérif Image / Vidéo", icon: ScanSearch },
+              { id: "socmint", label: "SOCMINT & Anti-Avatar", icon: UserSearch },
               { id: "videos", label: "Capture Vidéo HD", icon: Film },
               { id: "pivot", label: "Pivot & Dorks OSINT", icon: Compass },
               { id: "sanctions", label: "Sanctions ONU", icon: Scale },
@@ -513,6 +516,7 @@ export function CyberCtiView() {
         </div>
 
         {tab === "verify" && <MediaVerifyPanel />}
+        {tab === "socmint" && <SocmintAvatarPanel onSwitchToVerifyTab={() => setTab("verify")} />}
         {tab === "videos" && <VideoArchiverPanel />}
         {tab === "pivot" && <OsintPivotPanel />}
         {tab === "sanctions" && <SanctionsOfflinePanel />}

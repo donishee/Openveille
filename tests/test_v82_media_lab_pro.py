@@ -112,8 +112,8 @@ def _fake_reverse_factory(earliest_date: str = "2020-05-12"):
 def test_v82_schema_v12_auto_crop_forensics_lab_roi_and_memory_recycling(client, isolated_env, monkeypatch):
     with get_db_connection() as conn:
         ver = conn.execute("PRAGMA user_version").fetchone()[0]
-    assert SCHEMA_VERSION == 12
-    assert ver == 12
+    assert SCHEMA_VERSION >= 12
+    assert ver >= 12
 
     monkeypatch.setattr("app.services.media_verifier.run_reverse_image_search", _fake_reverse_factory("2020-05-12"))
 
