@@ -13,6 +13,7 @@ import logging
 import os
 import re
 import sqlite3
+import threading
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
@@ -21,7 +22,8 @@ from app.core.security import normalize_nato_score, sanitize_hex_color
 
 logger = logging.getLogger("openveille.db")
 
-SCHEMA_VERSION = 13
+SCHEMA_VERSION = 14
+_AUDIT_LOG_LOCK = threading.Lock()
 
 # Aliases de rétrocompatibilité évalués au chargement (les fonctions lisent get_settings() à chaud)
 _initial_settings = get_settings()
@@ -872,7 +874,7 @@ def _create_base_schema(cursor: sqlite3.Cursor) -> None:
         );
     """)
 
-    # V9.0 : Enquêtes SOCMINT & Anti-Avatar (Chasseur 60+ sites, StyleGAN, Stylométrie, Chronobiologie, Telegram/CIB)
+    # V9.0 -> V9.3 : Enquêtes SOCMINT & Anti-Avatar (Chasseur 62+ sites, YuNet/FFT/C2PA, Stylométrie, Chronobiologie, CIB, Chaîne Probante SHA-256)
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS socmint_investigations (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -885,6 +887,14 @@ def _create_base_schema(cursor: sqlite3.Cursor) -> None:
             avatar_asset TEXT DEFAULT '',
             avatar_dhash TEXT DEFAULT '',
             avatar_phash TEXT DEFAULT '',
+            avatar_center_dhash TEXT DEFAULT '',
+            phash_q0 TEXT DEFAULT '',
+            phash_q1 TEXT DEFAULT '',
+            phash_q2 TEXT DEFAULT '',
+            phash_q3 TEXT DEFAULT '',
+            bundle_sha256 TEXT DEFAULT '',
+            bundle_path TEXT DEFAULT '',
+            seal_id INTEGER NULL REFERENCES evidence_seals(id) ON DELETE SET NULL,
             data_json TEXT NOT NULL DEFAULT '{}',
             case_id INTEGER NULL REFERENCES case_files(id) ON DELETE SET NULL,
             captured_by TEXT DEFAULT 'Analyste SDAT',
@@ -990,6 +1000,17 @@ def _ensure_columns_for_legacy_dbs(cursor: sqlite3.Cursor) -> None:
         ("seal_code", "TEXT DEFAULT ''"),
     ])
 
+    _add_missing("socmint_investigations", [
+        ("avatar_center_dhash", "TEXT DEFAULT ''"),
+        ("phash_q0", "TEXT DEFAULT ''"),
+        ("phash_q1", "TEXT DEFAULT ''"),
+        ("phash_q2", "TEXT DEFAULT ''"),
+        ("phash_q3", "TEXT DEFAULT ''"),
+        ("bundle_sha256", "TEXT DEFAULT ''"),
+        ("bundle_path", "TEXT DEFAULT ''"),
+        ("seal_id", "INTEGER NULL REFERENCES evidence_seals(id) ON DELETE SET NULL"),
+    ])
+
 
 def _ensure_indexes(cursor: sqlite3.Cursor) -> None:
     """Crée les index optimisés V6 et supprime les index redondants avec UNIQUE/PK."""
@@ -1058,6 +1079,11 @@ def _ensure_indexes(cursor: sqlite3.Cursor) -> None:
         "CREATE INDEX IF NOT EXISTS idx_verify_fp_created ON verify_fingerprints(created_at DESC);",
         "CREATE INDEX IF NOT EXISTS idx_socmint_inv_created ON socmint_investigations(created_at DESC);",
         "CREATE INDEX IF NOT EXISTS idx_socmint_inv_phash ON socmint_investigations(avatar_phash);",
+        "CREATE INDEX IF NOT EXISTS idx_socmint_inv_case ON socmint_investigations(case_id);",
+        "CREATE INDEX IF NOT EXISTS idx_socmint_inv_phash_q0 ON socmint_investigations(phash_q0);",
+        "CREATE INDEX IF NOT EXISTS idx_socmint_inv_phash_q1 ON socmint_investigations(phash_q1);",
+        "CREATE INDEX IF NOT EXISTS idx_socmint_inv_phash_q2 ON socmint_investigations(phash_q2);",
+        "CREATE INDEX IF NOT EXISTS idx_socmint_inv_phash_q3 ON socmint_investigations(phash_q3);",
     ]
     for ddl in indexes:
         cursor.execute(ddl)
@@ -1286,6 +1312,18 @@ def _run_versioned_migrations(cursor: sqlite3.Cursor) -> None:
                 (prev_h, h, r["id"]),
             )
             prev_h = h
+
+    # Migration 14 (V9.1-V9.3) : Backfill bandes Multi-Index Hashing (phash_q0..q3) sur socmint_investigations
+    if current_version < 14:
+        srows = cursor.execute(
+            "SELECT id, avatar_phash FROM socmint_investigations WHERE LENGTH(COALESCE(avatar_phash, '')) = 16 AND COALESCE(phash_q0, '') = ''"
+        ).fetchall()
+        for sr in srows:
+            ph = str(sr["avatar_phash"] or "").lower()
+            cursor.execute(
+                "UPDATE socmint_investigations SET phash_q0 = ?, phash_q1 = ?, phash_q2 = ?, phash_q3 = ? WHERE id = ?",
+                (ph[0:4], ph[4:8], ph[8:12], ph[12:16], sr["id"]),
+            )
 
     cursor.execute(f"PRAGMA user_version = {SCHEMA_VERSION};")
 
@@ -2176,20 +2214,27 @@ def record_audit_event(
     clean_detail = (detail or "")[:400]
     created_at = utc_now_iso()
 
-    with get_db_connection() as conn:
-        last_row = conn.execute("SELECT entry_hash FROM audit_log ORDER BY id DESC LIMIT 1").fetchone()
-        prev_hash = (last_row["entry_hash"] or "GENESIS") if last_row else "GENESIS"
-        entry_hash = _compute_audit_entry_hash(
-            prev_hash, clean_actor, clean_role, clean_action, clean_ttype, clean_tid, clean_detail, created_at
-        )
-        conn.execute(
-            """
-            INSERT INTO audit_log (actor, role, action, target_type, target_id, detail, created_at, prev_hash, entry_hash)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (clean_actor, clean_role, clean_action, clean_ttype, clean_tid, clean_detail, created_at, prev_hash, entry_hash),
-        )
-        conn.commit()
+    with _AUDIT_LOG_LOCK:
+        with get_db_connection() as conn:
+            conn.isolation_level = None
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                last_row = conn.execute("SELECT entry_hash FROM audit_log ORDER BY id DESC LIMIT 1").fetchone()
+                prev_hash = (last_row["entry_hash"] or "GENESIS") if last_row else "GENESIS"
+                entry_hash = _compute_audit_entry_hash(
+                    prev_hash, clean_actor, clean_role, clean_action, clean_ttype, clean_tid, clean_detail, created_at
+                )
+                conn.execute(
+                    """
+                    INSERT INTO audit_log (actor, role, action, target_type, target_id, detail, created_at, prev_hash, entry_hash)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (clean_actor, clean_role, clean_action, clean_ttype, clean_tid, clean_detail, created_at, prev_hash, entry_hash),
+                )
+                conn.execute("COMMIT")
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
 
 
 def verify_audit_chain_sync() -> Dict[str, Any]:

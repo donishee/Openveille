@@ -65,7 +65,8 @@ def list_cases(status: Optional[str] = None) -> List[Dict[str, Any]]:
             f"""
             SELECT c.*,
                    (SELECT COUNT(*) FROM case_articles ca WHERE ca.case_id = c.id) AS articles_count,
-                   (SELECT COUNT(*) FROM case_notes cn WHERE cn.case_id = c.id) AS notes_count
+                   (SELECT COUNT(*) FROM case_notes cn WHERE cn.case_id = c.id) AS notes_count,
+                   (SELECT COUNT(*) FROM socmint_investigations si WHERE si.case_id = c.id) AS socmint_count
             FROM case_files c
             {where}
             ORDER BY
@@ -212,6 +213,17 @@ def get_case_detail(case_id: int) -> Optional[Dict[str, Any]]:
             (case_id,),
         ).fetchall()
 
+        socmint_rows = conn.execute(
+            """
+            SELECT id, case_code, target_handle, target_kind, risk_score, risk_level,
+                   summary, avatar_asset, bundle_sha256, seal_id, captured_by, created_at
+            FROM socmint_investigations
+            WHERE case_id = ?
+            ORDER BY created_at DESC, id DESC
+            """,
+            (case_id,),
+        ).fetchall()
+
         art_ids = [int(r["id"]) for r in art_rows]
         if art_ids:
             ph = ",".join("?" for _ in art_ids)
@@ -291,6 +303,12 @@ def get_case_detail(case_id: int) -> Optional[Dict[str, Any]]:
         sd["created_display"] = _format_dt(sd.get("created_at"))
         seals.append(sd)
 
+    socmint_invs = []
+    for sr in socmint_rows:
+        sid = dict(sr)
+        sid["created_display"] = _format_dt(sid.get("created_at"))
+        socmint_invs.append(sid)
+
     seen_iocs = set()
     case_iocs = []
     for ir in ioc_rows:
@@ -328,13 +346,24 @@ def get_case_detail(case_id: int) -> Optional[Dict[str, Any]]:
             "subtitle": f"SHA-256 {str(s.get('bundle_sha256') or '')[:16]}… · {s.get('captured_by') or 'SDAT'}",
             "ref_id": s["id"],
         })
+    for si in socmint_invs:
+        timeline.append({
+            "kind": "socmint",
+            "timestamp": si.get("created_at") or "",
+            "display_time": si.get("created_display") or "",
+            "title": f"SOCMINT {si['case_code']} ({str(si.get('target_kind') or '').upper()}) — {si.get('target_handle') or ''}"[:160],
+            "subtitle": f"Risque {si.get('risk_score', 0)}/100 · SHA-256 {str(si.get('bundle_sha256') or '')[:14]}… · {si.get('captured_by') or 'SDAT'}",
+            "ref_id": si["id"],
+        })
     timeline.sort(key=lambda e: e.get("timestamp") or "", reverse=True)
 
     case_data["articles_count"] = len(articles)
     case_data["notes_count"] = len(notes)
+    case_data["socmint_count"] = len(socmint_invs)
     case_data["articles"] = articles
     case_data["notes"] = notes
     case_data["evidence_seals"] = seals
+    case_data["socmint_investigations"] = socmint_invs
     case_data["iocs"] = case_iocs
     case_data["timeline"] = timeline
     case_data["top_entities"] = [{"name": k, "count": v} for k, v in entity_counter.most_common(12)]
@@ -353,6 +382,8 @@ def render_case_dossier_html(case_id: int) -> Optional[str]:
         priority_label=PRIORITY_LABELS.get(detail["priority"], detail["priority"]),
         notes=detail["notes"],
         articles=detail["articles"],
+        socmint_investigations=detail.get("socmint_investigations") or [],
+        evidence_seals=detail.get("evidence_seals") or [],
         generated_at=datetime.now(timezone.utc).strftime("%d/%m/%Y %H:%M UTC"),
     )
 
@@ -430,6 +461,30 @@ def generate_case_dossier_docx(case_id: int) -> Optional[bytes]:
             ru = pu.add_run(f"Lien : {a['safe_url']}")
             ru.font.size = Pt(8.5)
             ru.font.color.rgb = RGBColor(3, 105, 161)
+
+    soc_invs = detail.get("socmint_investigations") or []
+    if soc_invs:
+        doc.add_heading(f"IV. Enquêtes SOCMINT & Anti-Avatar Rattachées ({len(soc_invs)})", level=2)
+        for idx, si in enumerate(soc_invs, start=1):
+            ps = doc.add_paragraph()
+            rs = ps.add_run(
+                f"{idx}. [{si['case_code']}] {si['target_handle']} ({str(si.get('target_kind') or '').upper()}) — "
+                f"Alerte {si.get('risk_score', 0)}/100"
+            )
+            rs.bold = True
+            rs.font.size = Pt(10.5)
+            rs.font.color.rgb = RGBColor(15, 41, 74)
+
+            pmeta = doc.add_paragraph()
+            rm = pmeta.add_run(
+                f"Capturé le {si.get('created_display') or ''} par {si.get('captured_by') or 'SDAT'}"
+                + (f" • Bundle SHA-256 : {si['bundle_sha256']}" if si.get("bundle_sha256") else "")
+            )
+            rm.italic = True
+            rm.font.size = Pt(8.5)
+
+            if si.get("summary"):
+                doc.add_paragraph(si["summary"]).paragraph_format.space_after = Pt(4)
 
     buf = io.BytesIO()
     doc.save(buf)

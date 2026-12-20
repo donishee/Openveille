@@ -110,21 +110,67 @@ def inspect_image_exif_bytes(
         exif = img.getexif()
 
         tag_map: Dict[str, str] = {}
+        user_comment = ""
         for k, v in exif.items():
             name = ExifTags.TAGS.get(k, str(k))
             if isinstance(v, bytes):
+                if name == "UserComment":
+                    try:
+                        decoded = v[8:].decode("utf-8", errors="ignore") if v.startswith((b"ASCII\x00\x00\x00", b"UNICODE\x00")) else v.decode("utf-8", errors="ignore")
+                        user_comment = decoded.replace("\x00", "").strip()[:300]
+                        if user_comment:
+                            tag_map["UserComment"] = user_comment[:200]
+                    except Exception:
+                        pass
                 continue
             tag_map[name] = str(v).strip()[:200]
 
-        # Sub-IFD ExifOffset (DateTimeOriginal, DateTimeDigitized, LensModel...)
+        # Sub-IFD ExifOffset (DateTimeOriginal, DateTimeDigitized, LensModel, UserComment...)
         try:
             exif_ifd = exif.get_ifd(_EXIF_IFD_TAG)
             if isinstance(exif_ifd, dict):
                 for k, v in exif_ifd.items():
                     name = ExifTags.TAGS.get(k, str(k))
                     if isinstance(v, bytes):
+                        if name == "UserComment":
+                            try:
+                                decoded = v[8:].decode("utf-8", errors="ignore") if v.startswith((b"ASCII\x00\x00\x00", b"UNICODE\x00")) else v.decode("utf-8", errors="ignore")
+                                user_comment = decoded.replace("\x00", "").strip()[:300]
+                                if user_comment:
+                                    tag_map["UserComment"] = user_comment[:200]
+                            except Exception:
+                                pass
                         continue
                     tag_map[name] = str(v).strip()[:200]
+        except Exception:
+            pass
+
+        # Extraction XMP & IPTC (APP1 XMP + APP13 Photoshop/IPTC + PNG text info)
+        iptc_xmp: Dict[str, str] = {}
+        try:
+            xmp_bytes = img.info.get("XML:com.adobe.xmp") or img.info.get("xmp")
+            if not xmp_bytes:
+                m_xmp = re.search(rb"<x:xmpmeta\b.*?</x:xmpmeta>", raw_bytes[:512 * 1024], flags=re.DOTALL | re.IGNORECASE)
+                if m_xmp:
+                    xmp_bytes = m_xmp.group(0)
+            if xmp_bytes:
+                xmp_txt = xmp_bytes.decode("utf-8", errors="ignore") if isinstance(xmp_bytes, (bytes, bytearray)) else str(xmp_bytes)
+                for field_name, pat in (
+                    ("CreatorTool", r"xmp:CreatorTool\s*=\s*\"([^\"]+)\"|<xmp:CreatorTool>([^<]+)</xmp:CreatorTool>"),
+                    ("DigitalSourceType", r"DigitalSourceType\s*=\s*\"([^\"]+)\"|<[^>]*DigitalSourceType[^>]*>([^<]+)<"),
+                    ("Credit", r"photoshop:Credit\s*=\s*\"([^\"]+)\"|<photoshop:Credit>([^<]+)</photoshop:Credit>"),
+                    ("SoftwareAgent", r"stEvt:softwareAgent\s*=\s*\"([^\"]+)\""),
+                ):
+                    mx = re.search(pat, xmp_txt, flags=re.IGNORECASE)
+                    if mx:
+                        val = (mx.group(1) or (mx.group(2) if mx.lastindex and mx.lastindex >= 2 else "") or "").strip()
+                        if val:
+                            iptc_xmp[field_name] = val[:200]
+            # Chunks texte PNG déjà décodés par Pillow (tEXt / iTXt / zTXt)
+            for pk in ("parameters", "prompt", "workflow", "Software", "Comment", "Description"):
+                pv = img.info.get(pk)
+                if isinstance(pv, str) and pv.strip():
+                    iptc_xmp[f"PNG:{pk}"] = pv.strip()[:240]
         except Exception:
             pass
 
@@ -142,8 +188,8 @@ def inspect_image_exif_bytes(
 
     camera_make = tag_map.get("Make", "")
     camera_model = tag_map.get("Model", "")
-    software = tag_map.get("Software", "")
-    artist = tag_map.get("Artist", "")
+    software = tag_map.get("Software") or iptc_xmp.get("CreatorTool") or iptc_xmp.get("SoftwareAgent") or ""
+    artist = tag_map.get("Artist") or iptc_xmp.get("Credit") or ""
     dt_orig = tag_map.get("DateTimeOriginal") or tag_map.get("DateTimeDigitized") or tag_map.get("DateTime", "")
 
     anomalies: List[str] = []
@@ -153,6 +199,10 @@ def inspect_image_exif_bytes(
     if software and _EDITING_SOFTWARE_RE.search(software):
         software_edited_alert = True
         anomalies.append(f"Logiciel de retouche / génération détecté : {software}")
+    dst_val = iptc_xmp.get("DigitalSourceType", "")
+    if dst_val and "trainedalgorithmicmedia" in dst_val.lower():
+        software_edited_alert = True
+        anomalies.append(f"IPTC DigitalSourceType IA : {dst_val}")
 
     if dt_orig and article_published_at:
         exif_dt = _parse_exif_dt(dt_orig)
@@ -195,6 +245,8 @@ def inspect_image_exif_bytes(
         "gps_lon": gps_lon,
         "date_mismatch_alert": date_mismatch_alert,
         "software_edited_alert": software_edited_alert,
+        "user_comment": user_comment,
+        "iptc_xmp": iptc_xmp,
         "anomalies": anomalies,
         "raw_tags": raw_tags_clean,
         "inspected_at": utc_now_iso(),

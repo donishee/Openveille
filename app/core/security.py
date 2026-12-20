@@ -172,6 +172,11 @@ async def validate_external_url(url: str) -> str:
     except ValueError:
         pass
 
+    # Si un proxy SOCKS5h/SOCKS4a (résolution DNS distante) est configuré, éviter la fuite DNS locale
+    outbound_proxy = (get_settings().outbound_http_proxy or "").strip().lower()
+    if outbound_proxy.startswith(("socks5h://", "socks4a://")):
+        return clean
+
     loop = asyncio.get_running_loop()
     try:
         addr_infos = await loop.getaddrinfo(host, port, type=socket.SOCK_STREAM)
@@ -187,6 +192,14 @@ async def validate_external_url(url: str) -> str:
             raise SSRFError(f"Adresse IP interne/privée/Tailscale refusée ({ip_str}) pour {host}")
 
     return clean
+
+
+def safe_ssrf_detail(exc: Exception) -> str:
+    """Retourne un message SSRF explicite sans exposer d'adresse IP interne résolue."""
+    msg = str(exc or "").strip()
+    if not msg:
+        return "URL refusée par la protection Anti-SSRF."
+    return re.sub(r"\(\s*(?:\d{1,3}\.){3}\d{1,3}\s*\)|\(\s*[0-9a-fA-F:]{3,}\s*\)", "(IP interne)", msg)[:220]
 
 
 def normalize_http_url(raw_url: Optional[str]) -> str:

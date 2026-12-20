@@ -206,6 +206,9 @@ async def fetch_and_sanitize_proxied_image(url: str) -> Tuple[bytes, str]:
         except OSError:
             pass
 
+    if is_sovereign_strict_mode():
+        raise ValueError("Proxy média externe bloqué : Mode Souverain Strict actif (seul le cache local est servi).")
+
     settings = get_settings()
     max_bytes = min(PROXY_MAX_IMAGE_BYTES, settings.max_media_bytes)
     res = await safe_fetch(

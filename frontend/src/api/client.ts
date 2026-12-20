@@ -69,6 +69,7 @@ import type {
   SocmintDorksResponse,
   SocmintInvestigationDetail,
   SocmintInvestigationSummary,
+  SocmintVerifyResponse,
   StylometryResponse,
   TelegramScanResponse,
   ThreadAnalyzeResponse,
@@ -87,19 +88,43 @@ export class ApiError extends Error {
 
 export async function apiFetch<T>(
   path: string,
-  options: RequestInit & { signal?: AbortSignal } = {}
+  options: RequestInit & { signal?: AbortSignal; timeoutMs?: number } = {}
 ): Promise<T> {
-  const isFormData = options.body instanceof FormData;
+  const { timeoutMs = 45_000, signal: externalSignal, ...fetchOpts } = options;
+  const isFormData = fetchOpts.body instanceof FormData;
   const { analystName, analystRole, chiefPinRequired } = useDeskStore.getState();
   const headers: Record<string, string> = {
     Accept: "application/json",
     "X-SDAT-Analyst": encodeURIComponent(analystName || "Analyste SDAT"),
     ...(chiefPinRequired ? {} : { "X-SDAT-Role": analystRole || "analyst" }),
     ...(isFormData ? {} : { "Content-Type": "application/json" }),
-    ...(options.headers as Record<string, string> | undefined),
+    ...(fetchOpts.headers as Record<string, string> | undefined),
   };
 
-  const resp = await fetch(path, { credentials: "same-origin", ...options, headers });
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = timeoutMs > 0 ? setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs) : null;
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) controller.abort();
+    else externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+  }
+
+  let resp: Response;
+  try {
+    resp = await fetch(path, { credentials: "same-origin", ...fetchOpts, headers, signal: controller.signal });
+  } catch (err) {
+    if (timedOut) {
+      throw new ApiError(408, `Délai dépassé (${Math.round(timeoutMs / 1000)} s) — réessayez ou réduisez le périmètre.`);
+    }
+    if (controller.signal.aborted) {
+      throw new ApiError(499, "Requête annulée par l'opérateur.");
+    }
+    throw err;
+  } finally {
+    if (timer) clearTimeout(timer);
+    if (externalSignal) externalSignal.removeEventListener("abort", onExternalAbort);
+  }
   if (!resp.ok) {
     let detail = `Erreur HTTP ${resp.status}`;
     try {
@@ -823,11 +848,16 @@ export const api = {
   deleteVerification: (verifyId: number) =>
     apiFetch<{ deleted: boolean; id: number }>(`/api/verify/${verifyId}`, { method: "DELETE" }),
 
-  // === V9.0 CENTRE SOCMINT & ANTI-AVATAR (SOCKPUPPET UNMASKER) ===
-  runSocmintUsernameHunt: (payload: { username: string; include_mutations?: boolean; save_investigation?: boolean }) =>
+  // === V9.3 CENTRE SOCMINT & ANTI-AVATAR (SOCKPUPPET UNMASKER) ===
+  runSocmintUsernameHunt: (
+    payload: { username: string; include_mutations?: boolean; save_investigation?: boolean },
+    signal?: AbortSignal
+  ) =>
     apiFetch<UsernameHuntResponse>("/api/socmint/username-hunt", {
       method: "POST",
       body: JSON.stringify(payload),
+      signal,
+      timeoutMs: 90_000,
     }),
   analyzeSocmintAvatarUrl: (avatar_url: string, target_handle = "Avatar suspect") =>
     apiFetch<AvatarForensicsResponse>("/api/socmint/avatar-analyze-url", {
@@ -839,20 +869,22 @@ export const api = {
       method: "POST",
       body: formData,
     }),
-  scanSocmintTelegram: (channel: string, claimed_tz_offset = 3) =>
+  scanSocmintTelegram: (channel: string, claimed_tz_offset = 3, max_pages = 5) =>
     apiFetch<TelegramScanResponse>("/api/socmint/telegram-scan", {
       method: "POST",
-      body: JSON.stringify({ channel, claimed_tz_offset }),
+      body: JSON.stringify({ channel, claimed_tz_offset, max_pages }),
+      timeoutMs: 60_000,
     }),
   profileSocmintUrl: (url: string) =>
     apiFetch<SocialProfileUrlResponse>("/api/socmint/profile-url", {
       method: "POST",
       body: JSON.stringify({ url }),
+      timeoutMs: 45_000,
     }),
-  analyzeSocmintThread: (raw_text: string, platform = "facebook", save_investigation = true) =>
+  analyzeSocmintThread: (raw_text: string, platform = "facebook", save_investigation = true, input_tz_offset = 3) =>
     apiFetch<ThreadAnalyzeResponse>("/api/socmint/thread-analyze", {
       method: "POST",
-      body: JSON.stringify({ raw_text, platform, save_investigation }),
+      body: JSON.stringify({ raw_text, platform, save_investigation, input_tz_offset }),
     }),
   runSocmintStylometry: (payload: {
     unknown_label: string;
@@ -888,10 +920,16 @@ export const api = {
     apiFetch<SocmintInvestigationSummary[]>(`/api/socmint/history${buildQuery({ limit })}`),
   getSocmintDetail: (invId: number) =>
     apiFetch<SocmintInvestigationDetail>(`/api/socmint/${invId}`),
+  verifySocmintInvestigation: (invId: number) =>
+    apiFetch<SocmintVerifyResponse>(`/api/socmint/${invId}/verify`),
   attachSocmintToCase: (invId: number, case_id: number, note = "") =>
     apiFetch<SocmintInvestigationDetail>(`/api/socmint/${invId}/attach-case`, {
       method: "POST",
       body: JSON.stringify({ case_id, note }),
+    }),
+  detachSocmintFromCase: (invId: number) =>
+    apiFetch<SocmintInvestigationDetail>(`/api/socmint/${invId}/attach-case`, {
+      method: "DELETE",
     }),
   deleteSocmintInvestigation: (invId: number) =>
     apiFetch<{ deleted: boolean; id: number }>(`/api/socmint/${invId}`, { method: "DELETE" }),

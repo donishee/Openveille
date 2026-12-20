@@ -19,6 +19,7 @@ import os
 import re
 import secrets
 import shutil
+import urllib.parse
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -97,16 +98,16 @@ def get_video_archiver_status() -> Dict[str, Any]:
     }
 
 
-def _build_yt_dlp_base_opts(url: str, allow_impersonate: bool = True) -> Dict[str, Any]:
+def _build_yt_dlp_base_opts(url: str, allow_impersonate: bool = True, use_cookies: bool = True) -> Dict[str, Any]:
     settings = get_settings()
     opts: Dict[str, Any] = {
         "quiet": True,
         "no_warnings": True,
         "noplaylist": True,
         "nocheckcertificate": bool(settings.allow_insecure_tls),
-        "socket_timeout": 25,
-        "retries": 3,
-        "fragment_retries": 3,
+        "socket_timeout": 20,
+        "retries": 2,
+        "fragment_retries": 2,
         "http_headers": {
             "User-Agent": (
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -123,9 +124,10 @@ def _build_yt_dlp_base_opts(url: str, allow_impersonate: bool = True) -> Dict[st
     if proxy:
         opts["proxy"] = proxy
 
-    cookies = _cookies_file_path()
-    if cookies:
-        opts["cookiefile"] = str(cookies)
+    if use_cookies:
+        cookies = _cookies_file_path()
+        if cookies:
+            opts["cookiefile"] = str(cookies)
 
     if allow_impersonate:
         try:
@@ -173,10 +175,15 @@ def _select_format_spec(url: str, quality_mode: str, has_ffmpeg: bool) -> Tuple[
     ), "mp4"
 
 
-def _extract_info_sync(url: str, download: bool = False, extra_opts: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+def _extract_info_sync(
+    url: str,
+    download: bool = False,
+    extra_opts: Optional[Dict[str, Any]] = None,
+    use_cookies: bool = True,
+) -> Dict[str, Any]:
     import yt_dlp
 
-    opts = _build_yt_dlp_base_opts(url, allow_impersonate=True)
+    opts = _build_yt_dlp_base_opts(url, allow_impersonate=True, use_cookies=use_cookies)
     if extra_opts:
         opts.update(extra_opts)
 
@@ -188,7 +195,7 @@ def _extract_info_sync(url: str, download: bool = False, extra_opts: Optional[Di
         # Si l'impersonation pose souci sur une plateforme spécifique, retenter sans impersonation
         if "impersonate" in opts:
             logger.debug(f"yt-dlp repli sans impersonation pour {url[:80]}: {exc}")
-            opts_fallback = _build_yt_dlp_base_opts(url, allow_impersonate=False)
+            opts_fallback = _build_yt_dlp_base_opts(url, allow_impersonate=False, use_cookies=use_cookies)
             if extra_opts:
                 opts_fallback.update(extra_opts)
             with yt_dlp.YoutubeDL(opts_fallback) as ydl:
@@ -198,20 +205,30 @@ def _extract_info_sync(url: str, download: bool = False, extra_opts: Optional[Di
 
 
 def _normalize_platform(extractor: str, url: str) -> str:
-    ex = (extractor or "").lower()
-    u = (url or "").lower()
-    for name, toks in (
-        ("TikTok", ("tiktok",)),
-        ("Facebook", ("facebook", "fb.watch", "fb.com")),
-        ("YouTube", ("youtube", "youtu.be")),
-        ("X / Twitter", ("twitter", "x.com")),
-        ("Instagram", ("instagram",)),
-        ("Telegram", ("telegram", "t.me")),
-        ("Vimeo", ("vimeo",)),
-        ("Dailymotion", ("dailymotion",)),
-        ("Reddit", ("reddit",)),
+    ex = (extractor or "").lower().strip()
+    host = ""
+    try:
+        host = (urllib.parse.urlparse(url or "").hostname or "").lower().rstrip(".")
+    except Exception:
+        host = ""
+
+    def _host_matches(domains: Tuple[str, ...]) -> bool:
+        return any(host == d or host.endswith(f".{d}") for d in domains)
+
+    for name, ex_toks, host_domains in (
+        ("TikTok", ("tiktok",), ("tiktok.com", "vm.tiktok.com", "vt.tiktok.com")),
+        ("Facebook", ("facebook",), ("facebook.com", "fb.watch", "fb.com", "m.facebook.com")),
+        ("YouTube", ("youtube",), ("youtube.com", "youtu.be")),
+        ("X / Twitter", ("twitter",), ("x.com", "twitter.com")),
+        ("Instagram", ("instagram",), ("instagram.com",)),
+        ("Telegram", ("telegram",), ("t.me", "telegram.me")),
+        ("Bluesky", ("bluesky", "bsky"), ("bsky.app",)),
+        ("GitHub", ("github",), ("github.com",)),
+        ("Vimeo", ("vimeo",), ("vimeo.com",)),
+        ("Dailymotion", ("dailymotion",), ("dailymotion.com", "dai.ly")),
+        ("Reddit", ("reddit",), ("reddit.com", "redd.it")),
     ):
-        if any(t in ex or t in u for t in toks):
+        if any(ex.startswith(t) or f":{t}" in ex for t in ex_toks) or _host_matches(host_domains):
             return name
     return (extractor or "Web").split(":")[0].capitalize()[:40]
 

@@ -87,9 +87,26 @@
     </div>
     {% endfor %}
 
+    {% if socmint_investigations %}
+    <h2>IV. Enquêtes SOCMINT &amp; Anti-Avatar Rattachées ({{ socmint_investigations|length }})</h2>
+    {% for si in socmint_investigations %}
+    <div class="art">
+      <div class="art-title">{{ loop.index }}. [{{ si.case_code }}] {{ si.target_handle }}
+        <span class="badge">{{ si.target_kind|upper }}</span>
+        <span class="badge" style="background:{% if si.risk_score >= 55 %}#fee2e2;color:#991b1b{% elif si.risk_score >= 30 %}#fef3c7;color:#92400e{% else %}#dcfce7;color:#166534{% endif %};">Alerte {{ si.risk_score }}/100</span>
+      </div>
+      <div class="art-meta">
+        {{ si.created_display }} · {{ si.captured_by }}
+        {% if si.bundle_sha256 %} · <code>SHA-256 {{ si.bundle_sha256[:20] }}…</code>{% endif %}
+      </div>
+      <p class="art-body">{{ si.summary }}</p>
+    </div>
+    {% endfor %}
+    {% endif %}
+
     <div class="footer">
-      <span>OpenVeille V6.1 — Document interne SDAT (généré le {{ generated_at }})</span>
-      <span>{{ case.code_ref }} • {{ articles|length }} pièce(s)</span>
+      <span>OpenVeille V9.3 — Document interne SDAT (généré le {{ generated_at }})</span>
+      <span>{{ case.code_ref }} • {{ articles|length }} dépêche(s) • {{ socmint_investigations|length }} SOCMINT</span>
     </div>
   </div>
 </body>

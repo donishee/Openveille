@@ -40,7 +40,7 @@ from app.core.config import get_settings
 from app.database import get_db_connection, utc_now_iso
 from app.services.cti_engine import extract_iocs_from_text
 from app.services.forensics_meta import compute_solar_chronolocation
-from app.services.image_forensics import compute_fingerprints_from_bytes, hamming_distance_hex
+from app.services.image_forensics import compute_dhash_hex, compute_fingerprints_from_bytes, hamming_distance_hex
 from app.services.opsec import is_sovereign_strict_mode
 from app.services.video_archiver import _detect_ffmpeg
 
@@ -147,45 +147,44 @@ def _get_dct32_matrix() -> Any:
 
 
 def compute_phash64_from_pil(img: Image.Image) -> str:
-    """Calcule un pHash 64-bit par DCT 2D (32x32 -> bloc 8x8 basses fréquences). Résistant aux filtres & WhatsApp."""
+    """
+    Calcule un pHash 64-bit strictement AC par DCT 2D (32x32 -> 64 coefficients basses fréquences hors DC).
+    Résistant aux filtres, recompressions WhatsApp et variations de luminosité.
+    """
     gray = img.convert("L").resize((32, 32), Image.Resampling.LANCZOS)
     if np is None:
-        # Fallback dHash si numpy indisponible
-        buf = io.BytesIO()
-        gray.save(buf, format="JPEG", quality=85)
-        dh, _ = compute_fingerprints_from_bytes(buf.getvalue())
-        return dh
+        return compute_dhash_hex(gray)
 
     arr = np.asarray(gray, dtype=np.float32)
     c = _get_dct32_matrix()
     dct = c @ arr @ c.T
-    low = dct[:8, :8].flatten()
-    # Exclure la composante DC [0] pour calculer la médiane
-    med = float(np.median(low[1:]))
+    # Exclure la composante DC [0,0] et compléter avec le 64e coefficient AC [0,8] -> 64 bits effectifs équilibrés
+    low_ac = np.concatenate([dct[:8, :8].flatten()[1:], np.array([dct[0, 8]], dtype=np.float32)])
+    med = float(np.median(low_ac))
     bits = 0
-    for val in low:
+    for val in low_ac:
         bits = (bits << 1) | (1 if float(val) > med else 0)
     return f"{bits:016x}"
 
 
 def compute_multi_hashes_sync(raw_bytes: bytes) -> Dict[str, str]:
     """
-    Calcule 5 empreintes perceptuelles multi-invariantes sur une image :
+    Calcule 5 empreintes perceptuelles multi-invariantes directement depuis l'image transposée EXIF
+    (sans recompression JPEG intermédiaire) :
     - dhash_hex (normal)
     - dhash_mirror_hex (miroir horizontal)
-    - phash_hex (DCT 2D basses fréquences — tolérant recompression/filtres)
+    - phash_hex (DCT 2D 64 bits AC — tolérant recompression/filtres)
     - phash_mirror_hex (DCT 2D miroir)
-    - center_dhash_hex (crop central 65 % — attrape les recadrages & bandeaux TikTok/WhatsApp)
+    - center_dhash_hex (crop central 65 % — attrape recadrages, masques circulaires & bandeaux sociaux)
     """
-    dhash_norm, _ = compute_fingerprints_from_bytes(raw_bytes)
     with Image.open(io.BytesIO(raw_bytes)) as im:
+        if getattr(im, "is_animated", False):
+            im.seek(0)
         rgb = ImageOps.exif_transpose(im).convert("RGB")
         mirrored = ImageOps.mirror(rgb)
 
-        mbuf = io.BytesIO()
-        mirrored.save(mbuf, format="JPEG", quality=88)
-        dhash_mir, _ = compute_fingerprints_from_bytes(mbuf.getvalue())
-
+        dhash_norm = compute_dhash_hex(rgb)
+        dhash_mir = compute_dhash_hex(mirrored)
         phash_norm = compute_phash64_from_pil(rgb)
         phash_mir = compute_phash64_from_pil(mirrored)
 
@@ -193,9 +192,7 @@ def compute_multi_hashes_sync(raw_bytes: bytes) -> Dict[str, str]:
         mx = int(w * 0.175)
         my = int(h * 0.175)
         center = rgb.crop((mx, my, max(mx + 16, w - mx), max(my + 16, h - my)))
-        cbuf = io.BytesIO()
-        center.save(cbuf, format="JPEG", quality=88)
-        center_dhash, _ = compute_fingerprints_from_bytes(cbuf.getvalue())
+        center_dhash = compute_dhash_hex(center)
 
     return {
         "dhash_hex": dhash_norm,
@@ -693,15 +690,22 @@ def detect_copy_move_clones_sync(raw_bytes: bytes) -> Tuple[Optional[bytes], Dic
 
 def analyze_jpeg_dqt_and_fft_sync(raw_bytes: bytes) -> Dict[str, Any]:
     """
-    Inspecte les tables de quantisation JPEG (DQT) pour identifier la signature de compression
-    (WhatsApp, Facebook, X, Photoshop, iOS, LibJPEG) même sans EXIF + ratio spectral FFT haute fréquence.
+    Inspecte les tables de quantisation JPEG (DQT luminance + chrominance) pour identifier
+    la signature de compression + analyse spectrale FFT 2D à résolution native (fenêtre de Hann 2D,
+    sans sous-échantillonnage bilinéaire destructeur) + pics périodiques GAN/VAE + pente radiale.
     """
     result: Dict[str, Any] = {
         "is_jpeg": False,
         "estimated_quality": None,
         "platform_signature": "Non applicable (format non-JPEG)",
         "luma_table_head": [],
+        "chroma_table_head": [],
         "fft_hf_ratio": None,
+        "fft_radial_slope": None,
+        "fft_periodic_peak_z": None,
+        "fft_anisotropy": None,
+        "srm_noise_std": None,
+        "srm_rgb_corr": None,
         "fft_note": "",
     }
     with Image.open(io.BytesIO(raw_bytes)) as img:
@@ -710,6 +714,9 @@ def analyze_jpeg_dqt_and_fft_sync(raw_bytes: bytes) -> Dict[str, Any]:
             result["is_jpeg"] = True
             q_tables = getattr(img, "quantization", None) or {}
             t0 = list(q_tables.get(0) or [])
+            t1 = list(q_tables.get(1) or [])
+            if len(t1) == 64:
+                result["chroma_table_head"] = t1[:16]
             if len(t0) == 64:
                 result["luma_table_head"] = t0[:16]
                 ratios = [t0[i] / float(_STD_JPEG_LUMA_50[i]) for i in range(64) if _STD_JPEG_LUMA_50[i] > 0]
@@ -738,25 +745,105 @@ def analyze_jpeg_dqt_and_fft_sync(raw_bytes: bytes) -> Dict[str, Any]:
                 result["platform_signature"] = sig
 
         if np is not None:
-            gray = ImageOps.exif_transpose(img).convert("L")
-            gray.thumbnail((256, 256), Image.Resampling.BILINEAR)
-            arr = np.asarray(gray, dtype=np.float32)
-            if arr.shape[0] >= 32 and arr.shape[1] >= 32:
-                f = np.fft.fftshift(np.abs(np.fft.fft2(arr - arr.mean())))
-                cy, cx = f.shape[0] // 2, f.shape[1] // 2
-                yy, xx = np.ogrid[: f.shape[0], : f.shape[1]]
-                rr = np.sqrt((yy - cy) ** 2 + (xx - cx) ** 2)
-                max_r = min(cy, cx)
-                total_e = float(np.sum(f)) + 1e-6
-                hf_e = float(np.sum(f[rr >= max_r * 0.55]))
+            rgb = ImageOps.exif_transpose(img).convert("RGB")
+            w, h = rgb.size
+            # Crop central natif <= 512x512 SANS redimensionnement bilinéaire (préserve les hautes fréquences GAN/Diffusion)
+            crop_w, crop_h = min(w, 512), min(h, 512)
+            x0, y0 = (w - crop_w) // 2, (h - crop_h) // 2
+            native_rgb = rgb.crop((x0, y0, x0 + crop_w, y0 + crop_h))
+            gray_arr = np.asarray(native_rgb.convert("L"), dtype=np.float32)
+
+            if gray_arr.shape[0] >= 32 and gray_arr.shape[1] >= 32:
+                hh, ww = gray_arr.shape
+                # Fenêtre de Hann 2D (apodisation supprimant les fuites spectrales en croix sur les bords)
+                win = np.outer(np.hanning(hh).astype(np.float32), np.hanning(ww).astype(np.float32))
+                centered = (gray_arr - float(np.mean(gray_arr))) * win
+                mag = np.fft.fftshift(np.abs(np.fft.fft2(centered)))
+                log_mag = np.log1p(mag)
+
+                cy, cx = hh // 2, ww // 2
+                yy, xx = np.ogrid[:hh, :ww]
+                dy, dx = yy - cy, xx - cx
+                rr = np.sqrt(dy * dy + dx * dx)
+                max_r = max(8, min(cy, cx))
+
+                total_e = float(np.sum(mag)) + 1e-6
+                hf_e = float(np.sum(mag[rr >= max_r * 0.55]))
                 hf_ratio = round((hf_e / total_e) * 100.0, 2)
                 result["fft_hf_ratio"] = hf_ratio
-                if hf_ratio < 9.5:
+
+                # Profil radial 1D + détection de pics discrets périodiques (artefacts damier GAN / VAE)
+                r_int = rr.astype(np.int32)
+                n_bins = max_r
+                radial_means = np.zeros(n_bins, dtype=np.float64)
+                for b in range(2, n_bins):
+                    mask_b = r_int == b
+                    if np.any(mask_b):
+                        radial_means[b] = float(np.mean(log_mag[mask_b]))
+
+                valid_r = np.arange(max(3, int(n_bins * 0.12)), int(n_bins * 0.92))
+                if len(valid_r) >= 8:
+                    vals = radial_means[valid_r]
+                    # Pente log-log (spectre naturel ~ 1/f^alpha)
+                    lx = np.log(valid_r.astype(np.float64))
+                    slope = float(np.polyfit(lx, vals, 1)[0])
+                    result["fft_radial_slope"] = round(slope, 3)
+
+                    # Pics périodiques dans la bande haute (r >= 0.35 * max_r)
+                    hi_start = max(2, int(len(vals) * 0.35))
+                    hi_vals = vals[hi_start:]
+                    if len(hi_vals) >= 6:
+                        # Résidu par rapport à une tendance quadratique lisse
+                        xi = np.arange(len(hi_vals), dtype=np.float64)
+                        trend = np.polyval(np.polyfit(xi, hi_vals, 2), xi)
+                        resid = hi_vals - trend
+                        mad = float(np.median(np.abs(resid - np.median(resid)))) * 1.4826 + 1e-5
+                        peak_z = float(np.max(resid) / mad)
+                        result["fft_periodic_peak_z"] = round(peak_z, 2)
+
+                # Anisotropie azimutale (axe 0/90° vs diagonales 45/135° en bande médiane-haute)
+                ang = np.abs(np.arctan2(dy, dx))
+                band = (rr >= max_r * 0.30) & (rr <= max_r * 0.85)
+                axial = band & ((ang < 0.22) | (np.abs(ang - math.pi / 2.0) < 0.22) | (ang > math.pi - 0.22))
+                diag = band & ((np.abs(ang - math.pi / 4.0) < 0.22) | (np.abs(ang - 3.0 * math.pi / 4.0) < 0.22))
+                if np.any(axial) and np.any(diag):
+                    e_ax = float(np.mean(log_mag[axial]))
+                    e_dg = float(np.mean(log_mag[diag])) + 1e-6
+                    result["fft_anisotropy"] = round(e_ax / e_dg, 3)
+
+                # Résidu de bruit haute fréquence SRM 3x3 (filtre passe-haut laplacien sur R/G/B)
+                rgb_arr = np.asarray(native_rgb, dtype=np.float32)
+                if rgb_arr.shape[0] >= 16 and rgb_arr.shape[1] >= 16:
+                    # Noyau SRM simplifié [-1, 2, -1; 2, -4, 2; -1, 2, -1] / 4
+                    res_ch = []
+                    for ch in range(3):
+                        c = rgb_arr[:, :, ch]
+                        hp = (
+                            -c[:-2, :-2] + 2.0 * c[:-2, 1:-1] - c[:-2, 2:]
+                            + 2.0 * c[1:-1, :-2] - 4.0 * c[1:-1, 1:-1] + 2.0 * c[1:-1, 2:]
+                            - c[2:, :-2] + 2.0 * c[2:, 1:-1] - c[2:, 2:]
+                        ) * 0.25
+                        res_ch.append(hp)
+                    srm_std = float(np.mean([np.std(ch) for ch in res_ch]))
+                    result["srm_noise_std"] = round(srm_std, 3)
+                    # Corrélation inter-canaux R-G sur le bruit résiduel (capteur Bayer réel ≠ diffusion synthétique uniforme)
+                    r_f = res_ch[0].ravel()
+                    g_f = res_ch[1].ravel()
+                    denom_rg = float(np.linalg.norm(r_f) * np.linalg.norm(g_f)) + 1e-6
+                    result["srm_rgb_corr"] = round(float(np.dot(r_f, g_f) / denom_rg), 3)
+
+                peak_z_val = result["fft_periodic_peak_z"] or 0.0
+                if peak_z_val >= 4.2:
+                    result["fft_note"] = (
+                        f"Pics spectraux périodiques détectés (z={peak_z_val}, HF={hf_ratio}%) : "
+                        f"signature compatible avec un upsampler GAN/VAE ou rééchantillonnage synthétique."
+                    )
+                elif hf_ratio < 9.5:
                     result["fft_note"] = f"Spectre très lissé ({hf_ratio}% hautes fréquences) : possible image IA, upscaling ou fort filtre lissant."
                 elif hf_ratio > 32.0:
                     result["fft_note"] = f"Grain / bruit haute fréquence élevé ({hf_ratio}%) : capteur brut ou forte accentuation."
                 else:
-                    result["fft_note"] = f"Distribution spectrale naturelle ({hf_ratio}% hautes fréquences)."
+                    result["fft_note"] = f"Distribution spectrale naturelle ({hf_ratio}% hautes fréquences, pente {result['fft_radial_slope']})."
 
     return result
 

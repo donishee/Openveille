@@ -1,9 +1,10 @@
 """
-Routeur SOCMINT & Démasquage de Comptes Avatars — OpenVeille V9.0.
-Expose : Chasseur 62 plateformes + mutations, Autopsie Avatar StyleGAN (Bellingcat),
-Scanner Telegram profond + graphe transferts, Profileur URL sociale, Analyseur de fil/CIB,
-Stylométrie Forensique, Chronobiologie 24h×7j, Campagnes coordonnées CIB, Dorks SOCMINT,
-Historique SQLite, Rattachement Dossier SDAT & Rapport A4 SHA-256.
+Routeur SOCMINT & Démasquage de Comptes Avatars — OpenVeille V9.3.
+Expose : Chasseur 62 plateformes multi-signaux + mutations, Autopsie Avatar YuNet/FFT/SRM/C2PA,
+Scanner Telegram paginé + graphe transferts, Profileur URL sociale, Analyseur de fil AR/SO/AM,
+Stylométrie Würzburg Cosine Delta + Impostors, Chronobiologie 24h×7j + Monte-Carlo,
+Campagnes coordonnées CIB/DISARM, Dorks SOCMINT, Historique SQLite, Chaîne Probante SHA-256
+(`/bundle.json`, `/verify`, `/report`) & Rattachement Dossier SDAT.
 """
 
 from __future__ import annotations
@@ -13,10 +14,16 @@ import logging
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, Response
 from pydantic import BaseModel, Field
 
-from app.core.security import SSRFError, get_request_actor
+from app.core.security import (
+    PayloadTooLargeError,
+    SSRFError,
+    get_request_actor,
+    require_chief_role,
+    safe_ssrf_detail,
+)
 from app.services.attribution_forensics import analyze_chronobiology_sync, analyze_stylometry_sync
 from app.services.socmint_engine import (
     _save_socmint_investigation_sync,
@@ -25,7 +32,9 @@ from app.services.socmint_engine import (
     attach_socmint_to_case_sync,
     build_socmint_dorks,
     delete_socmint_investigation_sync,
+    detach_socmint_from_case_sync,
     detect_internal_cib_campaigns_sync,
+    get_socmint_bundle_bytes_sync,
     get_socmint_investigation_sync,
     list_socmint_investigations_sync,
     profile_social_url_socmint,
@@ -33,11 +42,12 @@ from app.services.socmint_engine import (
     resolve_socmint_asset_sync,
     run_username_hunt,
     scan_telegram_channel_socmint,
+    verify_socmint_bundle_sync,
 )
 
 logger = logging.getLogger("openveille.socmint_router")
 
-router = APIRouter(prefix="/api", tags=["SOCMINT & Anti-Avatar V9.0"])
+router = APIRouter(prefix="/api", tags=["SOCMINT & Anti-Avatar V9.3"])
 
 
 class UsernameHuntPayload(BaseModel):
@@ -54,6 +64,7 @@ class AvatarUrlPayload(BaseModel):
 class TelegramScanPayload(BaseModel):
     channel: str = Field(..., min_length=2, max_length=160)
     claimed_tz_offset: int = Field(default=3, ge=-12, le=14)
+    max_pages: int = Field(default=5, ge=1, le=10)
 
 
 class SocialUrlPayload(BaseModel):
@@ -63,6 +74,7 @@ class SocialUrlPayload(BaseModel):
 class ThreadAnalyzePayload(BaseModel):
     raw_text: str = Field(..., min_length=20, max_length=120000)
     platform: str = Field(default="facebook", max_length=40)
+    input_tz_offset: int = Field(default=3, ge=-12, le=14)
     save_investigation: bool = True
 
 
@@ -111,8 +123,15 @@ async def api_socmint_username_hunt(payload: UsernameHuntPayload, request: Reque
             actor=actor["actor"],
             role=actor["role"],
         )
+    except SSRFError as exc:
+        raise HTTPException(status_code=403, detail=safe_ssrf_detail(exc))
+    except PayloadTooLargeError as exc:
+        raise HTTPException(status_code=413, detail=str(exc))
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
+    except Exception as exc:
+        logger.warning(f"Erreur username-hunt: {exc}")
+        raise HTTPException(status_code=502, detail="Erreur réseau lors de la chasse de pseudo.")
 
 
 @router.post("/socmint/avatar-analyze-url", status_code=201)
@@ -126,9 +145,14 @@ async def api_socmint_avatar_url(payload: AvatarUrlPayload, request: Request) ->
             role=actor["role"],
         )
     except SSRFError as exc:
-        raise HTTPException(status_code=403, detail=str(exc))
+        raise HTTPException(status_code=403, detail=safe_ssrf_detail(exc))
+    except PayloadTooLargeError as exc:
+        raise HTTPException(status_code=413, detail=str(exc))
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
+    except Exception as exc:
+        logger.warning(f"Erreur avatar-analyze-url: {exc}")
+        raise HTTPException(status_code=502, detail="Impossible de récupérer ou analyser l'avatar distant.")
 
 
 @router.post("/socmint/avatar-analyze-file", status_code=201)
@@ -151,8 +175,13 @@ async def api_socmint_avatar_file(
             actor=actor["actor"],
             role=actor["role"],
         )
+    except PayloadTooLargeError as exc:
+        raise HTTPException(status_code=413, detail=str(exc))
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
+    except Exception as exc:
+        logger.warning(f"Erreur avatar-analyze-file: {exc}")
+        raise HTTPException(status_code=500, detail="Erreur interne lors de l'autopsie de l'avatar.")
 
 
 @router.post("/socmint/telegram-scan")
@@ -162,13 +191,19 @@ async def api_socmint_telegram_scan(payload: TelegramScanPayload, request: Reque
         return await scan_telegram_channel_socmint(
             payload.channel,
             claimed_tz_offset=payload.claimed_tz_offset,
+            max_pages=payload.max_pages,
             actor=actor["actor"],
             role=actor["role"],
         )
     except SSRFError as exc:
-        raise HTTPException(status_code=403, detail=str(exc))
+        raise HTTPException(status_code=403, detail=safe_ssrf_detail(exc))
+    except PayloadTooLargeError as exc:
+        raise HTTPException(status_code=413, detail=str(exc))
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
+    except Exception as exc:
+        logger.warning(f"Erreur telegram-scan: {exc}")
+        raise HTTPException(status_code=502, detail="Impossible de joindre le canal public Telegram.")
 
 
 @router.post("/socmint/profile-url")
@@ -177,9 +212,14 @@ async def api_socmint_profile_url(payload: SocialUrlPayload, request: Request) -
     try:
         return await profile_social_url_socmint(payload.url, actor=actor["actor"], role=actor["role"])
     except SSRFError as exc:
-        raise HTTPException(status_code=403, detail=str(exc))
+        raise HTTPException(status_code=403, detail=safe_ssrf_detail(exc))
+    except PayloadTooLargeError as exc:
+        raise HTTPException(status_code=413, detail=str(exc))
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
+    except Exception as exc:
+        logger.warning(f"Erreur profile-url: {exc}")
+        raise HTTPException(status_code=502, detail="Impossible de profiler cette URL sociale.")
 
 
 @router.post("/socmint/thread-analyze")
@@ -190,6 +230,7 @@ async def api_socmint_thread_analyze(payload: ThreadAnalyzePayload, request: Req
             analyze_social_thread_sync,
             payload.raw_text,
             payload.platform,
+            input_tz_offset=payload.input_tz_offset,
             save_investigation=payload.save_investigation,
             actor=actor["actor"],
             role=actor["role"],
@@ -298,6 +339,30 @@ async def api_socmint_asset(inv_id: int, filename: str) -> FileResponse:
     return FileResponse(path=str(fpath), media_type=mime)
 
 
+@router.get("/socmint/{inv_id}/bundle.json")
+async def api_socmint_bundle(inv_id: int) -> Response:
+    try:
+        raw, fname, sha = await asyncio.to_thread(get_socmint_bundle_bytes_sync, inv_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    return Response(
+        content=raw,
+        media_type="application/json; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="{fname}"',
+            "X-OpenVeille-SHA256": sha,
+        },
+    )
+
+
+@router.get("/socmint/{inv_id}/verify")
+async def api_socmint_verify(inv_id: int) -> Dict[str, Any]:
+    try:
+        return await asyncio.to_thread(verify_socmint_bundle_sync, inv_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
 @router.post("/socmint/{inv_id}/attach-case")
 async def api_socmint_attach_case(inv_id: int, payload: SocmintAttachCasePayload, request: Request) -> Dict[str, Any]:
     actor = get_request_actor(request)
@@ -314,6 +379,15 @@ async def api_socmint_attach_case(inv_id: int, payload: SocmintAttachCasePayload
         raise HTTPException(status_code=404 if "introuvable" in str(exc).lower() else 422, detail=str(exc))
 
 
+@router.delete("/socmint/{inv_id}/attach-case")
+async def api_socmint_detach_case(inv_id: int, request: Request) -> Dict[str, Any]:
+    actor = get_request_actor(request)
+    try:
+        return await asyncio.to_thread(detach_socmint_from_case_sync, inv_id, actor["actor"], actor["role"])
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
 @router.get("/socmint/{inv_id}/report")
 async def api_socmint_report(inv_id: int) -> HTMLResponse:
     try:
@@ -325,7 +399,7 @@ async def api_socmint_report(inv_id: int) -> HTMLResponse:
 
 @router.delete("/socmint/{inv_id}")
 async def api_socmint_delete(inv_id: int, request: Request) -> Dict[str, Any]:
-    actor = get_request_actor(request)
+    actor = require_chief_role(request, f"la suppression de l'enquête SOCMINT #{inv_id}")
     ok = await asyncio.to_thread(delete_socmint_investigation_sync, inv_id, actor["actor"], actor["role"])
     if not ok:
         raise HTTPException(status_code=404, detail="Enquête SOCMINT introuvable.")

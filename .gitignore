@@ -1,6 +1,6 @@
-# SQLite database files and runtime data
-data/
-models/
+# SQLite database files and runtime data (racine uniquement, préserve les ressources embarquées dans app/data/)
+/data/
+/models/
 veille.db
 *.db
 *.db-shm

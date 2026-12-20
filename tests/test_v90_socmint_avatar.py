@@ -49,8 +49,8 @@ def _make_stylegan_like_avatar(*, mirror: bool = False, inject_ai_tag: bool = Tr
 def test_v90_schema_v13_platforms_mutations_and_ssrf(client, isolated_env):
     with get_db_connection() as conn:
         ver = conn.execute("PRAGMA user_version").fetchone()[0]
-    assert SCHEMA_VERSION == 13
-    assert ver == 13
+    assert SCHEMA_VERSION >= 14
+    assert ver == SCHEMA_VERSION
     assert len(SOCMINT_PLATFORMS) >= 60
 
     muts = generate_username_mutations("ahmed_djib99")

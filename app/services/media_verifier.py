@@ -27,8 +27,10 @@ import logging
 import re
 import secrets
 import shutil
+import struct
 import subprocess
 import urllib.parse
+import zlib
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -68,15 +70,30 @@ _IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".tiff")
 _VIDEO_EXTS = (".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v", ".3gp")
 
 _C2PA_AI_SIGNATURES = [
-    (b"c2pa", "C2PA Content Credentials (provenance cryptographique détectée)"),
+    (b"c2pa", "C2PA Content Credentials (conteneur de provenance détecté)"),
     (b"jumb", "Conteneur JUMBF / C2PA présent"),
     (b"Midjourney", "Signature IA : Midjourney"),
     (b"DALL-E", "Signature IA : DALL-E (OpenAI)"),
     (b"OpenAI", "Signature IA : OpenAI / Sora"),
     (b"Stable Diffusion", "Signature IA : Stable Diffusion"),
+    (b"SDXL", "Signature IA : Stable Diffusion XL"),
     (b"ComfyUI", "Signature IA : ComfyUI"),
+    (b"Automatic1111", "Signature IA : Automatic1111"),
+    (b"InvokeAI", "Signature IA : InvokeAI"),
+    (b"NovelAI", "Signature IA : NovelAI"),
+    (b"Black Forest Labs", "Signature IA : Flux (Black Forest Labs)"),
+    (b"FLUX.1", "Signature IA : Flux.1"),
+    (b"Ideogram", "Signature IA : Ideogram"),
+    (b"Imagen", "Signature IA : Google Imagen"),
+    (b"SynthID", "Signature IA : Google SynthID"),
+    (b"Recraft", "Signature IA : Recraft"),
+    (b"Grok", "Signature IA : xAI Grok"),
+    (b"Kling", "Signature IA : Kling AI"),
+    (b"Leonardo.Ai", "Signature IA : Leonardo AI"),
     (b"Adobe Firefly", "Signature IA : Adobe Firefly"),
     (b"Runway", "Signature IA : Runway ML"),
+    (b"StyleGAN", "Signature IA : StyleGAN"),
+    (b"ThisPersonDoesNotExist", "Signature IA : ThisPersonDoesNotExist"),
     (b"CapCut", "Logiciel de montage : CapCut"),
     (b"InShot", "Logiciel de montage : InShot"),
     (b"KineMaster", "Logiciel de montage : KineMaster"),
@@ -84,6 +101,11 @@ _C2PA_AI_SIGNATURES = [
     (b"Photoshop", "Logiciel de retouche : Adobe Photoshop"),
     (b"TikTok", "Origine / ré-encodage : TikTok"),
 ]
+
+_PNG_AI_KEYS = {
+    "parameters", "prompt", "workflow", "sd-metadata", "dream", "negative_prompt",
+    "generation_data", "invokeai_metadata", "comfyui", "ai_generator",
+}
 
 _URL_DATE_RE = re.compile(r"(?:^|[/_\-.])(20(?:0\d|1\d|2[0-6]))[/\-](0[1-9]|1[0-2])(?:[/\-](0[1-9]|[12]\d|3[01]))?(?:$|[/_\-.])")
 _TEXT_YEAR_RE = re.compile(r"\b(20(?:0[5-9]|1\d|2[0-6]))\b")
@@ -106,28 +128,200 @@ def _sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+def _extract_png_text_chunks(raw_bytes: bytes) -> Dict[str, str]:
+    """Décode les chunks PNG tEXt, zTXt (zlib) et iTXt pour révéler les workflows IA (ComfyUI/A1111/SD)."""
+    if len(raw_bytes) < 24 or raw_bytes[:8] != b"\x89PNG\r\n\x1a\n":
+        return {}
+    out: Dict[str, str] = {}
+    pos = 8
+    n = len(raw_bytes)
+    while pos + 12 <= n:
+        length = struct.unpack(">I", raw_bytes[pos : pos + 4])[0]
+        ctype = raw_bytes[pos + 4 : pos + 8]
+        data_start = pos + 8
+        data_end = data_start + length
+        if data_end + 4 > n or length > 8 * 1024 * 1024:
+            break
+        chunk = raw_bytes[data_start:data_end]
+        pos = data_end + 4
+        if ctype == b"IEND":
+            break
+        try:
+            if ctype == b"tEXt" and b"\x00" in chunk:
+                k, v = chunk.split(b"\x00", 1)
+                out[k.decode("latin-1", errors="ignore").strip()[:80]] = v.decode("utf-8", errors="ignore")[:8000]
+            elif ctype == b"zTXt" and b"\x00" in chunk:
+                k, rest = chunk.split(b"\x00", 1)
+                if len(rest) >= 2 and rest[0] == 0:
+                    val = zlib.decompress(rest[1:]).decode("utf-8", errors="ignore")
+                    out[k.decode("latin-1", errors="ignore").strip()[:80]] = val[:8000]
+            elif ctype == b"iTXt" and b"\x00" in chunk:
+                k, rest = chunk.split(b"\x00", 1)
+                if len(rest) >= 4:
+                    comp_flag = rest[0]
+                    # Sauter lang_tag\0 translated_key\0
+                    parts = rest[2:].split(b"\x00", 2)
+                    if len(parts) == 3:
+                        raw_txt = parts[2]
+                        val = (zlib.decompress(raw_txt) if comp_flag == 1 else raw_txt).decode("utf-8", errors="ignore")
+                        out[k.decode("latin-1", errors="ignore").strip()[:80]] = val[:8000]
+        except Exception:
+            continue
+    return out
+
+
+def _parse_c2pa_jumbf_semantics(raw_bytes: bytes, extra_text: str = "") -> Dict[str, Any]:
+    """
+    Analyse sémantique JUMBF/C2PA/IPTC (pur Python + utilisation optionnelle de `c2pa` si installé).
+    Distingue formellement :
+    - `authentic_capture` (appareil photo/capture réelle : digitalCapture sans trainedAlgorithmicMedia)
+    - `ai_generated` (trainedAlgorithmicMedia / compositeWithTrainedAlgorithmicMedia / générateur IA déclaré)
+    - `present_unclassified` (conteneur JUMBF/C2PA détecté sans action lisible)
+    - `none` (aucun conteneur C2PA)
+    """
+    info: Dict[str, Any] = {
+        "has_c2pa": False,
+        "c2pa_verdict": "none",
+        "c2pa_actions": [],
+        "c2pa_claim_generator": "",
+        "iptc_digital_source_type": "",
+    }
+
+    # 1. Optionnel : lecteur officiel c2pa-python s'il est installé sur la machine
+    try:
+        import c2pa as _c2pa_lib  # type: ignore
+
+        reader = _c2pa_lib.Reader.from_stream("image/jpeg", io.BytesIO(raw_bytes))
+        manifest_json = json.loads(reader.json())
+        active_id = manifest_json.get("active_manifest")
+        active = (manifest_json.get("manifests") or {}).get(active_id or "") or {}
+        if active:
+            info["has_c2pa"] = True
+            info["c2pa_claim_generator"] = str(active.get("claim_generator") or "")[:160]
+            dump = json.dumps(active).lower()
+            if "trainedalgorithmicmedia" in dump or "compositewithtrainedalgorithmicmedia" in dump:
+                info["c2pa_verdict"] = "ai_generated"
+                info["c2pa_actions"].append("trainedAlgorithmicMedia")
+            elif "digitalcapture" in dump:
+                info["c2pa_verdict"] = "authentic_capture"
+                info["c2pa_actions"].append("digitalCapture")
+            else:
+                info["c2pa_verdict"] = "present_unclassified"
+            return info
+    except Exception:
+        pass
+
+    # 2. Analyseur binaire JUMBF / APP11 / XMP pur Python (100 % portable CPU)
+    sample = raw_bytes[:768 * 1024] + raw_bytes[-256 * 1024 :] if len(raw_bytes) > 1024 * 1024 else raw_bytes
+    low = sample.lower()
+    extra_low = (extra_text or "").lower()
+    combined = low + extra_low.encode("utf-8", errors="ignore")
+
+    has_jumbf = (b"jumb" in low and (b"c2pa" in low or b"c2ma" in low or b"c2cl" in low)) or (b"c2pa.actions" in combined) or (b"urn:c2pa:" in combined)
+    if has_jumbf:
+        info["has_c2pa"] = True
+
+    # Extraire claim_generator lisible si présent dans un bloc CBOR/JSON
+    m_gen = re.search(rb"claim_generator[\x00-\x20\"':=]{1,8}([A-Za-z0-9_./ \-]{3,90})", sample)
+    if m_gen:
+        info["c2pa_claim_generator"] = m_gen.group(1).decode("utf-8", errors="ignore").strip()
+
+    # Détecter DigitalSourceType (norme IPTC / C2PA)
+    has_ai_dst = (
+        b"trainedalgorithmicmedia" in combined
+        or b"compositewithtrainedalgorithmicmedia" in combined
+        or b"algorithmicmedia" in combined
+        or b"c2pa.ai_generated" in combined
+    )
+    has_capture_dst = (
+        b"digitalcapture" in combined
+        or b"cv.iptc.org/newscodes/digitalsourcetype/digitalcapture" in combined
+    )
+    if has_ai_dst:
+        info["iptc_digital_source_type"] = "trainedAlgorithmicMedia"
+        info["c2pa_actions"].append("trainedAlgorithmicMedia")
+    elif has_capture_dst:
+        info["iptc_digital_source_type"] = "digitalCapture"
+        info["c2pa_actions"].append("digitalCapture")
+
+    if has_jumbf:
+        if has_ai_dst:
+            info["c2pa_verdict"] = "ai_generated"
+        elif has_capture_dst:
+            info["c2pa_verdict"] = "authentic_capture"
+        else:
+            info["c2pa_verdict"] = "present_unclassified"
+    elif has_ai_dst:
+        info["c2pa_verdict"] = "ai_generated"
+    elif has_capture_dst:
+        info["c2pa_verdict"] = "authentic_capture"
+
+    return info
+
+
 def scan_c2pa_and_ai_markers(raw_bytes: bytes) -> Dict[str, Any]:
-    """Scanne les en-têtes et la fin d'un fichier image/vidéo pour détecter C2PA et signatures IA/montage."""
+    """
+    Scanne un fichier image/vidéo :
+    - Chunks PNG tEXt / zTXt (zlib) / iTXt (prompts ComfyUI / Automatic1111 / SDXL)
+    - Sémantique C2PA / JUMBF / IPTC DigitalSourceType (`authentic_capture` vs `ai_generated`)
+    - Signatures générateurs IA 2024–2026 & logiciels de montage.
+    """
+    png_chunks = _extract_png_text_chunks(raw_bytes)
+    png_blob = "\n".join(f"{k}: {v}" for k, v in png_chunks.items())
+    c2pa_sem = _parse_c2pa_jumbf_semantics(raw_bytes, extra_text=png_blob)
+
     sample = raw_bytes[:512 * 1024] + raw_bytes[-128 * 1024 :] if len(raw_bytes) > 640 * 1024 else raw_bytes
-    low_sample = sample.lower()
+    low_sample = sample.lower() + b"\n" + png_blob.lower().encode("utf-8", errors="ignore")
+
     markers: List[str] = []
-    has_c2pa = False
+    has_c2pa = bool(c2pa_sem["has_c2pa"])
     has_ai_marker = False
     has_editor_marker = False
+    png_ai_chunks: List[str] = []
+
+    for k, v in png_chunks.items():
+        kl = k.lower()
+        vl = v.lower()
+        if kl in _PNG_AI_KEYS or any(tok in vl for tok in ("steps:", "cfg scale:", "sampler:", "ksampler", "negative prompt:", "clip_text_encode")):
+            png_ai_chunks.append(k)
+            has_ai_marker = True
+            lbl = f"Métadonnée PNG IA décodée ({k})"
+            if lbl not in markers:
+                markers.append(lbl)
 
     for needle, label in _C2PA_AI_SIGNATURES:
         if needle.lower() in low_sample:
-            if label not in markers:
-                markers.append(label)
             if needle in (b"c2pa", b"jumb"):
                 has_c2pa = True
-            elif "Signature IA" in label:
+                continue
+            if label not in markers:
+                markers.append(label)
+            if "Signature IA" in label:
                 has_ai_marker = True
             elif "Logiciel" in label:
                 has_editor_marker = True
 
+    if c2pa_sem["c2pa_verdict"] == "ai_generated":
+        has_ai_marker = True
+        lbl = "C2PA / IPTC : origine IA prouvée (trainedAlgorithmicMedia)"
+        if lbl not in markers:
+            markers.insert(0, lbl)
+    elif c2pa_sem["c2pa_verdict"] == "authentic_capture":
+        lbl = "C2PA / IPTC : capture appareil photo authentifiée (digitalCapture)"
+        if lbl not in markers:
+            markers.insert(0, lbl)
+    elif has_c2pa:
+        lbl = "C2PA Content Credentials (conteneur présent, action non classifiée)"
+        if lbl not in markers:
+            markers.insert(0, lbl)
+
     return {
         "has_c2pa": has_c2pa,
+        "c2pa_verdict": c2pa_sem["c2pa_verdict"],
+        "c2pa_actions": c2pa_sem["c2pa_actions"],
+        "c2pa_claim_generator": c2pa_sem["c2pa_claim_generator"],
+        "iptc_digital_source_type": c2pa_sem["iptc_digital_source_type"],
+        "png_ai_chunks": png_ai_chunks,
         "has_ai_marker": has_ai_marker,
         "has_editor_marker": has_editor_marker,
         "markers": markers,

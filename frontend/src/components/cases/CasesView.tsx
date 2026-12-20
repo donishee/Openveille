@@ -611,6 +611,70 @@ export function CasesView() {
               </div>
             )}
 
+            {/* V9.3 : Enquêtes SOCMINT & Anti-Avatar rattachées nativement au Dossier */}
+            {detail.socmint_investigations && detail.socmint_investigations.length > 0 && (
+              <div className="rounded-2xl border border-violet-500/35 bg-violet-950/15 p-4 space-y-2.5">
+                <h3 className="text-xs font-extrabold uppercase tracking-wider text-violet-300 flex items-center gap-1.5">
+                  <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+                  Enquêtes SOCMINT &amp; Anti-Avatar ({detail.socmint_investigations.length})
+                </h3>
+                <div className="space-y-2">
+                  {detail.socmint_investigations.map((si) => (
+                    <div
+                      key={si.id}
+                      className="rounded-xl border border-violet-500/25 bg-slate-950/80 p-3 flex flex-wrap items-center justify-between gap-2 text-xs"
+                    >
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-mono font-bold text-violet-300">{si.case_code}</span>
+                          <span className="rounded bg-violet-500/20 px-1.5 py-0.5 text-[10px] font-bold uppercase text-violet-200">
+                            {si.target_kind}
+                          </span>
+                          <span
+                            className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-bold ${
+                              si.risk_score >= 55
+                                ? "bg-rose-600/30 text-rose-200"
+                                : si.risk_score >= 30
+                                  ? "bg-amber-600/30 text-amber-200"
+                                  : "bg-emerald-600/30 text-emerald-200"
+                            }`}
+                          >
+                            Alerte {si.risk_score}/100
+                          </span>
+                        </div>
+                        <div className="text-xs font-bold text-white truncate">{si.target_handle}</div>
+                        <div className="text-[11px] text-slate-300 line-clamp-2">{si.summary}</div>
+                        {si.bundle_sha256 && (
+                          <div className="font-mono text-[10px] text-slate-500">
+                            sha256:{si.bundle_sha256.slice(0, 24)}… · {si.created_display || formatRelativeTime(si.created_at)}
+                          </div>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <a
+                          href={`/api/socmint/${si.id}/report`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 rounded-lg bg-violet-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-violet-500"
+                        >
+                          <Printer className="h-3 w-3" aria-hidden="true" />
+                          Rapport A4
+                        </a>
+                        <a
+                          href={`/api/socmint/${si.id}/bundle.json`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] font-semibold text-slate-200 hover:bg-slate-800"
+                        >
+                          JSON
+                        </a>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {/* V7 : Timeline chronologique unifiée (dépêches + notes + scellés SHA-256) */}
             {detail.timeline && detail.timeline.length > 0 && (
               <div className="rounded-2xl border border-slate-800 bg-slate-900/80 p-4 space-y-3">
@@ -625,9 +689,11 @@ export function CasesView() {
                         className={`absolute -left-[21px] top-1 h-2.5 w-2.5 rounded-full ring-4 ring-slate-900 ${
                           ev.kind === "seal"
                             ? "bg-emerald-400"
-                            : ev.kind === "note"
-                              ? "bg-amber-400"
-                              : "bg-sky-400"
+                            : ev.kind === "socmint"
+                              ? "bg-violet-400"
+                              : ev.kind === "note"
+                                ? "bg-amber-400"
+                                : "bg-sky-400"
                         }`}
                       />
                       <div className="flex flex-wrap items-center gap-2 text-[10px] text-slate-400">
@@ -636,12 +702,20 @@ export function CasesView() {
                           className={`rounded px-1.5 py-0.2 font-bold uppercase ${
                             ev.kind === "seal"
                               ? "bg-emerald-500/20 text-emerald-200"
-                              : ev.kind === "note"
-                                ? "bg-amber-500/20 text-amber-200"
-                                : "bg-sky-500/20 text-sky-200"
+                              : ev.kind === "socmint"
+                                ? "bg-violet-500/20 text-violet-200"
+                                : ev.kind === "note"
+                                  ? "bg-amber-500/20 text-amber-200"
+                                  : "bg-sky-500/20 text-sky-200"
                           }`}
                         >
-                          {ev.kind === "seal" ? "Scellé SHA-256" : ev.kind === "note" ? "Note" : "Dépêche"}
+                          {ev.kind === "seal"
+                            ? "Scellé SHA-256"
+                            : ev.kind === "socmint"
+                              ? "SOCMINT"
+                              : ev.kind === "note"
+                                ? "Note"
+                                : "Dépêche"}
                         </span>
                         <span className="text-slate-400">{ev.subtitle}</span>
                       </div>
