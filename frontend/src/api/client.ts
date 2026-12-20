@@ -65,6 +65,9 @@ import type {
   AvatarForensicsResponse,
   ChronobiologyResponse,
   CibCampaignsResponse,
+  FacebookPollResult,
+  FacebookPostsFeedResponse,
+  FacebookWatchedPage,
   SocialProfileUrlResponse,
   SocmintDorksResponse,
   SocmintInvestigationDetail,
@@ -933,4 +936,43 @@ export const api = {
     }),
   deleteSocmintInvestigation: (invId: number) =>
     apiFetch<{ deleted: boolean; id: number }>(`/api/socmint/${invId}`, { method: "DELETE" }),
+
+  // === V9.4 SUIVI PAGES PUBLIQUES FACEBOOK (SOCMINT CONTINU) ===
+  listSocmintFacebookPages: () =>
+    apiFetch<FacebookWatchedPage[]>("/api/socmint/facebook-pages"),
+  addSocmintFacebookPage: (payload: {
+    page_input: string;
+    category?: string;
+    rss_url?: string;
+    sync_to_desk?: boolean;
+  }) =>
+    apiFetch<FacebookPollResult>("/api/socmint/facebook-pages", {
+      method: "POST",
+      body: JSON.stringify(payload),
+      timeoutMs: 45_000,
+    }),
+  pollSocmintFacebookPage: (pageId: number) =>
+    apiFetch<FacebookPollResult>(`/api/socmint/facebook-pages/${pageId}/poll`, {
+      method: "POST",
+      timeoutMs: 45_000,
+    }),
+  pollAllSocmintFacebookPages: () =>
+    apiFetch<{ polled: number; new_posts: number; skipped_sovereign: boolean }>("/api/socmint/facebook-pages/poll-all", {
+      method: "POST",
+      timeoutMs: 90_000,
+    }),
+  updateSocmintFacebookPage: (
+    pageId: number,
+    payload: { is_active?: boolean; sync_to_desk?: boolean; rss_url?: string; category?: string }
+  ) =>
+    apiFetch<FacebookWatchedPage>(`/api/socmint/facebook-pages/${pageId}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  deleteSocmintFacebookPage: (pageId: number) =>
+    apiFetch<{ deleted: boolean; id: number }>(`/api/socmint/facebook-pages/${pageId}`, {
+      method: "DELETE",
+    }),
+  listSocmintFacebookPosts: (params: { page_id?: number | null; q?: string; limit?: number } = {}) =>
+    apiFetch<FacebookPostsFeedResponse>(`/api/socmint/facebook-posts${buildQuery(params)}`),
 };

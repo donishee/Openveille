@@ -34,6 +34,7 @@ import {
   SocmintNetworksAndCibSubpanel,
   StylometrySubpanel,
 } from "./SocmintForensicsSubpanels";
+import { FacebookPagesSubpanel } from "./FacebookPagesSubpanel";
 
 export function SocmintAvatarPanel({
   onSwitchToVerifyTab,
@@ -54,6 +55,7 @@ export function SocmintAvatarPanel({
   const avatarRes = useSocmintStore((s) => s.avatarRes);
   const patchSocmint = useSocmintStore((s) => s.patch);
   const applyStyloPrefill = useSocmintStore((s) => s.applyStyloPrefill);
+  const applyThreadPrefill = useSocmintStore((s) => s.applyThreadPrefill);
   const loadInvestigationDetail = useSocmintStore((s) => s.loadInvestigationDetail);
 
   // Contrôle local léger : confirmation suppression, rattachement isolé par carte, vérification SHA-256, annulation scan
@@ -239,7 +241,7 @@ export function SocmintAvatarPanel({
           </p>
         </div>
 
-        {/* 5 ateliers SOCMINT & Anti-Avatar */}
+        {/* 6 ateliers SOCMINT & Anti-Avatar */}
         <div className="flex flex-wrap gap-1.5">
           {[
             { id: "username", label: "1. Chasseur Pseudos (62 sites)", icon: UserSearch },
@@ -247,6 +249,7 @@ export function SocmintAvatarPanel({
             { id: "socmint_net", label: "3. SOCMINT Telegram, Fils & CIB", icon: Radio },
             { id: "stylometry", label: "4. Stylométrie (Cosine Delta)", icon: Fingerprint },
             { id: "chrono", label: "5. Chronobiologie & Fuseau Réel", icon: Clock },
+            { id: "facebook", label: "6. Pages Facebook Publiques", icon: Radio },
           ].map((t) => {
             const Icon = t.icon;
             const active = subTab === t.id;
@@ -818,6 +821,17 @@ export function SocmintAvatarPanel({
 
           {/* ATELIER 5 : CHRONOBIOLOGIE 24h × 7j & FUSEAU RÉEL */}
           {subTab === "chrono" && <ChronobiologySubpanel onSaved={refreshHistory} />}
+
+          {/* ATELIER 6 : SUIVI DE PAGES PUBLIQUES FACEBOOK (SOCMINT CONTINU) */}
+          {subTab === "facebook" && (
+            <FacebookPagesSubpanel
+              onPivotUsername={pivotUsername}
+              onPivotAvatarUrl={pivotAvatar}
+              onSendImageToVerify={(imgUrl) => sendAvatarToVerifyMut.mutate(imgUrl)}
+              onSendTextToStylometry={(txt, label) => applyStyloPrefill(txt, label)}
+              onSendTextToThread={(txt, plat) => applyThreadPrefill(txt, plat)}
+            />
+          )}
         </div>
 
         {/* Colonne droite : Historique Enquêtes SOCMINT, Rechargement, Vérification SHA-256 & Dossier SDAT */}

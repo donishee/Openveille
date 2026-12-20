@@ -19,7 +19,7 @@ import { useDeskStore } from "../../stores/useDeskStore";
 import type { ArticleSummary } from "../../types/api";
 import { ENGINE_META, NATO_OPTIONS, formatRelativeTime, getProxiedImageUrl, sanitizeHexColor } from "../../utils/safe";
 
-const ENGINE_KEYS = ["gdelt", "telegram", "youtube", "audio_transcript", "web_feed", "monitor", "bing", "google", "yahoo", "direct", "rss_regional"];
+const ENGINE_KEYS = ["gdelt", "telegram", "facebook", "youtube", "audio_transcript", "web_feed", "monitor", "bing", "google", "yahoo", "direct", "rss_regional"];
 
 export function FeedStream() {
   const filters = useDeskStore((s) => s.filters);

@@ -57,6 +57,7 @@ from app.routers import (
 from app.services.clustering import rebuild_recent_clusters
 from app.services.cti_enrichment import sync_threat_feeds
 from app.services.cti_radar import scan_local_threat_claims_sync, sync_cyber_advisories
+from app.services.facebook_monitor import poll_all_facebook_pages
 from app.services.geo_engine import backfill_geolocations
 from app.services.sanctions_osint import ensure_baseline_sanctions_sync
 from app.services.image_forensics import fingerprint_recent_media_batch
@@ -258,8 +259,16 @@ async def lifespan(app: FastAPI):
             replace_existing=True,
             **job_defaults,
         )
+        scheduler.add_job(
+            poll_all_facebook_pages,
+            "interval",
+            minutes=25,
+            id="facebook_pages_monitor_job",
+            replace_existing=True,
+            **job_defaults,
+        )
         scheduler.start()
-        logger.info("Ordonnanceur APScheduler OpenVeille V8.0 démarré (13 tâches async vérifiées).")
+        logger.info("Ordonnanceur APScheduler OpenVeille V9.4 démarré (14 tâches async vérifiées).")
         _track_task(asyncio.to_thread(backfill_geolocations, 1500))
 
         # Amorçage initial uniquement si la base est vide

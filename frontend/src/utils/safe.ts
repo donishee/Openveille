@@ -25,6 +25,7 @@ export const ENGINE_META: Record<string, { label: string; short: string; color: 
   yahoo: { label: "Yahoo News", short: "Yahoo", color: "#a855f7" },
   gdelt: { label: "GDELT 2.0", short: "GDELT", color: "#f59e0b" },
   telegram: { label: "Telegram OSINT", short: "Telegram", color: "#0ea5e9" },
+  facebook: { label: "Pages Facebook Publiques", short: "Facebook", color: "#2563eb" },
   direct: { label: "Flux RSS Direct", short: "RSS Direct", color: "#10b981" },
   web_feed: { label: "Web Feed (Sans RSS)", short: "Web Feed", color: "#ec4899" },
   youtube: { label: "YouTube OSINT", short: "YouTube", color: "#dc2626" },

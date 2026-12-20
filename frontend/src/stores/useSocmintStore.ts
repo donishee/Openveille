@@ -11,7 +11,7 @@ import type {
   UsernameHuntResponse,
 } from "../types/api";
 
-export type SocmintTab = "username" | "avatar" | "socmint_net" | "stylometry" | "chrono";
+export type SocmintTab = "username" | "avatar" | "socmint_net" | "stylometry" | "chrono" | "facebook";
 
 export interface StyloCandidateInput {
   name: string;
@@ -55,9 +55,14 @@ interface SocmintState {
   chronoTsB: string;
   chronoResult: ChronobiologyResponse | null;
 
+  // 6. Pages Facebook Publiques
+  fbSelectedPageId: number | null;
+  fbSearchQuery: string;
+
   setSubTab: (tab: SocmintTab) => void;
   patch: (partial: Partial<SocmintState>) => void;
   applyStyloPrefill: (text: string, label?: string) => void;
+  applyThreadPrefill: (text: string, platform?: string) => void;
   loadInvestigationDetail: (detail: SocmintInvestigationDetail) => void;
 }
 
@@ -101,6 +106,9 @@ export const useSocmintStore = create<SocmintState>((set) => ({
   chronoTsB: "",
   chronoResult: null,
 
+  fbSelectedPageId: null,
+  fbSearchQuery: "",
+
   setSubTab: (subTab) => set({ subTab }),
   patch: (partial) => set(partial),
 
@@ -110,6 +118,13 @@ export const useSocmintStore = create<SocmintState>((set) => ({
       styloUnknownLabel: label || state.styloUnknownLabel,
       subTab: "stylometry",
     })),
+
+  applyThreadPrefill: (text, platform = "facebook") =>
+    set({
+      threadText: text,
+      threadPlatform: platform,
+      subTab: "socmint_net",
+    }),
 
   loadInvestigationDetail: (detail) =>
     set(() => {

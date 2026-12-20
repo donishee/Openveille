@@ -25,6 +25,15 @@ from app.core.security import (
     safe_ssrf_detail,
 )
 from app.services.attribution_forensics import analyze_chronobiology_sync, analyze_stylometry_sync
+from app.services.facebook_monitor import (
+    add_and_poll_facebook_page,
+    delete_facebook_page_sync,
+    list_facebook_pages_sync,
+    list_facebook_posts_sync,
+    poll_all_facebook_pages,
+    poll_facebook_page,
+    update_facebook_page_sync,
+)
 from app.services.socmint_engine import (
     _save_socmint_investigation_sync,
     analyze_avatar_forensics,
@@ -110,6 +119,20 @@ class SocmintDorksPayload(BaseModel):
 class SocmintAttachCasePayload(BaseModel):
     case_id: int = Field(..., ge=1)
     note: str = Field(default="", max_length=800)
+
+
+class FacebookPageCreatePayload(BaseModel):
+    page_input: str = Field(..., min_length=2, max_length=400)
+    category: str = Field(default="Veille SOCMINT", max_length=60)
+    rss_url: str = Field(default="", max_length=500)
+    sync_to_desk: bool = True
+
+
+class FacebookPagePatchPayload(BaseModel):
+    is_active: Optional[bool] = None
+    sync_to_desk: Optional[bool] = None
+    rss_url: Optional[str] = Field(default=None, max_length=500)
+    category: Optional[str] = Field(default=None, max_length=60)
 
 
 @router.post("/socmint/username-hunt")
@@ -315,6 +338,87 @@ async def api_socmint_dorks(payload: SocmintDorksPayload) -> Dict[str, Any]:
         return build_socmint_dorks(payload.query, payload.city, payload.date_from, payload.date_to)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
+
+
+@router.get("/socmint/facebook-pages")
+async def api_socmint_list_facebook_pages() -> List[Dict[str, Any]]:
+    return await asyncio.to_thread(list_facebook_pages_sync)
+
+
+@router.post("/socmint/facebook-pages", status_code=201)
+async def api_socmint_add_facebook_page(payload: FacebookPageCreatePayload, request: Request) -> Dict[str, Any]:
+    actor = get_request_actor(request)
+    try:
+        return await add_and_poll_facebook_page(
+            payload.page_input,
+            category=payload.category,
+            rss_url=payload.rss_url,
+            sync_to_desk=payload.sync_to_desk,
+            actor=actor["actor"],
+            role=actor["role"],
+        )
+    except SSRFError as exc:
+        raise HTTPException(status_code=403, detail=safe_ssrf_detail(exc))
+    except PayloadTooLargeError as exc:
+        raise HTTPException(status_code=413, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    except Exception as exc:
+        logger.warning(f"Erreur ajout page Facebook : {exc}")
+        raise HTTPException(status_code=502, detail="Impossible de contacter cette page publique Facebook.")
+
+
+@router.post("/socmint/facebook-pages/poll-all")
+async def api_socmint_poll_all_facebook_pages() -> Dict[str, Any]:
+    return await poll_all_facebook_pages()
+
+
+@router.post("/socmint/facebook-pages/{page_id}/poll")
+async def api_socmint_poll_facebook_page(page_id: int) -> Dict[str, Any]:
+    try:
+        return await poll_facebook_page(page_id)
+    except SSRFError as exc:
+        raise HTTPException(status_code=403, detail=safe_ssrf_detail(exc))
+    except PayloadTooLargeError as exc:
+        raise HTTPException(status_code=413, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=404 if "introuvable" in str(exc).lower() else 422, detail=str(exc))
+    except Exception as exc:
+        logger.warning(f"Erreur poll page Facebook #{page_id} : {exc}")
+        raise HTTPException(status_code=502, detail="Impossible d'actualiser cette page publique Facebook.")
+
+
+@router.patch("/socmint/facebook-pages/{page_id}")
+async def api_socmint_patch_facebook_page(page_id: int, payload: FacebookPagePatchPayload) -> Dict[str, Any]:
+    updated = await asyncio.to_thread(
+        update_facebook_page_sync,
+        page_id,
+        is_active=payload.is_active,
+        sync_to_desk=payload.sync_to_desk,
+        rss_url=payload.rss_url,
+        category=payload.category,
+    )
+    if not updated:
+        raise HTTPException(status_code=404, detail="Page Facebook introuvable.")
+    return updated
+
+
+@router.delete("/socmint/facebook-pages/{page_id}")
+async def api_socmint_delete_facebook_page(page_id: int, request: Request) -> Dict[str, Any]:
+    actor = require_chief_role(request, f"la suppression de la page Facebook suivie #{page_id}")
+    ok = await asyncio.to_thread(delete_facebook_page_sync, page_id, actor["actor"], actor["role"])
+    if not ok:
+        raise HTTPException(status_code=404, detail="Page Facebook introuvable.")
+    return {"deleted": True, "id": page_id}
+
+
+@router.get("/socmint/facebook-posts")
+async def api_socmint_list_facebook_posts(
+    page_id: Optional[int] = Query(default=None, ge=1),
+    q: Optional[str] = Query(default=None, max_length=120),
+    limit: int = Query(default=80, ge=1, le=200),
+) -> Dict[str, Any]:
+    return await asyncio.to_thread(list_facebook_posts_sync, page_id=page_id, q=q, limit=limit)
 
 
 @router.get("/socmint/history")

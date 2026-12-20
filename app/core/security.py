@@ -469,6 +469,7 @@ async def safe_fetch(
     max_bytes: Optional[int] = None,
     max_redirects: int = 5,
     use_curl_fallback: bool = False,
+    prefer_curl: bool = False,
     verify_tls: Optional[bool] = None,
 ) -> SafeFetchResult:
     """
@@ -489,73 +490,74 @@ async def safe_fetch(
     current_url = await validate_external_url(url)
     outbound_proxy = (settings.outbound_http_proxy or "").strip() or None
 
-    try:
-        client_kwargs: Dict[str, object] = {
-            "timeout": httpx.Timeout(timeout, connect=min(5.0, timeout)),
-            "follow_redirects": False,
-            "verify": verify,
-        }
-        if outbound_proxy:
-            client_kwargs["proxy"] = outbound_proxy
-        async with httpx.AsyncClient(**client_kwargs) as client:
-            for _ in range(max_redirects + 1):
-                async with client.stream(
-                    method,
-                    current_url,
-                    headers=req_headers,
-                    cookies=cookies,
-                    data=data,
-                    json=json_body,
-                ) as resp:
-                    if resp.status_code in (301, 302, 303, 307, 308):
-                        location = resp.headers.get("location")
-                        if not location:
-                            break
-                        next_url = urllib.parse.urljoin(current_url, location.strip())
-                        current_url = await validate_external_url(next_url)
-                        if resp.status_code == 303:
-                            method = "GET"
-                            data = None
-                            json_body = None
-                        continue
+    if not (prefer_curl and method.upper() == "GET"):
+        try:
+            client_kwargs: Dict[str, object] = {
+                "timeout": httpx.Timeout(timeout, connect=min(5.0, timeout)),
+                "follow_redirects": False,
+                "verify": verify,
+            }
+            if outbound_proxy:
+                client_kwargs["proxy"] = outbound_proxy
+            async with httpx.AsyncClient(**client_kwargs) as client:
+                for _ in range(max_redirects + 1):
+                    async with client.stream(
+                        method,
+                        current_url,
+                        headers=req_headers,
+                        cookies=cookies,
+                        data=data,
+                        json=json_body,
+                    ) as resp:
+                        if resp.status_code in (301, 302, 303, 307, 308):
+                            location = resp.headers.get("location")
+                            if not location:
+                                break
+                            next_url = urllib.parse.urljoin(current_url, location.strip())
+                            current_url = await validate_external_url(next_url)
+                            if resp.status_code == 303:
+                                method = "GET"
+                                data = None
+                                json_body = None
+                            continue
 
-                    cl_header = resp.headers.get("content-length")
-                    if cl_header:
-                        try:
-                            if int(cl_header) > limit_bytes:
+                        cl_header = resp.headers.get("content-length")
+                        if cl_header:
+                            try:
+                                if int(cl_header) > limit_bytes:
+                                    raise PayloadTooLargeError(
+                                        f"Réponse trop volumineuse ({cl_header} octets > {limit_bytes})."
+                                    )
+                            except ValueError:
+                                pass
+
+                        chunks = []
+                        total = 0
+                        async for chunk in resp.aiter_bytes():
+                            total += len(chunk)
+                            if total > limit_bytes:
                                 raise PayloadTooLargeError(
-                                    f"Réponse trop volumineuse ({cl_header} octets > {limit_bytes})."
+                                    f"Flux interrompu : taille supérieure à {limit_bytes} octets."
                                 )
-                        except ValueError:
-                            pass
+                            chunks.append(chunk)
 
-                    chunks = []
-                    total = 0
-                    async for chunk in resp.aiter_bytes():
-                        total += len(chunk)
-                        if total > limit_bytes:
-                            raise PayloadTooLargeError(
-                                f"Flux interrompu : taille supérieure à {limit_bytes} octets."
-                            )
-                        chunks.append(chunk)
+                        resp_headers = {k.lower(): v for k, v in resp.headers.items()}
+                        return SafeFetchResult(
+                            url=str(resp.url),
+                            status_code=resp.status_code,
+                            headers=resp_headers,
+                            content=b"".join(chunks),
+                            content_type=resp_headers.get("content-type", ""),
+                        )
 
-                    resp_headers = {k.lower(): v for k, v in resp.headers.items()}
-                    return SafeFetchResult(
-                        url=str(resp.url),
-                        status_code=resp.status_code,
-                        headers=resp_headers,
-                        content=b"".join(chunks),
-                        content_type=resp_headers.get("content-type", ""),
-                    )
+                raise SSRFError(f"Trop de redirections (>{max_redirects}) pour {url}")
 
-            raise SSRFError(f"Trop de redirections (>{max_redirects}) pour {url}")
-
-    except (SSRFError, PayloadTooLargeError):
-        raise
-    except Exception as exc:
-        if not use_curl_fallback or method.upper() != "GET":
+        except (SSRFError, PayloadTooLargeError):
             raise
-        logger.debug(f"safe_fetch httpx échoué sur {current_url}, bascule curl_cffi: {exc}")
+        except Exception as exc:
+            if not use_curl_fallback or method.upper() != "GET":
+                raise
+            logger.debug(f"safe_fetch httpx échoué sur {current_url}, bascule curl_cffi: {exc}")
 
     # Secours curl_cffi anti-WAF strictement encadré (redirections manuelles + vérification SSRF + repli HTTP/1.1)
     from curl_cffi.requests import AsyncSession

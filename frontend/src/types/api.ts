@@ -1802,3 +1802,62 @@ export interface SocmintDorksResponse {
   date_to: string;
   dorks: Array<{ platform: string; query: string; url: string }>;
 }
+
+export interface FacebookWatchedPage {
+  id: number;
+  page_handle: string;
+  page_url: string;
+  display_name: string;
+  followers_label: string;
+  bio: string;
+  avatar_url: string;
+  category: string;
+  rss_url: string;
+  sync_to_desk: number;
+  is_active: number;
+  last_polled_at?: string | null;
+  last_status: string;
+  last_error: string;
+  posts_count: number;
+  created_at: string;
+}
+
+export interface FacebookPagePost {
+  id: number;
+  page_id: number;
+  post_uid: string;
+  post_url: string;
+  author_name: string;
+  text_content: string;
+  published_at: string;
+  reactions_count: number;
+  comments_count: number;
+  shares_count: number;
+  images: string[];
+  hashtags: string[];
+  mentions: string[];
+  phones: string[];
+  iocs: Array<{ ioc_type: string; value_defanged: string }>;
+  source_method: string;
+  captured_at: string;
+  page_handle?: string;
+  page_display_name?: string;
+  page_avatar_url?: string;
+  page_home_url?: string;
+}
+
+export interface FacebookPollResult {
+  page: FacebookWatchedPage;
+  new_posts: number;
+  updated_posts: number;
+  total_posts: number;
+  status: string;
+  error: string;
+}
+
+export interface FacebookPostsFeedResponse {
+  posts_count: number;
+  posts: FacebookPagePost[];
+  stylometry_corpus_sample: string;
+  chronobiology: ChronobiologyResponse | null;
+}
