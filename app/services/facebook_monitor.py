@@ -53,7 +53,7 @@ _PHONE_DJ_INTL_RE = re.compile(
     r"|\+\d{1,3}[\s.\-]\d{2,4}(?:[\s.\-]\d{2,4}){2,3})"
 )
 _FOLLOWERS_RE = re.compile(
-    r"([\d\s\u202f\u00a0.,]+[kKmM]?\s*(?:followers|abonnés|abonnes|J['’]aime|likes|personnes aiment))",
+    r"(\d[\d\s\u202f\u00a0.,]*[kKmM]?\s*(?:followers|abonnés|abonnes|J['’]aime|likes|personnes aiment))",
     flags=re.IGNORECASE,
 )
 _FB_RESERVED_PATHS = {
@@ -180,12 +180,18 @@ def _extract_story_fields(story_obj: Dict[str, Any], fallback_author: str, fallb
                     if not post_url or "pfbid" in uv:
                         post_url = uv
 
-            # Texte du message
+            # Texte du message (ou titre/description d'un lien partagé sans commentaire)
             msg = obj.get("message")
             if isinstance(msg, dict) and isinstance(msg.get("text"), str):
                 t = msg["text"].strip()
                 if len(t) >= 4:
                     messages.append(t)
+            for alt_k in ("title_with_entities", "description"):
+                alt_v = obj.get(alt_k)
+                if isinstance(alt_v, dict) and isinstance(alt_v.get("text"), str):
+                    t = alt_v["text"].strip()
+                    if len(t) >= 8:
+                        messages.append(t)
 
             # Métriques d'engagement publiques
             rc = obj.get("reaction_count")
@@ -523,11 +529,12 @@ def _persist_poll_results_sync(
                     ),
                 )
                 new_posts += 1
-                if page_dict.get("sync_to_desk"):
-                    try:
-                        _sync_fb_post_to_desk_articles(conn, page_dict, post)
-                    except Exception as exc:
-                        logger.debug(f"Sync Desk FB post ignoré : {exc}")
+
+            if page_dict.get("sync_to_desk"):
+                try:
+                    _sync_fb_post_to_desk_articles(conn, page_dict, post)
+                except Exception as exc:
+                    logger.debug(f"Sync Desk FB post ignoré : {exc}")
 
         total_count = conn.execute(
             "SELECT COUNT(*) FROM facebook_page_posts WHERE page_id = ?",
