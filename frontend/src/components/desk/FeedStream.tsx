@@ -24,9 +24,11 @@ const ENGINE_KEYS = ["gdelt", "telegram", "facebook", "youtube", "audio_transcri
 export function FeedStream() {
   const filters = useDeskStore((s) => s.filters);
   const setFilter = useDeskStore((s) => s.setFilter);
+  const patchFilters = useDeskStore((s) => s.patchFilters);
   const resetAllFilters = useDeskStore((s) => s.resetAllFilters);
   const layout = useDeskStore((s) => s.layout);
   const setLayout = useDeskStore((s) => s.setLayout);
+  const density = useDeskStore((s) => s.density);
   const selectedArticleId = useDeskStore((s) => s.selectedArticleId);
   const selectArticle = useDeskStore((s) => s.selectArticle);
   const openEntityDossier = useDeskStore((s) => s.openEntityDossier);
@@ -227,22 +229,98 @@ export function FeedStream() {
   if (filters.clusterId) activePills.push({ label: "Cluster actif", onClear: () => setFilter("clusterId", null) });
   if (filters.search) activePills.push({ label: `Recherche : "${filters.search}"`, onClear: () => setFilter("search", "") });
 
+  const isCompact = density === "compact";
   const gridClass =
     layout === "list"
-      ? "flex flex-col gap-2"
+      ? `flex flex-col ${isCompact ? "gap-1.5" : "gap-2"}`
       : layout === "magazine"
-        ? "grid grid-cols-1 lg:grid-cols-2 gap-3.5"
+        ? `grid grid-cols-1 lg:grid-cols-2 ${isCompact ? "gap-2.5" : "gap-3.5"}`
         : selectedArticleId
-          ? "grid grid-cols-1 xl:grid-cols-2 gap-3"
-          : "grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5";
+          ? `grid grid-cols-1 xl:grid-cols-2 ${isCompact ? "gap-2.5" : "gap-3"}`
+          : `grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 ${isCompact ? "gap-2.5" : "gap-3.5"}`;
 
   return (
-    <main className="flex-1 min-w-0 flex flex-col overflow-hidden bg-slate-950/30">
+    <main className="flex-1 min-w-0 flex flex-col overflow-hidden bg-transparent">
+      {/* Bandeau synthétique KPI tactique (cliquable pour filtrage rapide) */}
+      <div className="hidden sm:grid grid-cols-4 gap-2 border-b border-slate-800/80 bg-[#080f1f]/90 px-4 py-2">
+        <button
+          type="button"
+          onClick={() => {
+            resetAllFilters(false);
+            patchFilters({ period: "24h" });
+          }}
+          className="rounded-lg border border-slate-800/90 bg-[#0d1629] px-3 py-1.5 text-left hover:border-sky-500/40 transition-colors"
+        >
+          <div className="text-[9.5px] font-extrabold uppercase tracking-[0.1em] text-slate-400">Flux 24 heures</div>
+          <div className="mt-0.5 flex items-baseline justify-between">
+            <span className="ov-tabular text-sm font-extrabold text-white">{stats?.articles_24h ?? 0}</span>
+            <span className="text-[10px] text-sky-400 font-semibold">dépêches</span>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            resetAllFilters(true);
+            patchFilters({ unreadOnly: true });
+          }}
+          className={`rounded-lg border px-3 py-1.5 text-left transition-colors ${
+            filters.unreadOnly
+              ? "border-sky-500/60 bg-sky-950/35"
+              : "border-slate-800/90 bg-[#0d1629] hover:border-sky-500/40"
+          }`}
+        >
+          <div className="text-[9.5px] font-extrabold uppercase tracking-[0.1em] text-slate-400">À traiter (Non lus)</div>
+          <div className="mt-0.5 flex items-baseline justify-between">
+            <span className="ov-tabular text-sm font-extrabold text-sky-200">{stats?.unread_count ?? 0}</span>
+            <span className="text-[10px] text-slate-400">triage</span>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            resetAllFilters(true);
+            patchFilters({ corroboratedOnly: true });
+          }}
+          className={`rounded-lg border px-3 py-1.5 text-left transition-colors ${
+            filters.corroboratedOnly
+              ? "border-emerald-500/60 bg-emerald-950/35"
+              : "border-slate-800/90 bg-[#0d1629] hover:border-emerald-500/40"
+          }`}
+        >
+          <div className="text-[9.5px] font-extrabold uppercase tracking-[0.1em] text-slate-400">Corroborés ≥ 2 src</div>
+          <div className="mt-0.5 flex items-baseline justify-between">
+            <span className="ov-tabular text-sm font-extrabold text-emerald-300">Recoupés</span>
+            <span className="text-[10px] text-emerald-400/90 font-semibold">fiabilité</span>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            resetAllFilters(false);
+            patchFilters({ bookmarkedOnly: true, period: "all" });
+          }}
+          className={`rounded-lg border px-3 py-1.5 text-left transition-colors ${
+            filters.bookmarkedOnly
+              ? "border-amber-500/60 bg-amber-950/35"
+              : "border-slate-800/90 bg-[#0d1629] hover:border-amber-500/40"
+          }`}
+        >
+          <div className="text-[9.5px] font-extrabold uppercase tracking-[0.1em] text-slate-400">Sélection Revue SDAT</div>
+          <div className="mt-0.5 flex items-baseline justify-between">
+            <span className="ov-tabular text-sm font-extrabold text-amber-300">{stats?.bookmarked_count ?? 0}</span>
+            <span className="text-[10px] text-amber-400/90 font-semibold">retenues ⭐</span>
+          </div>
+        </button>
+      </div>
+
       {/* Barre d'état & outils de triage */}
-      <div className="border-b border-slate-800/80 bg-slate-950/70 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
+      <div className="border-b border-slate-800/80 bg-[#09101f]/80 px-4 py-2 flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2.5 min-w-0">
-          <h1 className="text-sm font-bold text-slate-100 truncate">{feedTitle}</h1>
-          <span className="rounded-full bg-slate-800 px-2 py-0.5 text-[11px] font-semibold text-slate-300 shrink-0">
+          <h1 className="text-sm font-extrabold tracking-tight text-slate-100 truncate">{feedTitle}</h1>
+          <span className="ov-tabular rounded-full border border-slate-700/80 bg-[#0d1629] px-2 py-0.5 text-[11px] font-bold text-slate-200 shrink-0">
             {totalCount} dépêche{totalCount > 1 ? "s" : ""}
           </span>
         </div>
@@ -358,15 +436,15 @@ export function FeedStream() {
         </div>
       </div>
 
-      {/* Ruban Moteurs OSINT */}
-      <div className="border-b border-slate-800/60 bg-slate-950/40 px-4 py-1.5 flex items-center gap-1.5 overflow-x-auto">
+      {/* Ruban Moteurs OSINT (avec fondu de défilement Modern Web Guidance) */}
+      <div className="ov-scroll-fade-x border-b border-slate-800/60 bg-[#070d1b]/70 px-4 py-1.5 flex items-center gap-1.5 overflow-x-auto">
         <button
           type="button"
           onClick={() => setFilter("engine", null)}
           className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
             filters.engine === null
-              ? "bg-sky-600 text-white"
-              : "bg-slate-900 text-slate-300 hover:bg-slate-800 border border-slate-800"
+              ? "bg-sky-600 text-white shadow-sm"
+              : "bg-[#0d1629] text-slate-300 hover:bg-slate-800 border border-slate-800"
           }`}
         >
           Tous moteurs
@@ -383,12 +461,12 @@ export function FeedStream() {
               className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
                 active
                   ? "bg-sky-500/25 text-sky-200 border border-sky-500/50"
-                  : "bg-slate-900/90 text-slate-300 hover:bg-slate-800 border border-slate-800"
+                  : "bg-[#0d1629]/90 text-slate-300 hover:bg-slate-800 border border-slate-800"
               }`}
             >
               <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: meta.color }} />
               <span>{meta.short}</span>
-              <span className="text-[10px] text-slate-400">{cnt}</span>
+              <span className="ov-tabular text-[10px] text-slate-400">{cnt}</span>
             </button>
           );
         })}
@@ -462,7 +540,7 @@ export function FeedStream() {
         ) : (
           <>
             <div className={gridClass}>
-              {articles.map((art) => {
+              {articles.map((art, artIdx) => {
                 const isSelected = selectedArticleId === art.id;
                 const isNativeFr = art.translation_status === "french_native";
                 const hasTranslation =
@@ -475,6 +553,23 @@ export function FeedStream() {
                 const isTranslatingThis = translatingIds.has(art.id);
                 const engMeta = ENGINE_META[art.engine] || ENGINE_META.google;
                 const imgSrc = getProxiedImageUrl(art.image_url, art.local_image_path, mediaProxyEnabled);
+                const isPriorityTag = art.tags.some((t) => t.name.toLowerCase().includes("priorit"));
+                const leftRailClass = isSelected
+                  ? "border-l-[3px] border-l-sky-400"
+                  : art.is_bookmarked
+                    ? "border-l-[3px] border-l-amber-400"
+                    : isPriorityTag
+                      ? "border-l-[3px] border-l-rose-500"
+                      : art.corroboration_count > 0
+                        ? "border-l-[3px] border-l-emerald-500"
+                        : "border-l-[3px] border-l-slate-700/60";
+                const natoTierClass = art.reliability_score?.startsWith("A") || art.reliability_score?.startsWith("B")
+                  ? "bg-emerald-950/90 border-emerald-500/45 text-emerald-200"
+                  : art.reliability_score?.startsWith("E") || art.reliability_score?.startsWith("F")
+                    ? "bg-rose-950/90 border-rose-500/45 text-rose-200"
+                    : "bg-blue-950/90 border-blue-500/45 text-blue-200";
+                const deferCardClass = artIdx >= 6 ? "ov-feed-card-deferred" : "";
+                const deferRowClass = artIdx >= 10 ? "ov-feed-row-deferred" : "";
 
                 const renderTranslateBtn = (compact = false) => {
                   if (isNativeFr) {
@@ -530,12 +625,14 @@ export function FeedStream() {
                   return (
                     <article
                       key={art.id}
-                      className={`group rounded-xl border px-3.5 py-2.5 transition-colors flex items-center justify-between gap-3 ${
+                      className={`group rounded-xl border ${leftRailClass} ${deferRowClass} ${
+                        isCompact ? "px-3 py-1.5" : "px-3.5 py-2.5"
+                      } transition-colors flex items-center justify-between gap-3 ${
                         isSelected
-                          ? "border-sky-500 bg-sky-950/30"
+                          ? "border-sky-500 bg-sky-950/35"
                           : art.is_read
-                            ? "border-slate-800/70 bg-slate-900/35 opacity-80 hover:opacity-100"
-                            : "border-slate-800 bg-slate-900/80 hover:border-slate-700"
+                            ? "border-slate-800/70 bg-[#0c1426]/65 opacity-80 hover:opacity-100"
+                            : "ov-card"
                       }`}
                     >
                       <button
@@ -598,19 +695,19 @@ export function FeedStream() {
                 return (
                   <article
                     key={art.id}
-                    className={`rounded-xl border overflow-hidden flex flex-col transition-all ${
+                    className={`rounded-xl border ${leftRailClass} ${deferCardClass} overflow-hidden flex flex-col transition-all ${
                       isSelected
-                        ? "border-sky-500 ring-1 ring-sky-500/50 bg-slate-900"
+                        ? "border-sky-500 ring-1 ring-sky-500/45 bg-[#12203b]"
                         : art.is_read
-                          ? "border-slate-800/70 bg-slate-900/45 opacity-85 hover:opacity-100"
-                          : "border-slate-800 bg-slate-900/85 hover:border-slate-700"
+                          ? "border-slate-800/70 bg-[#0b1324]/70 opacity-85 hover:opacity-100"
+                          : "ov-card"
                     }`}
                   >
                     {imgSrc && (
                       <button
                         type="button"
                         onClick={() => selectArticle(art.id)}
-                        className="relative block w-full h-36 bg-slate-950 overflow-hidden"
+                        className={`relative block w-full ${isCompact ? "h-28" : "h-36"} bg-[#050914] overflow-hidden`}
                       >
                         <img
                           src={imgSrc}
@@ -644,7 +741,7 @@ export function FeedStream() {
                       </button>
                     )}
 
-                    <div className="p-3.5 flex flex-col flex-1 gap-2">
+                    <div className={`${isCompact ? "p-2.5 gap-1.5" : "p-3.5 gap-2"} flex flex-col flex-1`}>
                       <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400">
                         <button
                           type="button"
@@ -654,7 +751,7 @@ export function FeedStream() {
                         >
                           {art.source_name}
                         </button>
-                        <span className="shrink-0">{formatRelativeTime(art.published_at)}</span>
+                        <span className="ov-tabular shrink-0">{formatRelativeTime(art.published_at)}</span>
                       </div>
 
                       <button
@@ -663,7 +760,7 @@ export function FeedStream() {
                         className="text-left group"
                       >
                         <h2
-                          className={`text-sm leading-snug line-clamp-3 group-hover:text-sky-300 transition-colors ${
+                          className={`${isCompact ? "text-[13px]" : "text-sm"} leading-snug line-clamp-3 group-hover:text-sky-300 transition-colors ${
                             art.is_read ? "font-medium text-slate-300" : "font-bold text-slate-100"
                           }`}
                         >
@@ -671,7 +768,7 @@ export function FeedStream() {
                         </h2>
                       </button>
 
-                      {excerpt && (
+                      {excerpt && !isCompact && (
                         <p className="text-xs text-slate-400 line-clamp-2 leading-relaxed">
                           {excerpt.slice(0, 180)}
                         </p>
@@ -680,7 +777,7 @@ export function FeedStream() {
                       {/* Tags + Entités + OTAN + IA */}
                       <div className="mt-auto pt-2 flex flex-wrap items-center gap-1.5">
                         {art.reliability_score && (
-                          <span className="rounded bg-blue-900/90 border border-blue-500/40 px-1.5 py-0.5 text-[10px] font-bold text-blue-200">
+                          <span className={`ov-mono rounded border px-1.5 py-0.5 text-[10px] font-bold ${natoTierClass}`}>
                             OTAN {art.reliability_score}
                           </span>
                         )}

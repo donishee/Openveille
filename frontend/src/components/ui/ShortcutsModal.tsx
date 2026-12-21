@@ -5,6 +5,7 @@ const SHORTCUT_GROUPS: Array<{ title: string; items: Array<{ keys: string; desc:
   {
     title: "Navigation & Affichage Desk",
     items: [
+      { keys: "Ctrl+K / ⌘K", desc: "Ouvrir la Palette de Commandes globale" },
       { keys: "j / k", desc: "Dépêche suivante / précédente" },
       { keys: "/", desc: "Activer la recherche plein texte FTS5" },
       { keys: "[", desc: "Afficher ou replier la barre latérale" },
@@ -38,7 +39,7 @@ export function ShortcutsModal() {
     <ModalDialog
       open={open}
       onClose={() => setOpen(false)}
-      title="Raccourcis clavier — OpenVeille V6"
+      title="Raccourcis clavier — OpenVeille V9.5 · SDAT"
       subtitle="Conçus pour le triage rapide façon Inoreader sans jamais bloquer Cmd/Ctrl+C, Cmd/Ctrl+R ou la saisie."
       maxWidthClass="w-full max-w-2xl"
     >

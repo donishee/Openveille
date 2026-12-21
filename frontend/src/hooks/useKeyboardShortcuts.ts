@@ -29,6 +29,14 @@ export function useKeyboardShortcuts(searchInputRef: React.RefObject<HTMLInputEl
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      // Palette de Commandes globale (Ctrl+K / Cmd+K) — accessible partout
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        const st = useDeskStore.getState();
+        st.setShowCommandPalette(!st.showCommandPalette);
+        return;
+      }
+
       if (shouldIgnoreKeyboardShortcut(e)) return;
 
       const state = useDeskStore.getState();

@@ -42,8 +42,6 @@ import { SocmintAvatarPanel } from "./SocmintAvatarPanel";
 import { CorrelationSubPanel, SolarChronoPanel, ThreatFeedsSubPanel } from "./SolarAndFeedsExtras";
 import { VideoArchiverPanel } from "./VideoArchiverPanel";
 
-type CyberTab = "verify" | "socmint" | "videos" | "pivot" | "sanctions" | "radar" | "iocs" | "surface" | "evidence" | "opsec";
-
 const IOC_TYPE_LABELS: Record<string, { label: string; color: string }> = {
   cve: { label: "CVE", color: "bg-rose-500/20 text-rose-200 border-rose-500/40" },
   ipv4: { label: "IPv4", color: "bg-amber-500/20 text-amber-200 border-amber-500/40" },
@@ -64,9 +62,9 @@ export function CyberCtiView() {
   const setActiveSection = useDeskStore((s) => s.setActiveSection);
   const selectArticle = useDeskStore((s) => s.selectArticle);
   const setOpsecState = useDeskStore((s) => s.setOpsecState);
+  const tab = useDeskStore((s) => s.activeCyberTab);
+  const setTab = useDeskStore((s) => s.setActiveCyberTab);
   const qc = useQueryClient();
-
-  const [tab, setTab] = useState<CyberTab>("verify");
 
   // Filtres Radar CVE
   const [advSource, setAdvSource] = useState("all");
@@ -361,17 +359,20 @@ export function CyberCtiView() {
   };
 
   return (
-    <main className="flex-1 overflow-y-auto bg-slate-950 p-4 md:p-6">
+    <main className="flex-1 overflow-y-auto bg-transparent p-4 md:p-6">
       <div className="max-w-7xl mx-auto space-y-5">
-        {/* En-tête Pack Cyber SDAT V7 */}
-        <div className="flex flex-wrap items-center justify-between gap-3">
+        {/* En-tête Institutionnel Cellule Cyber & SOCMINT SDAT V9.5 */}
+        <div className="ov-surface rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h1 className="text-lg font-extrabold text-white flex items-center gap-2">
+            <div className="text-[10px] font-extrabold uppercase tracking-[0.14em] text-sky-400">
+              Cellule Cyber &amp; Renseignement Numérique · SDAT
+            </div>
+            <h1 className="text-lg font-extrabold text-white flex items-center gap-2 mt-0.5">
               <ShieldAlert className="h-5 w-5 text-cyan-400" aria-hidden="true" />
-              Cellule Cyber &amp; OSINT XXL — SDAT (V8.1)
+              Console Cyber, SOCMINT &amp; Forensique — V9.5
             </h1>
             <p className="text-xs text-slate-400 mt-0.5">
-              Plateforme souveraine 100 % CPU : Capture Vidéo HD probatoire, Pivot &amp; Dorks, Sanctions ONU offline, Enrichisseur IOC (STIX/MISP), Radar CVE/Ransomware, Forensique EXIF/PDF/Office &amp; OPSEC.
+              Suite souveraine 100 % CPU : SOCMINT &amp; Pages Facebook (coffre médias SHA-256 + Identity Drift), Anti-Avatar YuNet/FFT/C2PA, Vérif Image/Vidéo, Sanctions ONU offline, Radar CVE &amp; OPSEC.
             </p>
           </div>
           {summary && (
@@ -396,13 +397,13 @@ export function CyberCtiView() {
           )}
         </div>
 
-        {/* Bandeau KPI synthétique */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+        {/* Bandeau KPI synthétique avec indicateurs numériques tabulaires */}
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 ov-tabular">
           <button
             type="button"
             onClick={() => setTab("videos")}
-            className={`text-left rounded-xl border p-3 transition-colors ${
-              tab === "videos" ? "border-cyan-500/60 bg-cyan-950/25" : "border-slate-800 bg-slate-900/70 hover:border-slate-700"
+            className={`text-left rounded-xl border border-t-2 p-3 transition-all ${
+              tab === "videos" ? "border-cyan-500/60 border-t-cyan-400 bg-cyan-950/25" : "ov-card border-t-sky-500/50"
             }`}
           >
             <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Vidéos HD</div>
@@ -415,8 +416,8 @@ export function CyberCtiView() {
           <button
             type="button"
             onClick={() => setTab("radar")}
-            className={`text-left rounded-xl border p-3 transition-colors ${
-              tab === "radar" ? "border-cyan-500/60 bg-cyan-950/25" : "border-slate-800 bg-slate-900/70 hover:border-slate-700"
+            className={`text-left rounded-xl border border-t-2 p-3 transition-all ${
+              tab === "radar" ? "border-cyan-500/60 border-t-rose-400 bg-cyan-950/25" : "ov-card border-t-rose-500/50"
             }`}
           >
             <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">CVE / Ransomware</div>
@@ -429,8 +430,8 @@ export function CyberCtiView() {
           <button
             type="button"
             onClick={() => setTab("iocs")}
-            className={`text-left rounded-xl border p-3 transition-colors ${
-              tab === "iocs" ? "border-cyan-500/60 bg-cyan-950/25" : "border-slate-800 bg-slate-900/70 hover:border-slate-700"
+            className={`text-left rounded-xl border border-t-2 p-3 transition-all ${
+              tab === "iocs" ? "border-cyan-500/60 border-t-cyan-400 bg-cyan-950/25" : "ov-card border-t-cyan-500/50"
             }`}
           >
             <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">IOC Défangés</div>
@@ -443,22 +444,22 @@ export function CyberCtiView() {
           <button
             type="button"
             onClick={() => setTab("sanctions")}
-            className={`text-left rounded-xl border p-3 transition-colors ${
-              tab === "sanctions" ? "border-cyan-500/60 bg-cyan-950/25" : "border-slate-800 bg-slate-900/70 hover:border-slate-700"
+            className={`text-left rounded-xl border border-t-2 p-3 transition-all ${
+              tab === "sanctions" ? "border-cyan-500/60 border-t-amber-400 bg-cyan-950/25" : "ov-card border-t-amber-500/50"
             }`}
           >
             <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Sanctions ONU</div>
             <div className="mt-1 flex items-baseline gap-2">
               <span className="text-xl font-extrabold text-white">{summary?.sanctions_total ?? 0}</span>
-              <span className="text-[11px] text-rose-300">Offline</span>
+              <span className="text-[11px] text-amber-300">Offline</span>
             </div>
           </button>
 
           <button
             type="button"
             onClick={() => setTab("surface")}
-            className={`text-left rounded-xl border p-3 transition-colors ${
-              tab === "surface" ? "border-cyan-500/60 bg-cyan-950/25" : "border-slate-800 bg-slate-900/70 hover:border-slate-700"
+            className={`text-left rounded-xl border border-t-2 p-3 transition-all ${
+              tab === "surface" ? "border-cyan-500/60 border-t-orange-400 bg-cyan-950/25" : "ov-card border-t-orange-500/50"
             }`}
           >
             <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Surface .dj</div>
@@ -471,8 +472,8 @@ export function CyberCtiView() {
           <button
             type="button"
             onClick={() => setTab("evidence")}
-            className={`text-left rounded-xl border p-3 transition-colors ${
-              tab === "evidence" ? "border-cyan-500/60 bg-cyan-950/25" : "border-slate-800 bg-slate-900/70 hover:border-slate-700"
+            className={`text-left rounded-xl border border-t-2 p-3 transition-all ${
+              tab === "evidence" ? "border-cyan-500/60 border-t-emerald-400 bg-cyan-950/25" : "ov-card border-t-emerald-500/50"
             }`}
           >
             <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Preuves Scellées</div>
@@ -483,36 +484,71 @@ export function CyberCtiView() {
           </button>
         </div>
 
-        {/* Barre de sous-onglets */}
-        <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-800 pb-2.5">
-          {(
-            [
-              { id: "verify", label: "Vérif Image / Vidéo", icon: ScanSearch },
-              { id: "socmint", label: "SOCMINT & Anti-Avatar", icon: UserSearch },
-              { id: "videos", label: "Capture Vidéo HD", icon: Film },
-              { id: "pivot", label: "Pivot & Dorks OSINT", icon: Compass },
-              { id: "sanctions", label: "Sanctions ONU", icon: Scale },
-              { id: "radar", label: "Radar CVE & Ransomware", icon: Bug },
-              { id: "iocs", label: "IOC & Corrélation", icon: Terminal },
-              { id: "surface", label: "Surface .dj & Phishing", icon: GlobeLock },
-              { id: "evidence", label: "Preuves & Forensique", icon: FileSearch },
-              { id: "opsec", label: "OPSEC & Audit SHA-256", icon: Shield },
-            ] as const
-          ).map(({ id, label, icon: Icon }) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => setTab(id)}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
-                tab === id
-                  ? "bg-cyan-500/20 text-cyan-200 border border-cyan-500/40"
-                  : "text-slate-300 hover:bg-slate-800/80 border border-transparent"
-              }`}
-            >
-              <Icon className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{label}</span>
-            </button>
-          ))}
+        {/* Navigation ateliers regroupée par 2 domaines opérationnels */}
+        <div className="ov-surface rounded-xl p-2.5 grid grid-cols-1 xl:grid-cols-2 gap-2.5">
+          <div className="space-y-1.5">
+            <div className="px-1 text-[9.5px] font-extrabold uppercase tracking-[0.14em] text-sky-400/90">
+              OSINT · Médias · SOCMINT
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { id: "verify", label: "Vérif Image / Vidéo", icon: ScanSearch },
+                  { id: "socmint", label: "SOCMINT & Anti-Avatar", icon: UserSearch },
+                  { id: "videos", label: "Capture Vidéo HD", icon: Film },
+                  { id: "pivot", label: "Pivot & Dorks", icon: Compass },
+                  { id: "sanctions", label: "Sanctions ONU", icon: Scale },
+                ] as const
+              ).map(({ id, label, icon: Icon }) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setTab(id)}
+                  aria-pressed={tab === id}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                    tab === id
+                      ? "bg-sky-500/20 text-sky-100 border border-sky-400/50"
+                      : "text-slate-300 hover:bg-slate-800/80 hover:text-white border border-transparent"
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>{label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="space-y-1.5 xl:border-l xl:border-slate-800/90 xl:pl-3">
+            <div className="px-1 text-[9.5px] font-extrabold uppercase tracking-[0.14em] text-cyan-400/90">
+              CTI · Forensique · Gouvernance OPSEC
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { id: "radar", label: "Radar CVE", icon: Bug },
+                  { id: "iocs", label: "IOC & Corrélation", icon: Terminal },
+                  { id: "surface", label: "Surface .dj", icon: GlobeLock },
+                  { id: "evidence", label: "Preuves & EXIF", icon: FileSearch },
+                  { id: "opsec", label: "OPSEC & Audit", icon: Shield },
+                ] as const
+              ).map(({ id, label, icon: Icon }) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setTab(id)}
+                  aria-pressed={tab === id}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                    tab === id
+                      ? "bg-cyan-500/20 text-cyan-100 border border-cyan-400/50"
+                      : "text-slate-300 hover:bg-slate-800/80 hover:text-white border border-transparent"
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>{label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
         </div>
 
         {tab === "verify" && <MediaVerifyPanel />}

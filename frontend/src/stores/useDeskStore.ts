@@ -1,8 +1,21 @@
 import { create } from "zustand";
 
 export type AppSection = "desk" | "map" | "cases" | "cyber" | "sitrep" | "entities" | "bulletin" | "sources" | "rules" | "ai";
+export type CyberTab = "verify" | "socmint" | "videos" | "pivot" | "sanctions" | "radar" | "iocs" | "surface" | "evidence" | "opsec";
 export type LayoutMode = "cards" | "magazine" | "list";
+export type DensityMode = "comfortable" | "compact";
 export type AnalystRole = "analyst" | "chief";
+
+function loadStoredDensity(): DensityMode {
+  if (typeof window === "undefined") return "comfortable";
+  try {
+    return window.localStorage.getItem("openveille_sdat_density") === "compact" ? "compact" : "comfortable";
+  } catch {
+    return "comfortable";
+  }
+}
+
+const INITIAL_DENSITY = loadStoredDensity();
 
 function loadStoredActorName(): string {
   if (typeof window === "undefined") return "Analyste SDAT";
@@ -70,13 +83,16 @@ const DEFAULT_FILTERS: DeskFilters = {
 
 interface DeskState {
   activeSection: AppSection;
+  activeCyberTab: CyberTab;
   filters: DeskFilters;
   layout: LayoutMode;
+  density: DensityMode;
   sidebarOpen: boolean;
   expandedFolders: number[];
   selectedArticleId: number | null;
   readerFullscreen: boolean;
   showShortcutsModal: boolean;
+  showCommandPalette: boolean;
   activeEntityDossier: string | null;
   toasts: ToastMessage[];
   autoTranslateEnabled: boolean;
@@ -91,16 +107,20 @@ interface DeskState {
   setOpsecState: (sovereignStrictMode: boolean, mediaProxyEnabled: boolean) => void;
 
   setActiveSection: (section: AppSection) => void;
+  setActiveCyberTab: (tab: CyberTab) => void;
   setFilter: <K extends keyof DeskFilters>(key: K, value: DeskFilters[K]) => void;
   patchFilters: (patch: Partial<DeskFilters>) => void;
   resetAllFilters: (keepPeriod?: boolean) => void;
   setLayout: (layout: LayoutMode) => void;
+  setDensity: (density: DensityMode) => void;
+  toggleDensity: () => void;
   toggleSidebar: () => void;
   setSidebarOpen: (open: boolean) => void;
   toggleFolderExpanded: (folderId: number) => void;
   selectArticle: (id: number | null) => void;
   setReaderFullscreen: (fs: boolean) => void;
   setShowShortcutsModal: (open: boolean) => void;
+  setShowCommandPalette: (open: boolean) => void;
   openEntityDossier: (canonicalName: string | null) => void;
   setAutoTranslateEnabled: (enabled: boolean) => void;
   toggleArticleOriginal: (articleId: number) => void;
@@ -111,13 +131,16 @@ interface DeskState {
 
 export const useDeskStore = create<DeskState>((set) => ({
   activeSection: "desk",
+  activeCyberTab: "verify",
   filters: { ...DEFAULT_FILTERS },
   layout: "cards",
+  density: INITIAL_DENSITY,
   sidebarOpen: true,
   expandedFolders: [],
   selectedArticleId: null,
   readerFullscreen: false,
   showShortcutsModal: false,
+  showCommandPalette: false,
   activeEntityDossier: null,
   toasts: [],
   autoTranslateEnabled: true,
@@ -157,6 +180,7 @@ export const useDeskStore = create<DeskState>((set) => ({
     }),
 
   setActiveSection: (activeSection) => set({ activeSection }),
+  setActiveCyberTab: (activeCyberTab) => set({ activeCyberTab }),
 
   setFilter: (key, value) =>
     set((state) => ({
@@ -177,6 +201,28 @@ export const useDeskStore = create<DeskState>((set) => ({
     })),
 
   setLayout: (layout) => set({ layout }),
+  setDensity: (density) => {
+    if (typeof window !== "undefined") {
+      try {
+        window.localStorage.setItem("openveille_sdat_density", density);
+      } catch {
+        // ignore storage errors
+      }
+    }
+    set({ density });
+  },
+  toggleDensity: () =>
+    set((state) => {
+      const next: DensityMode = state.density === "compact" ? "comfortable" : "compact";
+      if (typeof window !== "undefined") {
+        try {
+          window.localStorage.setItem("openveille_sdat_density", next);
+        } catch {
+          // ignore storage errors
+        }
+      }
+      return { density: next };
+    }),
   toggleSidebar: () => set((s) => ({ sidebarOpen: !s.sidebarOpen })),
   setSidebarOpen: (sidebarOpen) => set({ sidebarOpen }),
 
@@ -198,6 +244,7 @@ export const useDeskStore = create<DeskState>((set) => ({
 
   setReaderFullscreen: (readerFullscreen) => set({ readerFullscreen }),
   setShowShortcutsModal: (showShortcutsModal) => set({ showShortcutsModal }),
+  setShowCommandPalette: (showCommandPalette) => set({ showCommandPalette }),
   openEntityDossier: (activeEntityDossier) => set({ activeEntityDossier }),
 
   setAutoTranslateEnabled: (autoTranslateEnabled) => set({ autoTranslateEnabled }),
