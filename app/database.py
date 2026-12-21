@@ -22,7 +22,7 @@ from app.core.security import normalize_nato_score, sanitize_hex_color
 
 logger = logging.getLogger("openveille.db")
 
-SCHEMA_VERSION = 15
+SCHEMA_VERSION = 16
 _AUDIT_LOG_LOCK = threading.Lock()
 
 # Aliases de rétrocompatibilité évalués au chargement (les fonctions lisent get_settings() à chaud)
@@ -903,7 +903,7 @@ def _create_base_schema(cursor: sqlite3.Cursor) -> None:
     """)
 
 
-    # V9.4 : Suivi passif de Pages Publiques Facebook (SOCMINT continu sans login ni clé API)
+    # V9.4 -> V9.5 : Suivi passif de Pages Publiques Facebook + Coffre Médias Local + Identity Drift & Suppressions
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS facebook_watched_pages (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -911,8 +911,13 @@ def _create_base_schema(cursor: sqlite3.Cursor) -> None:
             page_url TEXT NOT NULL,
             display_name TEXT NOT NULL DEFAULT '',
             followers_label TEXT DEFAULT '',
+            followers_count INTEGER NULL,
             bio TEXT DEFAULT '',
+            bio_clean TEXT DEFAULT '',
             avatar_url TEXT DEFAULT '',
+            avatar_local_path TEXT DEFAULT '',
+            avatar_sha256 TEXT DEFAULT '',
+            avatar_dhash TEXT DEFAULT '',
             category TEXT DEFAULT 'Veille SOCMINT',
             rss_url TEXT DEFAULT '',
             sync_to_desk INTEGER DEFAULT 1,
@@ -920,7 +925,10 @@ def _create_base_schema(cursor: sqlite3.Cursor) -> None:
             last_polled_at TEXT NULL,
             last_status TEXT DEFAULT 'pending',
             last_error TEXT DEFAULT '',
+            consecutive_failures INTEGER DEFAULT 0,
             posts_count INTEGER DEFAULT 0,
+            drift_events_count INTEGER DEFAULT 0,
+            deleted_posts_count INTEGER DEFAULT 0,
             created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now'))
         );
     """)
@@ -933,16 +941,75 @@ def _create_base_schema(cursor: sqlite3.Cursor) -> None:
             post_url TEXT NOT NULL DEFAULT '',
             author_name TEXT DEFAULT '',
             text_content TEXT NOT NULL DEFAULT '',
+            original_text_content TEXT NOT NULL DEFAULT '',
             published_at TEXT NOT NULL,
             reactions_count INTEGER DEFAULT 0,
             comments_count INTEGER DEFAULT 0,
             shares_count INTEGER DEFAULT 0,
             images_json TEXT NOT NULL DEFAULT '[]',
+            local_images_json TEXT NOT NULL DEFAULT '[]',
             hashtags_json TEXT NOT NULL DEFAULT '[]',
             mentions_json TEXT NOT NULL DEFAULT '[]',
             phones_json TEXT NOT NULL DEFAULT '[]',
             iocs_json TEXT NOT NULL DEFAULT '[]',
             source_method TEXT DEFAULT 'public_ssr',
+            is_deleted INTEGER DEFAULT 0,
+            deleted_detected_at TEXT NULL,
+            deletion_reason TEXT DEFAULT '',
+            last_seen_at TEXT NULL,
+            missing_polls INTEGER DEFAULT 0,
+            is_edited INTEGER DEFAULT 0,
+            edit_count INTEGER DEFAULT 0,
+            edited_detected_at TEXT NULL,
+            captured_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now'))
+        );
+    """)
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS facebook_media_vault (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            sha256 TEXT NOT NULL UNIQUE,
+            local_path TEXT NOT NULL,
+            dhash_hex TEXT NOT NULL DEFAULT '',
+            phash_hex TEXT NOT NULL DEFAULT '',
+            center_dhash_hex TEXT NOT NULL DEFAULT '',
+            width INTEGER DEFAULT 0,
+            height INTEGER DEFAULT 0,
+            byte_size INTEGER DEFAULT 0,
+            mime_type TEXT DEFAULT 'image/jpeg',
+            original_url TEXT DEFAULT '',
+            first_seen_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now'))
+        );
+    """)
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS facebook_page_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            page_id INTEGER NOT NULL REFERENCES facebook_watched_pages(id) ON DELETE CASCADE,
+            event_type TEXT NOT NULL,
+            severity TEXT NOT NULL DEFAULT 'medium',
+            title TEXT NOT NULL,
+            old_value TEXT DEFAULT '',
+            new_value TEXT DEFAULT '',
+            post_id INTEGER NULL REFERENCES facebook_page_posts(id) ON DELETE SET NULL,
+            meta_json TEXT NOT NULL DEFAULT '{}',
+            acknowledged INTEGER DEFAULT 0,
+            detected_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now'))
+        );
+    """)
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS facebook_page_snapshots (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            page_id INTEGER NOT NULL REFERENCES facebook_watched_pages(id) ON DELETE CASCADE,
+            display_name TEXT DEFAULT '',
+            followers_label TEXT DEFAULT '',
+            followers_count INTEGER NULL,
+            bio_clean TEXT DEFAULT '',
+            avatar_sha256 TEXT DEFAULT '',
+            avatar_local_path TEXT DEFAULT '',
+            posts_count INTEGER DEFAULT 0,
+            status TEXT DEFAULT 'ok',
             captured_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now'))
         );
     """)
@@ -1056,6 +1123,30 @@ def _ensure_columns_for_legacy_dbs(cursor: sqlite3.Cursor) -> None:
         ("seal_id", "INTEGER NULL REFERENCES evidence_seals(id) ON DELETE SET NULL"),
     ])
 
+    _add_missing("facebook_watched_pages", [
+        ("followers_count", "INTEGER NULL"),
+        ("bio_clean", "TEXT DEFAULT ''"),
+        ("avatar_local_path", "TEXT DEFAULT ''"),
+        ("avatar_sha256", "TEXT DEFAULT ''"),
+        ("avatar_dhash", "TEXT DEFAULT ''"),
+        ("consecutive_failures", "INTEGER DEFAULT 0"),
+        ("drift_events_count", "INTEGER DEFAULT 0"),
+        ("deleted_posts_count", "INTEGER DEFAULT 0"),
+    ])
+
+    _add_missing("facebook_page_posts", [
+        ("original_text_content", "TEXT NOT NULL DEFAULT ''"),
+        ("local_images_json", "TEXT NOT NULL DEFAULT '[]'"),
+        ("is_deleted", "INTEGER DEFAULT 0"),
+        ("deleted_detected_at", "TEXT NULL"),
+        ("deletion_reason", "TEXT DEFAULT ''"),
+        ("last_seen_at", "TEXT NULL"),
+        ("missing_polls", "INTEGER DEFAULT 0"),
+        ("is_edited", "INTEGER DEFAULT 0"),
+        ("edit_count", "INTEGER DEFAULT 0"),
+        ("edited_detected_at", "TEXT NULL"),
+    ])
+
 
 def _ensure_indexes(cursor: sqlite3.Cursor) -> None:
     """Crée les index optimisés V6 et supprime les index redondants avec UNIQUE/PK."""
@@ -1131,6 +1222,11 @@ def _ensure_indexes(cursor: sqlite3.Cursor) -> None:
         "CREATE INDEX IF NOT EXISTS idx_socmint_inv_phash_q3 ON socmint_investigations(phash_q3);",
         "CREATE INDEX IF NOT EXISTS idx_fb_posts_page_pub ON facebook_page_posts(page_id, published_at DESC);",
         "CREATE INDEX IF NOT EXISTS idx_fb_posts_captured ON facebook_page_posts(captured_at DESC);",
+        "CREATE INDEX IF NOT EXISTS idx_fb_posts_deleted ON facebook_page_posts(page_id, is_deleted);",
+        "CREATE INDEX IF NOT EXISTS idx_fb_vault_phash ON facebook_media_vault(phash_hex);",
+        "CREATE INDEX IF NOT EXISTS idx_fb_events_page_det ON facebook_page_events(page_id, detected_at DESC);",
+        "CREATE INDEX IF NOT EXISTS idx_fb_events_ack ON facebook_page_events(acknowledged, detected_at DESC);",
+        "CREATE INDEX IF NOT EXISTS idx_fb_snaps_page_cap ON facebook_page_snapshots(page_id, captured_at DESC);",
     ]
     for ddl in indexes:
         cursor.execute(ddl)

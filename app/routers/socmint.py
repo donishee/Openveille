@@ -26,13 +26,20 @@ from app.core.security import (
 )
 from app.services.attribution_forensics import analyze_chronobiology_sync, analyze_stylometry_sync
 from app.services.facebook_monitor import (
+    acknowledge_all_facebook_events_sync,
+    acknowledge_facebook_event_sync,
     add_and_poll_facebook_page,
+    analyze_vaulted_facebook_media,
     delete_facebook_page_sync,
+    list_facebook_events_sync,
     list_facebook_pages_sync,
     list_facebook_posts_sync,
+    list_facebook_snapshots_sync,
     poll_all_facebook_pages,
     poll_facebook_page,
     update_facebook_page_sync,
+    verify_facebook_page_deletions,
+    verify_facebook_post_status,
 )
 from app.services.socmint_engine import (
     _save_socmint_investigation_sync,
@@ -416,9 +423,99 @@ async def api_socmint_delete_facebook_page(page_id: int, request: Request) -> Di
 async def api_socmint_list_facebook_posts(
     page_id: Optional[int] = Query(default=None, ge=1),
     q: Optional[str] = Query(default=None, max_length=120),
+    deleted_only: bool = Query(default=False),
+    edited_only: bool = Query(default=False),
     limit: int = Query(default=80, ge=1, le=200),
 ) -> Dict[str, Any]:
-    return await asyncio.to_thread(list_facebook_posts_sync, page_id=page_id, q=q, limit=limit)
+    return await asyncio.to_thread(
+        list_facebook_posts_sync,
+        page_id=page_id,
+        q=q,
+        deleted_only=deleted_only,
+        edited_only=edited_only,
+        limit=limit,
+    )
+
+
+@router.post("/socmint/facebook-posts/{post_id}/check-status")
+async def api_socmint_check_facebook_post_status(post_id: int) -> Dict[str, Any]:
+    try:
+        return await verify_facebook_post_status(post_id)
+    except SSRFError as exc:
+        raise HTTPException(status_code=403, detail=safe_ssrf_detail(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=404 if "introuvable" in str(exc).lower() else 422, detail=str(exc))
+
+
+@router.post("/socmint/facebook-pages/{page_id}/check-deletions")
+async def api_socmint_check_facebook_page_deletions(
+    page_id: int,
+    limit: int = Query(default=5, ge=1, le=10),
+) -> Dict[str, Any]:
+    try:
+        return await verify_facebook_page_deletions(page_id, limit=limit)
+    except SSRFError as exc:
+        raise HTTPException(status_code=403, detail=safe_ssrf_detail(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=404 if "introuvable" in str(exc).lower() else 422, detail=str(exc))
+
+
+@router.get("/socmint/facebook-pages/{page_id}/snapshots")
+async def api_socmint_list_facebook_snapshots(
+    page_id: int,
+    limit: int = Query(default=40, ge=1, le=200),
+) -> List[Dict[str, Any]]:
+    return await asyncio.to_thread(list_facebook_snapshots_sync, page_id, limit=limit)
+
+
+@router.get("/socmint/facebook-events")
+async def api_socmint_list_facebook_events(
+    page_id: Optional[int] = Query(default=None, ge=1),
+    event_type: Optional[str] = Query(default=None, max_length=40),
+    unacknowledged_only: bool = Query(default=False),
+    limit: int = Query(default=60, ge=1, le=200),
+) -> Dict[str, Any]:
+    return await asyncio.to_thread(
+        list_facebook_events_sync,
+        page_id=page_id,
+        event_type=event_type,
+        unacknowledged_only=unacknowledged_only,
+        limit=limit,
+    )
+
+
+@router.post("/socmint/facebook-events/ack-all")
+async def api_socmint_ack_all_facebook_events(
+    page_id: Optional[int] = Query(default=None, ge=1),
+) -> Dict[str, Any]:
+    count = await asyncio.to_thread(acknowledge_all_facebook_events_sync, page_id)
+    return {"acknowledged": count}
+
+
+@router.post("/socmint/facebook-events/{event_id}/ack")
+async def api_socmint_ack_facebook_event(event_id: int) -> Dict[str, Any]:
+    updated = await asyncio.to_thread(acknowledge_facebook_event_sync, event_id)
+    if not updated:
+        raise HTTPException(status_code=404, detail="Événement Identity Drift introuvable.")
+    return updated
+
+
+@router.post("/socmint/facebook-media/{sha256}/analyze-avatar")
+async def api_socmint_analyze_vaulted_facebook_media(
+    sha256: str,
+    request: Request,
+    label: str = Query(default="Avatar Facebook sanctuarisé", max_length=120),
+) -> Dict[str, Any]:
+    actor = get_request_actor(request)
+    try:
+        return await analyze_vaulted_facebook_media(
+            sha256,
+            label=label,
+            actor=actor["actor"],
+            role=actor["role"],
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404 if "introuvable" in str(exc).lower() else 422, detail=str(exc))
 
 
 @router.get("/socmint/history")

@@ -123,6 +123,17 @@ export function SocmintAvatarPanel({
     onError: (e: Error) => pushToast(e.message, "error"),
   });
 
+  const avatarVaultMut = useMutation({
+    mutationFn: ({ sha256, label }: { sha256: string; label: string }) =>
+      api.analyzeSocmintFacebookVaultAvatar(sha256, label.trim() || "Avatar Facebook sanctuarisé"),
+    onSuccess: (res) => {
+      patchSocmint({ avatarRes: res, subTab: "avatar" });
+      refreshHistory();
+      pushToast(`Autopsie locale (coffre SHA-256) : ${res.verdict}`, res.overall_risk >= 55 ? "warning" : "success");
+    },
+    onError: (e: Error) => pushToast(e.message, "error"),
+  });
+
   const avatarFileMut = useMutation({
     mutationFn: (file: File) => {
       const fd = new FormData();
@@ -822,11 +833,15 @@ export function SocmintAvatarPanel({
           {/* ATELIER 5 : CHRONOBIOLOGIE 24h × 7j & FUSEAU RÉEL */}
           {subTab === "chrono" && <ChronobiologySubpanel onSaved={refreshHistory} />}
 
-          {/* ATELIER 6 : SUIVI DE PAGES PUBLIQUES FACEBOOK (SOCMINT CONTINU) */}
+          {/* ATELIER 6 : SUIVI DE PAGES PUBLIQUES FACEBOOK (SOCMINT CONTINU + COFFRE MÉDIAS + IDENTITY DRIFT) */}
           {subTab === "facebook" && (
             <FacebookPagesSubpanel
               onPivotUsername={pivotUsername}
               onPivotAvatarUrl={pivotAvatar}
+              onPivotVaultedAvatar={(sha256, label) => {
+                patchSocmint({ avatarLabel: label, subTab: "avatar" });
+                avatarVaultMut.mutate({ sha256, label });
+              }}
               onSendImageToVerify={(imgUrl) => sendAvatarToVerifyMut.mutate(imgUrl)}
               onSendTextToStylometry={(txt, label) => applyStyloPrefill(txt, label)}
               onSendTextToThread={(txt, plat) => applyThreadPrefill(txt, plat)}

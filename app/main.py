@@ -268,7 +268,7 @@ async def lifespan(app: FastAPI):
             **job_defaults,
         )
         scheduler.start()
-        logger.info("Ordonnanceur APScheduler OpenVeille V9.4 démarré (14 tâches async vérifiées).")
+        logger.info("Ordonnanceur APScheduler OpenVeille V9.5 démarré (14 tâches async vérifiées).")
         _track_task(asyncio.to_thread(backfill_geolocations, 1500))
 
         # Amorçage initial uniquement si la base est vide

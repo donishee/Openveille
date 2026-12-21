@@ -1803,14 +1803,32 @@ export interface SocmintDorksResponse {
   dorks: Array<{ platform: string; query: string; url: string }>;
 }
 
+export interface FacebookVaultedImage {
+  url: string;
+  local_path: string;
+  sha256: string;
+  dhash: string;
+  phash: string;
+  center_dhash?: string;
+  width: number;
+  height: number;
+  byte_size: number;
+  vaulted_at?: string;
+}
+
 export interface FacebookWatchedPage {
   id: number;
   page_handle: string;
   page_url: string;
   display_name: string;
   followers_label: string;
+  followers_count?: number | null;
   bio: string;
+  bio_clean?: string;
   avatar_url: string;
+  avatar_local_path?: string;
+  avatar_sha256?: string;
+  avatar_dhash?: string;
   category: string;
   rss_url: string;
   sync_to_desk: number;
@@ -1818,7 +1836,10 @@ export interface FacebookWatchedPage {
   last_polled_at?: string | null;
   last_status: string;
   last_error: string;
+  consecutive_failures?: number;
   posts_count: number;
+  drift_events_count?: number;
+  deleted_posts_count?: number;
   created_at: string;
 }
 
@@ -1829,20 +1850,32 @@ export interface FacebookPagePost {
   post_url: string;
   author_name: string;
   text_content: string;
+  original_text_content?: string;
   published_at: string;
   reactions_count: number;
   comments_count: number;
   shares_count: number;
   images: string[];
+  local_images: FacebookVaultedImage[];
   hashtags: string[];
   mentions: string[];
   phones: string[];
   iocs: Array<{ ioc_type: string; value_defanged: string }>;
   source_method: string;
+  is_deleted?: number;
+  deleted_detected_at?: string | null;
+  deletion_reason?: string;
+  last_seen_at?: string | null;
+  missing_polls?: number;
+  is_edited?: number;
+  edit_count?: number;
+  edited_detected_at?: string | null;
   captured_at: string;
   page_handle?: string;
   page_display_name?: string;
   page_avatar_url?: string;
+  page_avatar_local_path?: string;
+  page_avatar_sha256?: string;
   page_home_url?: string;
 }
 
@@ -1851,6 +1884,7 @@ export interface FacebookPollResult {
   new_posts: number;
   updated_posts: number;
   total_posts: number;
+  drift_events_created?: number;
   status: string;
   error: string;
 }
@@ -1858,6 +1892,75 @@ export interface FacebookPollResult {
 export interface FacebookPostsFeedResponse {
   posts_count: number;
   posts: FacebookPagePost[];
+  stats?: {
+    vaulted_media_count: number;
+    deleted_posts_count: number;
+    edited_posts_count: number;
+    unacknowledged_events_count: number;
+  };
   stylometry_corpus_sample: string;
   chronobiology: ChronobiologyResponse | null;
+}
+
+export interface FacebookPageEvent {
+  id: number;
+  page_id: number;
+  event_type:
+    | "name_changed"
+    | "avatar_changed"
+    | "bio_changed"
+    | "followers_spike"
+    | "post_deleted"
+    | "post_restored"
+    | "post_edited"
+    | "page_unavailable"
+    | "page_restored"
+    | string;
+  severity: "high" | "medium" | "low" | string;
+  title: string;
+  old_value: string;
+  new_value: string;
+  post_id?: number | null;
+  meta: Record<string, unknown>;
+  acknowledged: number;
+  detected_at: string;
+  page_handle?: string;
+  page_display_name?: string;
+  page_avatar_local_path?: string;
+  page_avatar_url?: string;
+}
+
+export interface FacebookEventsResponse {
+  events_count: number;
+  unacknowledged_count: number;
+  events: FacebookPageEvent[];
+}
+
+export interface FacebookPageSnapshot {
+  id: number;
+  page_id: number;
+  display_name: string;
+  followers_label: string;
+  followers_count?: number | null;
+  bio_clean: string;
+  avatar_sha256: string;
+  avatar_local_path: string;
+  posts_count: number;
+  status: string;
+  captured_at: string;
+}
+
+export interface FacebookPostStatusCheck {
+  post_id: number;
+  verdict: "deleted" | "online" | "inconclusive" | string;
+  reason: string;
+  is_deleted: boolean;
+  event_created?: boolean;
+}
+
+export interface FacebookPageDeletionCheckResponse {
+  page_id: number;
+  checked: number;
+  deleted_found: number;
+  results: FacebookPostStatusCheck[];
 }

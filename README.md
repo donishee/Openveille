@@ -1,15 +1,15 @@
-# OpenVeille V9.4 — Centre SOCMINT, Pages Facebook, Anti-Avatar, Labo Média & Cyber SDAT
+# OpenVeille V9.5 — Centre SOCMINT, Pages Facebook (Coffre Médias & Identity Drift), Anti-Avatar & Cyber SDAT
 
-> Plateforme souveraine 100 % CPU de veille stratégique, OSINT multilingue, Cyber Threat Intelligence (CTI), forensique probatoire, suivi passif de pages publiques Facebook & Telegram, démasquage d'avatars et production de Revues de Presse SDAT — Djibouti, Corne de l'Afrique, Mer Rouge & Péninsule Arabique.
+> Plateforme souveraine 100 % CPU de veille stratégique, OSINT multilingue, Cyber Threat Intelligence (CTI), forensique probatoire, suivi passif de pages publiques Facebook (sanctuarisation locale SHA-256 anti-expiration `oe=`, détection d'Identity Drift, éditions et suppressions de publications) & Telegram, démasquage d'avatars et production de Revues de Presse SDAT — Djibouti, Corne de l'Afrique, Mer Rouge & Péninsule Arabique.
 
 ---
 
 ## Démarrage rapide — Tour Windows avec Docker Desktop (Recommandé, 0 config)
 
-Aucune installation de Python ni de Node.js requise sur Windows : Docker construit et démarre toute la plateforme V9.4 (Backend + Interface React + FFmpeg/ffprobe + OCR AR/FR/EN + YuNet ONNX + SOCMINT/Anti-Avatar/Pages Facebook + Persistance `./data` et `./backups`) en **une seule commande**, sans aucune clé API obligatoire.
+Aucune installation de Python ni de Node.js requise sur Windows : Docker construit et démarre toute la plateforme V9.5 (Backend + Interface React + FFmpeg/ffprobe + OCR AR/FR/EN + YuNet ONNX + SOCMINT/Anti-Avatar/Pages Facebook V9.5 + Persistance `./data` et `./backups`) en **une seule commande**, sans aucune clé API obligatoire.
 
 ```bash
-# 1. Récupérer le projet (branche active V9.4)
+# 1. Récupérer le projet (branche active V9.5)
 git clone -b feature/openveille-v6 https://github.com/donishee/Openveille.git
 cd Openveille
 

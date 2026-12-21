@@ -65,7 +65,12 @@ import type {
   AvatarForensicsResponse,
   ChronobiologyResponse,
   CibCampaignsResponse,
+  FacebookEventsResponse,
+  FacebookPageDeletionCheckResponse,
+  FacebookPageEvent,
+  FacebookPageSnapshot,
   FacebookPollResult,
+  FacebookPostStatusCheck,
   FacebookPostsFeedResponse,
   FacebookWatchedPage,
   SocialProfileUrlResponse,
@@ -957,10 +962,13 @@ export const api = {
       timeoutMs: 45_000,
     }),
   pollAllSocmintFacebookPages: () =>
-    apiFetch<{ polled: number; new_posts: number; skipped_sovereign: boolean }>("/api/socmint/facebook-pages/poll-all", {
-      method: "POST",
-      timeoutMs: 90_000,
-    }),
+    apiFetch<{ polled: number; new_posts: number; drift_events?: number; skipped_sovereign: boolean }>(
+      "/api/socmint/facebook-pages/poll-all",
+      {
+        method: "POST",
+        timeoutMs: 90_000,
+      }
+    ),
   updateSocmintFacebookPage: (
     pageId: number,
     payload: { is_active?: boolean; sync_to_desk?: boolean; rss_url?: string; category?: string }
@@ -973,6 +981,52 @@ export const api = {
     apiFetch<{ deleted: boolean; id: number }>(`/api/socmint/facebook-pages/${pageId}`, {
       method: "DELETE",
     }),
-  listSocmintFacebookPosts: (params: { page_id?: number | null; q?: string; limit?: number } = {}) =>
-    apiFetch<FacebookPostsFeedResponse>(`/api/socmint/facebook-posts${buildQuery(params)}`),
+  listSocmintFacebookPosts: (
+    params: {
+      page_id?: number | null;
+      q?: string;
+      deleted_only?: boolean;
+      edited_only?: boolean;
+      limit?: number;
+    } = {}
+  ) => apiFetch<FacebookPostsFeedResponse>(`/api/socmint/facebook-posts${buildQuery(params)}`),
+  checkSocmintFacebookPostStatus: (postId: number) =>
+    apiFetch<FacebookPostStatusCheck>(`/api/socmint/facebook-posts/${postId}/check-status`, {
+      method: "POST",
+      timeoutMs: 30_000,
+    }),
+  checkSocmintFacebookPageDeletions: (pageId: number, limit = 5) =>
+    apiFetch<FacebookPageDeletionCheckResponse>(
+      `/api/socmint/facebook-pages/${pageId}/check-deletions${buildQuery({ limit })}`,
+      {
+        method: "POST",
+        timeoutMs: 60_000,
+      }
+    ),
+  listSocmintFacebookSnapshots: (pageId: number, limit = 40) =>
+    apiFetch<FacebookPageSnapshot[]>(
+      `/api/socmint/facebook-pages/${pageId}/snapshots${buildQuery({ limit })}`
+    ),
+  listSocmintFacebookEvents: (
+    params: {
+      page_id?: number | null;
+      event_type?: string;
+      unacknowledged_only?: boolean;
+      limit?: number;
+    } = {}
+  ) => apiFetch<FacebookEventsResponse>(`/api/socmint/facebook-events${buildQuery(params)}`),
+  ackSocmintFacebookEvent: (eventId: number) =>
+    apiFetch<FacebookPageEvent>(`/api/socmint/facebook-events/${eventId}/ack`, {
+      method: "POST",
+    }),
+  ackAllSocmintFacebookEvents: (pageId?: number | null) =>
+    apiFetch<{ acknowledged: number }>(
+      `/api/socmint/facebook-events/ack-all${buildQuery({ page_id: pageId })}`,
+      { method: "POST" }
+    ),
+  analyzeSocmintFacebookVaultAvatar: (sha256: string, label = "Avatar Facebook sanctuarisé") =>
+    apiFetch<AvatarForensicsResponse>(
+      `/api/socmint/facebook-media/${encodeURIComponent(sha256)}/analyze-avatar${buildQuery({ label })}`,
+      { method: "POST", timeoutMs: 45_000 }
+    ),
 };
