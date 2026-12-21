@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertTriangle,
   CheckCheck,
   Columns2,
   FileText,
@@ -24,7 +25,6 @@ const ENGINE_KEYS = ["gdelt", "telegram", "facebook", "youtube", "audio_transcri
 export function FeedStream() {
   const filters = useDeskStore((s) => s.filters);
   const setFilter = useDeskStore((s) => s.setFilter);
-  const patchFilters = useDeskStore((s) => s.patchFilters);
   const resetAllFilters = useDeskStore((s) => s.resetAllFilters);
   const layout = useDeskStore((s) => s.layout);
   const setLayout = useDeskStore((s) => s.setLayout);
@@ -232,96 +232,21 @@ export function FeedStream() {
   const isCompact = density === "compact";
   const gridClass =
     layout === "list"
-      ? `flex flex-col ${isCompact ? "gap-1.5" : "gap-2"}`
+      ? `flex flex-col ${isCompact ? "gap-1" : "gap-1.5"}`
       : layout === "magazine"
-        ? `grid grid-cols-1 lg:grid-cols-2 ${isCompact ? "gap-2.5" : "gap-3.5"}`
+        ? `grid grid-cols-1 lg:grid-cols-2 ${isCompact ? "gap-2.5" : "gap-3"}`
         : selectedArticleId
           ? `grid grid-cols-1 xl:grid-cols-2 ${isCompact ? "gap-2.5" : "gap-3"}`
           : `grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 ${isCompact ? "gap-2.5" : "gap-3.5"}`;
 
   return (
-    <main className="flex-1 min-w-0 flex flex-col overflow-hidden bg-transparent">
-      {/* Bandeau synthétique KPI tactique (cliquable pour filtrage rapide) */}
-      <div className="hidden sm:grid grid-cols-4 gap-2 border-b border-slate-800/80 bg-[#080f1f]/90 px-4 py-2">
-        <button
-          type="button"
-          onClick={() => {
-            resetAllFilters(false);
-            patchFilters({ period: "24h" });
-          }}
-          className="rounded-lg border border-slate-800/90 bg-[#0d1629] px-3 py-1.5 text-left hover:border-sky-500/40 transition-colors"
-        >
-          <div className="text-[9.5px] font-extrabold uppercase tracking-[0.1em] text-slate-400">Flux 24 heures</div>
-          <div className="mt-0.5 flex items-baseline justify-between">
-            <span className="ov-tabular text-sm font-extrabold text-white">{stats?.articles_24h ?? 0}</span>
-            <span className="text-[10px] text-sky-400 font-semibold">dépêches</span>
-          </div>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => {
-            resetAllFilters(true);
-            patchFilters({ unreadOnly: true });
-          }}
-          className={`rounded-lg border px-3 py-1.5 text-left transition-colors ${
-            filters.unreadOnly
-              ? "border-sky-500/60 bg-sky-950/35"
-              : "border-slate-800/90 bg-[#0d1629] hover:border-sky-500/40"
-          }`}
-        >
-          <div className="text-[9.5px] font-extrabold uppercase tracking-[0.1em] text-slate-400">À traiter (Non lus)</div>
-          <div className="mt-0.5 flex items-baseline justify-between">
-            <span className="ov-tabular text-sm font-extrabold text-sky-200">{stats?.unread_count ?? 0}</span>
-            <span className="text-[10px] text-slate-400">triage</span>
-          </div>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => {
-            resetAllFilters(true);
-            patchFilters({ corroboratedOnly: true });
-          }}
-          className={`rounded-lg border px-3 py-1.5 text-left transition-colors ${
-            filters.corroboratedOnly
-              ? "border-emerald-500/60 bg-emerald-950/35"
-              : "border-slate-800/90 bg-[#0d1629] hover:border-emerald-500/40"
-          }`}
-        >
-          <div className="text-[9.5px] font-extrabold uppercase tracking-[0.1em] text-slate-400">Corroborés ≥ 2 src</div>
-          <div className="mt-0.5 flex items-baseline justify-between">
-            <span className="ov-tabular text-sm font-extrabold text-emerald-300">Recoupés</span>
-            <span className="text-[10px] text-emerald-400/90 font-semibold">fiabilité</span>
-          </div>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => {
-            resetAllFilters(false);
-            patchFilters({ bookmarkedOnly: true, period: "all" });
-          }}
-          className={`rounded-lg border px-3 py-1.5 text-left transition-colors ${
-            filters.bookmarkedOnly
-              ? "border-amber-500/60 bg-amber-950/35"
-              : "border-slate-800/90 bg-[#0d1629] hover:border-amber-500/40"
-          }`}
-        >
-          <div className="text-[9.5px] font-extrabold uppercase tracking-[0.1em] text-slate-400">Sélection Revue SDAT</div>
-          <div className="mt-0.5 flex items-baseline justify-between">
-            <span className="ov-tabular text-sm font-extrabold text-amber-300">{stats?.bookmarked_count ?? 0}</span>
-            <span className="text-[10px] text-amber-400/90 font-semibold">retenues ⭐</span>
-          </div>
-        </button>
-      </div>
-
-      {/* Barre d'état & outils de triage */}
-      <div className="border-b border-slate-800/80 bg-[#09101f]/80 px-4 py-2 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <h1 className="text-sm font-extrabold tracking-tight text-slate-100 truncate">{feedTitle}</h1>
-          <span className="ov-tabular rounded-full border border-slate-700/80 bg-[#0d1629] px-2 py-0.5 text-[11px] font-bold text-slate-200 shrink-0">
-            {totalCount} dépêche{totalCount > 1 ? "s" : ""}
+    <main className="flex-1 min-w-0 flex flex-col overflow-hidden bg-[#111418]">
+      {/* Barre d'état & outils de triage épurée (1 seule ligne, zéro bandeau redondant) */}
+      <div className="border-b border-[#252a31] bg-[#14181d] px-4 py-2 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <h1 className="text-[13px] font-semibold text-[#f6f7f9] truncate">{feedTitle}</h1>
+          <span className="ov-tabular rounded-[3px] border border-[#2f343c] bg-[#1c2127] px-1.5 py-0.5 text-[11px] font-medium text-[#8f99a8] shrink-0">
+            {totalCount}
           </span>
         </div>
 
@@ -436,18 +361,18 @@ export function FeedStream() {
         </div>
       </div>
 
-      {/* Ruban Moteurs OSINT (avec fondu de défilement Modern Web Guidance) */}
-      <div className="ov-scroll-fade-x border-b border-slate-800/60 bg-[#070d1b]/70 px-4 py-1.5 flex items-center gap-1.5 overflow-x-auto">
+      {/* Onglets moteurs OSINT discrets (style GitHub Primer / Blueprint) */}
+      <div className="ov-scroll-fade-x border-b border-[#252a31] bg-[#111418] px-4 flex items-center gap-1 overflow-x-auto">
         <button
           type="button"
           onClick={() => setFilter("engine", null)}
-          className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+          className={`border-b-2 px-2 py-1.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
             filters.engine === null
-              ? "bg-sky-600 text-white shadow-sm"
-              : "bg-[#0d1629] text-slate-300 hover:bg-slate-800 border border-slate-800"
+              ? "border-[#4c90f0] text-[#f6f7f9]"
+              : "border-transparent text-[#8f99a8] hover:text-[#dce0e5]"
           }`}
         >
-          Tous moteurs
+          Tous
         </button>
         {ENGINE_KEYS.map((eng) => {
           const meta = ENGINE_META[eng];
@@ -458,15 +383,14 @@ export function FeedStream() {
               key={eng}
               type="button"
               onClick={() => setFilter("engine", active ? null : eng)}
-              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
+              className={`inline-flex items-center gap-1.5 border-b-2 px-2 py-1.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
                 active
-                  ? "bg-sky-500/25 text-sky-200 border border-sky-500/50"
-                  : "bg-[#0d1629]/90 text-slate-300 hover:bg-slate-800 border border-slate-800"
+                  ? "border-[#4c90f0] text-[#f6f7f9]"
+                  : "border-transparent text-[#8f99a8] hover:text-[#dce0e5]"
               }`}
             >
-              <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: meta.color }} />
               <span>{meta.short}</span>
-              <span className="ov-tabular text-[10px] text-slate-400">{cnt}</span>
+              <span className="ov-tabular text-[10px] text-[#738091]">{cnt}</span>
             </button>
           );
         })}
@@ -553,21 +477,11 @@ export function FeedStream() {
                 const isTranslatingThis = translatingIds.has(art.id);
                 const engMeta = ENGINE_META[art.engine] || ENGINE_META.google;
                 const imgSrc = getProxiedImageUrl(art.image_url, art.local_image_path, mediaProxyEnabled);
-                const isPriorityTag = art.tags.some((t) => t.name.toLowerCase().includes("priorit"));
-                const leftRailClass = isSelected
-                  ? "border-l-[3px] border-l-sky-400"
-                  : art.is_bookmarked
-                    ? "border-l-[3px] border-l-amber-400"
-                    : isPriorityTag
-                      ? "border-l-[3px] border-l-rose-500"
-                      : art.corroboration_count > 0
-                        ? "border-l-[3px] border-l-emerald-500"
-                        : "border-l-[3px] border-l-slate-700/60";
                 const natoTierClass = art.reliability_score?.startsWith("A") || art.reliability_score?.startsWith("B")
-                  ? "bg-emerald-950/90 border-emerald-500/45 text-emerald-200"
+                  ? "bg-[#14291f] border-[#238551]/60 text-[#72ca9b]"
                   : art.reliability_score?.startsWith("E") || art.reliability_score?.startsWith("F")
-                    ? "bg-rose-950/90 border-rose-500/45 text-rose-200"
-                    : "bg-blue-950/90 border-blue-500/45 text-blue-200";
+                    ? "bg-[#2e1618] border-[#cd4246]/60 text-[#fa999c]"
+                    : "bg-[#162436] border-[#2d72d2]/55 text-[#8abbff]";
                 const deferCardClass = artIdx >= 6 ? "ov-feed-card-deferred" : "";
                 const deferRowClass = artIdx >= 10 ? "ov-feed-row-deferred" : "";
 
@@ -625,13 +539,13 @@ export function FeedStream() {
                   return (
                     <article
                       key={art.id}
-                      className={`group rounded-xl border ${leftRailClass} ${deferRowClass} ${
-                        isCompact ? "px-3 py-1.5" : "px-3.5 py-2.5"
+                      className={`group rounded-[4px] border ${deferRowClass} ${
+                        isCompact ? "px-3 py-1.5" : "px-3.5 py-2"
                       } transition-colors flex items-center justify-between gap-3 ${
                         isSelected
-                          ? "border-sky-500 bg-sky-950/35"
+                          ? "border-[#4c90f0] bg-[#162436]/75"
                           : art.is_read
-                            ? "border-slate-800/70 bg-[#0c1426]/65 opacity-80 hover:opacity-100"
+                            ? "border-[#252a31] bg-[#14181d] opacity-75 hover:opacity-100"
                             : "ov-card"
                       }`}
                     >
@@ -663,9 +577,10 @@ export function FeedStream() {
                           {art.image_recycled_flag && (
                             <span
                               title="Image potentiellement recyclée (dHash >= 7 jours)"
-                              className="inline-flex items-center gap-0.5 rounded bg-amber-500/20 border border-amber-500/40 px-1.5 py-0.2 text-[10px] font-bold text-amber-300"
+                              className="inline-flex items-center gap-1 rounded-[3px] bg-[#2e2011] border border-[#c87619]/50 px-1.5 py-0.2 text-[10px] font-medium text-[#fbb360]"
                             >
-                              ⚠ Photo recyclée
+                              <AlertTriangle className="h-2.5 w-2.5" aria-hidden="true" />
+                              Recyclée
                             </span>
                           )}
                         </div>
@@ -695,11 +610,11 @@ export function FeedStream() {
                 return (
                   <article
                     key={art.id}
-                    className={`rounded-xl border ${leftRailClass} ${deferCardClass} overflow-hidden flex flex-col transition-all ${
+                    className={`rounded-[5px] border ${deferCardClass} overflow-hidden flex flex-col transition-colors ${
                       isSelected
-                        ? "border-sky-500 ring-1 ring-sky-500/45 bg-[#12203b]"
+                        ? "border-[#4c90f0] bg-[#1b2430]"
                         : art.is_read
-                          ? "border-slate-800/70 bg-[#0b1324]/70 opacity-85 hover:opacity-100"
+                          ? "border-[#252a31] bg-[#161a20] opacity-80 hover:opacity-100"
                           : "ov-card"
                     }`}
                   >
@@ -707,7 +622,7 @@ export function FeedStream() {
                       <button
                         type="button"
                         onClick={() => selectArticle(art.id)}
-                        className={`relative block w-full ${isCompact ? "h-28" : "h-36"} bg-[#050914] overflow-hidden`}
+                        className={`relative block w-full ${isCompact ? "h-28" : "h-36"} bg-[#111418] overflow-hidden border-b border-[#252a31]`}
                       >
                         <img
                           src={imgSrc}
@@ -716,26 +631,25 @@ export function FeedStream() {
                           onError={(e) => {
                             (e.currentTarget.parentElement as HTMLElement).style.display = "none";
                           }}
-                          className="h-full w-full object-cover transition-transform duration-300 hover:scale-[1.03]"
+                          className="h-full w-full object-cover"
                         />
-                        <span
-                          className="absolute left-2.5 top-2 rounded-md px-2 py-0.5 text-[10px] font-bold text-white shadow"
-                          style={{ backgroundColor: engMeta.color }}
-                        >
+                        <span className="absolute left-2 top-2 inline-flex items-center gap-1.5 rounded-[3px] border border-[#2f343c] bg-[#111418]/90 px-1.5 py-0.5 text-[10px] font-medium text-[#dce0e5]">
+                          <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: engMeta.color }} />
                           {engMeta.short}
                         </span>
                         {art.corroboration_count > 0 && (
-                          <span className="absolute right-2.5 top-2 inline-flex items-center gap-1 rounded-md bg-emerald-950/90 border border-emerald-500/40 px-2 py-0.5 text-[10px] font-bold text-emerald-300">
-                            <Link2 className="h-3 w-3" aria-hidden="true" />
+                          <span className="absolute right-2 top-2 inline-flex items-center gap-1 rounded-[3px] bg-[#14291f]/95 border border-[#238551]/60 px-1.5 py-0.5 text-[10px] font-medium text-[#72ca9b] ov-tabular">
+                            <Link2 className="h-2.5 w-2.5" aria-hidden="true" />
                             {art.corroboration_count + 1} sources
                           </span>
                         )}
                         {art.image_recycled_flag && (
                           <span
                             title="Image potentiellement recyclée (dHash >= 7 jours)"
-                            className="absolute left-2.5 bottom-2 inline-flex items-center gap-1 rounded-md bg-amber-950/95 border border-amber-500/60 px-2 py-0.5 text-[10px] font-bold text-amber-200 shadow"
+                            className="absolute left-2 bottom-2 inline-flex items-center gap-1 rounded-[3px] bg-[#2e2011]/95 border border-[#c87619]/70 px-1.5 py-0.5 text-[10px] font-medium text-[#fbb360]"
                           >
-                            ⚠ Image recyclée
+                            <AlertTriangle className="h-2.5 w-2.5" aria-hidden="true" />
+                            Image recyclée
                           </span>
                         )}
                       </button>

@@ -8,6 +8,7 @@ import { FeedStream } from "./components/desk/FeedStream";
 import { ReaderPane } from "./components/desk/ReaderPane";
 import { EntitiesView } from "./components/entities/EntitiesView";
 import { EntityDossierModal } from "./components/entities/EntityDossierModal";
+import { AppRail } from "./components/layout/AppRail";
 import { Sidebar } from "./components/layout/Sidebar";
 import { StatusFooter } from "./components/layout/StatusFooter";
 import { TopHeader } from "./components/layout/TopHeader";
@@ -48,7 +49,6 @@ function OpenVeilleShell() {
 
   useKeyboardShortcuts(searchInputRef);
 
-  // Synchroniser le rôle réel validé côté serveur (cookie PIN Chef ou mode ouvert) au chargement
   useEffect(() => {
     let active = true;
     api
@@ -58,9 +58,7 @@ function OpenVeilleShell() {
           setServerActorState(info.role === "chief" ? "chief" : "analyst", Boolean(info.chief_pin_required));
         }
       })
-      .catch(() => {
-        // Rester en mode analyste par défaut si hors-ligne
-      });
+      .catch(() => {});
     api
       .getOpsecStatus()
       .then((opsec) => {
@@ -68,22 +66,18 @@ function OpenVeilleShell() {
           setOpsecState(Boolean(opsec.sovereign_strict_mode), Boolean(opsec.media_proxy_enabled));
         }
       })
-      .catch(() => {
-        // Valeurs par défaut si hors-ligne
-      });
+      .catch(() => {});
     return () => {
       active = false;
     };
   }, [setServerActorState, setOpsecState]);
 
-  // Sur petit écran, replier la sidebar au démarrage pour dégager le flux
   useEffect(() => {
-    if (window.innerWidth < 1024) {
+    if (window.innerWidth < 1180) {
       setSidebarOpen(false);
     }
   }, [setSidebarOpen]);
 
-  // Support des liens profonds `?article=<id>` et `?entity=<nom>` envoyés par Telegram / Email / Webhook
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const rawId = params.get("article");
@@ -107,7 +101,6 @@ function OpenVeilleShell() {
     }
   }, [selectArticle, openEntityDossier, setActiveSection]);
 
-  // Rafraîchissement non destructif uniquement après >60s d'absence (sans casser la pagination)
   useEffect(() => {
     const onVisibility = () => {
       if (document.hidden) {
@@ -123,65 +116,72 @@ function OpenVeilleShell() {
   }, [qc]);
 
   return (
-    <div className="h-dvh flex flex-col ov-tactical-canvas text-slate-100 overflow-hidden">
-      <TopHeader searchInputRef={searchInputRef} />
+    <div className="h-dvh flex bg-[#111418] text-[#dce0e5] overflow-hidden">
+      {/* Rail vertical principal (OpenCTI / Palantir Blueprint) */}
+      <AppRail />
 
-      {activeSection === "desk" ? (
-        <div className="flex-1 flex min-h-0 overflow-hidden relative">
-          <Sidebar />
-          <FeedStream />
-          <ReaderPane />
-        </div>
-      ) : (
-        <div className="flex-1 flex min-h-0 overflow-hidden">
-          {activeSection === "map" && <GeoMapView />}
-          {activeSection === "cases" && <CasesView />}
-          {activeSection === "cyber" && <CyberCtiView />}
-          {activeSection === "sitrep" && <SitrepView />}
-          {activeSection === "entities" && <EntitiesView />}
-          {activeSection === "bulletin" && <BulletinAtelierView />}
-          {activeSection === "sources" && <SourcesManagerView />}
-          {activeSection === "rules" && <RulesAndAlertsView />}
-          {activeSection === "ai" && <AiSettingsView />}
-        </div>
-      )}
+      {/* Colonne de travail principale */}
+      <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
+        <TopHeader searchInputRef={searchInputRef} />
 
-      <StatusFooter />
+        {activeSection === "desk" ? (
+          <div className="flex-1 flex min-h-0 overflow-hidden relative">
+            <Sidebar />
+            <FeedStream />
+            <ReaderPane />
+          </div>
+        ) : (
+          <div className="flex-1 flex min-h-0 overflow-hidden">
+            {activeSection === "map" && <GeoMapView />}
+            {activeSection === "cases" && <CasesView />}
+            {activeSection === "cyber" && <CyberCtiView />}
+            {activeSection === "sitrep" && <SitrepView />}
+            {activeSection === "entities" && <EntitiesView />}
+            {activeSection === "bulletin" && <BulletinAtelierView />}
+            {activeSection === "sources" && <SourcesManagerView />}
+            {activeSection === "rules" && <RulesAndAlertsView />}
+            {activeSection === "ai" && <AiSettingsView />}
+          </div>
+        )}
+
+        <StatusFooter />
+
+        {/* Barre mobile (< md) */}
+        <nav
+          aria-label="Navigation mobile"
+          className="md:hidden shrink-0 border-t border-[#252a31] bg-[#111418] px-2 pt-1.5 pb-[max(0.45rem,env(safe-area-inset-bottom))] grid grid-cols-5 gap-1"
+        >
+          {(
+            [
+              { id: "desk", label: "Desk", Icon: Newspaper },
+              { id: "cyber", label: "Cyber", Icon: ShieldAlert },
+              { id: "map", label: "Carte", Icon: Globe2 },
+              { id: "sitrep", label: "SITREP", Icon: Radar },
+              { id: "bulletin", label: "Revue", Icon: BookOpen },
+            ] as const
+          ).map(({ id, label, Icon }) => {
+            const active = activeSection === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setActiveSection(id)}
+                className={`flex flex-col items-center justify-center rounded-[4px] py-1.5 text-[10px] font-medium ${
+                  active ? "bg-[#252a31] text-[#f6f7f9]" : "text-[#8f99a8] hover:text-[#f6f7f9]"
+                }`}
+              >
+                <Icon className="h-4 w-4 mb-0.5" aria-hidden="true" />
+                <span>{label}</span>
+              </button>
+            );
+          })}
+        </nav>
+      </div>
+
       <CommandPalette />
       <EntityDossierModal />
       <ShortcutsModal />
       <ToastRegion />
-
-      {/* Barre de navigation tactile compacte mobile (< md) */}
-      <nav
-        aria-label="Navigation mobile"
-        className="md:hidden shrink-0 border-t border-slate-800 bg-[#050914]/95 px-2 pt-1.5 pb-[max(0.45rem,env(safe-area-inset-bottom))] grid grid-cols-5 gap-1"
-      >
-        {(
-          [
-            { id: "desk", label: "Desk", Icon: Newspaper },
-            { id: "cyber", label: "Cyber", Icon: ShieldAlert },
-            { id: "map", label: "Carte", Icon: Globe2 },
-            { id: "sitrep", label: "SITREP", Icon: Radar },
-            { id: "bulletin", label: "Revue", Icon: BookOpen },
-          ] as const
-        ).map(({ id, label, Icon }) => {
-          const active = activeSection === id;
-          return (
-            <button
-              key={id}
-              type="button"
-              onClick={() => setActiveSection(id)}
-              className={`flex flex-col items-center justify-center rounded-lg py-1.5 text-[10px] font-semibold ${
-                active ? "bg-sky-500/20 text-sky-300" : "text-slate-400 hover:text-white"
-              }`}
-            >
-              <Icon className="h-4 w-4 mb-0.5" aria-hidden="true" />
-              <span>{label}</span>
-            </button>
-          );
-        })}
-      </nav>
     </div>
   );
 }

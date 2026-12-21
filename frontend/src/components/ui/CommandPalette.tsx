@@ -418,8 +418,8 @@ export function CommandPalette() {
       className="ov-dialog w-full max-w-2xl"
       {...({ closedby: "any" } as Record<string, string>)}
     >
-      <div className="flex items-center gap-2.5 border-b border-slate-800/90 bg-[#09101f] px-4 py-3">
-        <Search className="h-4 w-4 text-sky-400 shrink-0" aria-hidden="true" />
+      <div className="flex items-center gap-2.5 border-b border-[#2f343c] bg-[#111418] px-4 py-3">
+        <Search className="h-4 w-4 text-[#8f99a8] shrink-0" aria-hidden="true" />
         <input
           ref={inputRef}
           type="search"
@@ -427,24 +427,24 @@ export function CommandPalette() {
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={handleKeyDown}
           placeholder="Aller à un module, atelier Cyber/SOCMINT, théâtre ou rechercher en FTS5..."
-          className="flex-1 bg-transparent text-sm text-slate-100 placeholder:text-slate-400 focus:outline-none"
+          className="flex-1 bg-transparent text-sm text-[#f6f7f9] placeholder:text-[#738091] focus:outline-none"
         />
-        <kbd className="hidden sm:inline-block rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
+        <kbd className="hidden sm:inline-block rounded border border-[#2f343c] bg-[#1c2127] px-1.5 py-0.5 font-mono text-[10px] text-[#8f99a8]">
           ESC
         </kbd>
         <button
           type="button"
           onClick={() => dialogRef.current?.close()}
           aria-label="Fermer la palette de commandes"
-          className="rounded-md p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+          className="rounded p-1 text-[#8f99a8] hover:bg-[#252a31] hover:text-white"
         >
           <X className="h-4 w-4" aria-hidden="true" />
         </button>
       </div>
 
-      <div className="max-h-[60dvh] overflow-y-auto p-2 bg-[#0d1629]">
+      <div className="max-h-[60dvh] overflow-y-auto p-2 bg-[#1c2127]">
         {filtered.length === 0 ? (
-          <p className="py-8 text-center text-xs text-slate-400">Aucune commande trouvée.</p>
+          <p className="py-8 text-center text-xs text-[#8f99a8]">Aucune commande trouvée.</p>
         ) : (
           <ul role="listbox" aria-label="Commandes disponibles" className="space-y-0.5">
             {filtered.map((item, idx) => {
@@ -455,7 +455,7 @@ export function CommandPalette() {
               return (
                 <li key={item.id}>
                   {showGroup && (
-                    <div className="px-2.5 pt-2 pb-1 text-[10px] font-bold uppercase tracking-widest text-slate-500">
+                    <div className="px-2.5 pt-2 pb-1 text-[10px] font-medium uppercase tracking-[0.08em] text-[#738091]">
                       {item.group}
                     </div>
                   )}
@@ -465,22 +465,22 @@ export function CommandPalette() {
                     aria-selected={selected}
                     onMouseEnter={() => setActiveIdx(idx)}
                     onClick={() => closeAnd(item.run)}
-                    className={`w-full flex items-center justify-between gap-3 rounded-lg px-3 py-2 text-left text-xs transition-colors ${
+                    className={`w-full flex items-center justify-between gap-3 rounded-[4px] px-3 py-2 text-left text-xs transition-colors ${
                       selected
-                        ? "bg-sky-500/20 text-white border border-sky-500/40"
-                        : "text-slate-300 hover:bg-slate-800/70 border border-transparent"
+                        ? "bg-[#252a31] text-[#f6f7f9]"
+                        : "text-[#abb3bf] hover:bg-[#252a31]/60"
                     }`}
                   >
                     <span className="flex items-center gap-2.5 min-w-0">
                       <Icon
-                        className={`h-4 w-4 shrink-0 ${selected ? "text-sky-300" : "text-slate-400"}`}
+                        className={`h-4 w-4 shrink-0 ${selected ? "text-[#4c90f0]" : "text-[#738091]"}`}
                         aria-hidden="true"
                       />
-                      <span className="font-semibold truncate">{item.label}</span>
+                      <span className="font-medium truncate">{item.label}</span>
                     </span>
-                    <span className="flex items-center gap-1.5 shrink-0 text-[10.5px] text-slate-400">
+                    <span className="flex items-center gap-1.5 shrink-0 text-[11px] text-[#738091]">
                       <span>{item.hint}</span>
-                      {selected && <CornerDownLeft className="h-3 w-3 text-sky-400" aria-hidden="true" />}
+                      {selected && <CornerDownLeft className="h-3 w-3 text-[#4c90f0]" aria-hidden="true" />}
                     </span>
                   </button>
                 </li>
@@ -490,9 +490,9 @@ export function CommandPalette() {
         )}
       </div>
 
-      <div className="border-t border-slate-800/90 bg-[#09101f] px-4 py-2 flex items-center justify-between text-[10.5px] text-slate-400">
-        <span>Navigation clavier : ↑ ↓ pour sélectionner · Entrée pour exécuter</span>
-        <span className="ov-mono text-slate-500">OPENVEILLE V9.5 · SDAT</span>
+      <div className="border-t border-[#2f343c] bg-[#111418] px-4 py-2 flex items-center justify-between text-[11px] text-[#738091]">
+        <span>↑ ↓ sélectionner · Entrée exécuter</span>
+        <span className="ov-mono">OpenVeille v9.5</span>
       </div>
     </dialog>
   );

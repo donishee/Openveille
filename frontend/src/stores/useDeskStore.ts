@@ -15,7 +15,17 @@ function loadStoredDensity(): DensityMode {
   }
 }
 
+function loadStoredRailCollapsed(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    return window.localStorage.getItem("openveille_sdat_rail_collapsed") === "1";
+  } catch {
+    return false;
+  }
+}
+
 const INITIAL_DENSITY = loadStoredDensity();
+const INITIAL_RAIL_COLLAPSED = loadStoredRailCollapsed();
 
 function loadStoredActorName(): string {
   if (typeof window === "undefined") return "Analyste SDAT";
@@ -87,6 +97,7 @@ interface DeskState {
   filters: DeskFilters;
   layout: LayoutMode;
   density: DensityMode;
+  railCollapsed: boolean;
   sidebarOpen: boolean;
   expandedFolders: number[];
   selectedArticleId: number | null;
@@ -114,6 +125,7 @@ interface DeskState {
   setLayout: (layout: LayoutMode) => void;
   setDensity: (density: DensityMode) => void;
   toggleDensity: () => void;
+  toggleRailCollapsed: () => void;
   toggleSidebar: () => void;
   setSidebarOpen: (open: boolean) => void;
   toggleFolderExpanded: (folderId: number) => void;
@@ -135,6 +147,7 @@ export const useDeskStore = create<DeskState>((set) => ({
   filters: { ...DEFAULT_FILTERS },
   layout: "cards",
   density: INITIAL_DENSITY,
+  railCollapsed: INITIAL_RAIL_COLLAPSED,
   sidebarOpen: true,
   expandedFolders: [],
   selectedArticleId: null,
@@ -222,6 +235,18 @@ export const useDeskStore = create<DeskState>((set) => ({
         }
       }
       return { density: next };
+    }),
+  toggleRailCollapsed: () =>
+    set((state) => {
+      const next = !state.railCollapsed;
+      if (typeof window !== "undefined") {
+        try {
+          window.localStorage.setItem("openveille_sdat_rail_collapsed", next ? "1" : "0");
+        } catch {
+          // ignore storage errors
+        }
+      }
+      return { railCollapsed: next };
     }),
   toggleSidebar: () => set((s) => ({ sidebarOpen: !s.sidebarOpen })),
   setSidebarOpen: (sidebarOpen) => set({ sidebarOpen }),

@@ -2,10 +2,88 @@
 @import "leaflet/dist/leaflet.css";
 
 /* ============================================================================
-   OPENVEILLE V9.5 — DESIGN SYSTEM GOUVERNEMENTAL SOUVERAIN (SDAT · C4ISR)
-   Conforme Modern Web Guidance : color-scheme, scrollbar-color + fallback,
-   content-visibility: auto, scrollability fade masks, forced-colors & WCAG AA.
+   OPENVEILLE V9.5 — DESIGN SYSTEM PALANTIR BLUEPRINT × IBM PLEX × OPENCTI
+   - Palette neutre graphite (palantir/blueprint exact dark tokens)
+   - Typographie locale IBM Plex Sans & IBM Plex Mono (IBM/plex, 0 CDN externe)
+   - Géométrie tendue (rayons 2px–6px, filets 1px, zéro néon, zéro dégradé IA)
+   - Conforme Modern Web Guidance (scrollbar-color, content-visibility, forced-colors)
    ============================================================================ */
+
+@theme {
+  --font-sans: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+
+  /* Palantir Blueprint Neutral Graphite Scale (remappe tout `slate-*` de façon homogène) */
+  --color-slate-950: #111418;
+  --color-slate-900: #1c2127;
+  --color-slate-800: #252a31;
+  --color-slate-700: #2f343c;
+  --color-slate-600: #383e47;
+  --color-slate-500: #5f6b7c;
+  --color-slate-400: #8f99a8;
+  --color-slate-300: #abb3bf;
+  --color-slate-200: #dce0e5;
+  --color-slate-100: #f6f7f9;
+
+  /* Accent unique sobre : Blueprint Institutional Blue (remplace néon sky/cyan) */
+  --color-sky-950: #162436;
+  --color-sky-900: #1b314d;
+  --color-sky-700: #215db0;
+  --color-sky-600: #2d72d2;
+  --color-sky-500: #4c90f0;
+  --color-sky-400: #4c90f0;
+  --color-sky-300: #8abbff;
+  --color-sky-200: #c5dcfb;
+
+  --color-cyan-950: #162436;
+  --color-cyan-900: #1b314d;
+  --color-cyan-600: #2d72d2;
+  --color-cyan-500: #4c90f0;
+  --color-cyan-400: #68a3f5;
+  --color-cyan-300: #8abbff;
+  --color-cyan-200: #c5dcfb;
+
+  --color-blue-950: #162436;
+  --color-blue-900: #1b314d;
+  --color-blue-600: #2d72d2;
+  --color-blue-500: #4c90f0;
+  --color-blue-400: #68a3f5;
+  --color-blue-300: #8abbff;
+  --color-blue-200: #c5dcfb;
+
+  /* États sémantiques mats Blueprint (vert / ambre / rouge sobre) */
+  --color-emerald-950: #14291f;
+  --color-emerald-900: #1a3b2b;
+  --color-emerald-700: #1c6e42;
+  --color-emerald-600: #238551;
+  --color-emerald-500: #32a467;
+  --color-emerald-400: #43bf7b;
+  --color-emerald-300: #72ca9b;
+  --color-emerald-200: #a8e0c2;
+
+  --color-amber-950: #2e2011;
+  --color-amber-900: #422c14;
+  --color-amber-600: #c87619;
+  --color-amber-500: #ec9a3c;
+  --color-amber-400: #ec9a3c;
+  --color-amber-300: #fbb360;
+  --color-amber-200: #fcd29f;
+
+  --color-rose-950: #2e1618;
+  --color-rose-900: #451d20;
+  --color-rose-600: #cd4246;
+  --color-rose-500: #e76a6e;
+  --color-rose-400: #e76a6e;
+  --color-rose-300: #fa999c;
+  --color-rose-200: #fcc5c7;
+
+  /* Géométrie tendue d'outil analytique professionnel (exit bulles 14px) */
+  --radius-sm: 0.125rem;
+  --radius-md: 0.25rem;
+  --radius-lg: 0.25rem;
+  --radius-xl: 0.375rem;
+  --radius-2xl: 0.5rem;
+}
 
 @property --fade-start {
   syntax: "<length>";
@@ -21,133 +99,100 @@
 
 :root {
   color-scheme: dark;
-  --ov-canvas: #050914;
-  --ov-chrome: #09101f;
-  --ov-panel: #0d1629;
-  --ov-card: #101b31;
-  --ov-card-hover: #14223d;
-  --ov-border: rgba(148, 163, 184, 0.15);
-  --ov-border-strong: rgba(148, 163, 184, 0.28);
-  --ov-accent: #38bdf8;
-  --ov-dj-sky: #6ab2e7;
-  --ov-dj-green: #12ad2b;
-  --ov-gold: #eab308;
-  --ov-scroll-thumb: #475569;
-  --ov-scroll-track: #09101f;
-  --ov-font-sans: "Inter", "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
-  --ov-font-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, monospace;
+  --ov-canvas: #111418;
+  --ov-surface: #1c2127;
+  --ov-elevated: #252a31;
+  --ov-border: #2f343c;
+  --ov-border-strong: #404854;
+  --ov-accent: #4c90f0;
+  --ov-scroll-thumb: #404854;
+  --ov-scroll-track: #111418;
 }
 
 html,
 body {
-  font-family: var(--ov-font-sans);
+  font-family: var(--font-sans);
   background-color: var(--ov-canvas);
-  color: #f1f5f9;
+  color: #dce0e5;
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   text-rendering: optimizeLegibility;
 }
 
-/* Chiffres tabulaires pour horloges, compteurs KPI, cotes OTAN et empreintes */
+/* Chiffres tabulaires pour horloges, compteurs, cotes OTAN et empreintes */
 .ov-tabular {
   font-variant-numeric: tabular-nums;
 }
 
 .ov-mono {
-  font-family: var(--ov-font-mono);
+  font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
 }
 
-/* Liseré souverain institutionnel (2px discret aux couleurs de la République de Djibouti) */
-.ov-gov-ribbon {
-  height: 2px;
-  background: linear-gradient(
-    90deg,
-    var(--ov-dj-sky) 0%,
-    var(--ov-dj-sky) 36%,
-    rgba(248, 250, 252, 0.85) 36%,
-    rgba(248, 250, 252, 0.85) 50%,
-    var(--ov-dj-green) 50%,
-    var(--ov-dj-green) 84%,
-    rgba(234, 179, 8, 0.85) 84%,
-    rgba(234, 179, 8, 0.85) 100%
-  );
-}
-
-/* Fond tactique subtil du poste de commandement */
-.ov-tactical-canvas {
-  background-color: var(--ov-canvas);
-  background-image:
-    radial-gradient(ellipse 80% 45% at 50% -10%, rgba(56, 189, 248, 0.08), transparent 65%),
-    radial-gradient(ellipse 40% 35% at 95% 0%, rgba(16, 185, 129, 0.05), transparent 60%);
-}
-
-/* Surfaces gouvernementales élevées (reflet supérieur hairline 1px) */
+/* Surfaces architecturales mates (1px net, zéro néon ni halo) */
 .ov-surface {
-  background-color: var(--ov-panel);
+  background-color: var(--ov-surface);
   border: 1px solid var(--ov-border);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.035);
 }
 
 .ov-card {
-  background-color: var(--ov-card);
+  background-color: var(--ov-surface);
   border: 1px solid var(--ov-border);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.04),
-    0 4px 16px rgba(2, 6, 23, 0.35);
+  transition: border-color 120ms ease, background-color 120ms ease;
 }
 
 .ov-card:hover {
   border-color: var(--ov-border-strong);
+  background-color: #20262d;
 }
 
-/* Carte tactique Leaflet */
+/* Carte tactique Leaflet harmonisée au graphite Blueprint */
 .leaflet-container {
-  background: #050914 !important;
-  font-family: inherit;
+  background: #111418 !important;
+  font-family: var(--font-sans);
 }
 .leaflet-popup-content-wrapper,
 .leaflet-popup-tip {
-  background: #0d1629 !important;
-  color: #f1f5f9 !important;
-  border: 1px solid rgba(148, 163, 184, 0.28);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.6);
+  background: #1c2127 !important;
+  color: #f6f7f9 !important;
+  border: 1px solid #383e47;
+  border-radius: 4px !important;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
 }
 
-/* Contraste WCAG AA & anneau de focus clavier visible partout */
+/* Contraste WCAG AA & anneau de focus clavier propre */
 :where(a:any-link, button, input, select, textarea, [tabindex="0"]):focus-visible {
   outline: 2px solid var(--ov-accent);
-  outline-offset: 2px;
+  outline-offset: 1px;
 }
 
-/* Règles Modern Web Guidance pour <dialog> natif (top-layer, anti-scroll chaîne) */
+/* Modale native <dialog> (Modern Web Guidance : top-layer, anti-scroll chaîne) */
 dialog.ov-dialog {
   padding: 0;
-  border: 1px solid rgba(148, 163, 184, 0.28);
-  border-radius: 14px;
-  background: var(--ov-panel);
-  color: #f1f5f9;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.06),
-    0 28px 70px rgba(0, 0, 0, 0.78);
+  border: 1px solid #383e47;
+  border-radius: 6px;
+  background: #1c2127;
+  color: #f6f7f9;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.72);
   max-height: calc(100dvh - 32px);
   max-width: calc(100vw - 24px);
   margin: auto;
   overflow: hidden;
   transition:
-    opacity 150ms ease,
-    transform 150ms ease;
+    opacity 120ms ease,
+    transform 120ms ease;
 }
 
 dialog.ov-dialog[open] {
   display: flex;
   flex-direction: column;
   opacity: 1;
-  transform: translateY(0) scale(1);
+  transform: translateY(0);
 }
 
 @starting-style {
   dialog.ov-dialog[open] {
     opacity: 0;
-    transform: translateY(-6px) scale(0.985);
+    transform: translateY(-4px);
   }
 }
 
@@ -156,13 +201,12 @@ dialog.ov-dialog:modal {
 }
 
 dialog.ov-dialog::backdrop {
-  background-color: rgba(2, 6, 23, 0.8);
-  backdrop-filter: blur(5px);
+  background-color: rgba(10, 12, 16, 0.72);
   overflow: hidden;
   overscroll-behavior: contain;
 }
 
-/* Scrollbars standardisées (Modern Web Guidance : contraste >= 3:1 + fallback WebKit isolé) */
+/* Scrollbars standardisées (Modern Web Guidance : contraste >= 3:1 + fallback WebKit) */
 * {
   scrollbar-width: thin;
   scrollbar-color: var(--ov-scroll-thumb) var(--ov-scroll-track);
@@ -181,17 +225,17 @@ dialog.ov-dialog::backdrop {
   }
   ::-webkit-scrollbar-thumb {
     background: var(--ov-scroll-thumb);
-    border-radius: 999px;
+    border-radius: 4px;
   }
   ::-webkit-scrollbar-thumb:hover {
-    background: #64748b;
+    background: #5f6b7c;
   }
 }
 
-/* Indice de défilement horizontal par fondu progressif (Modern Web Guidance) */
+/* Indice de défilement horizontal par fondu (Modern Web Guidance) */
 @supports (animation-timeline: scroll(self inline)) {
   .ov-scroll-fade-x {
-    --fade-size: 2rem;
+    --fade-size: 1.75rem;
     --fade-dir: right;
     --fade-start-pos: 0;
     --fade-end-pos: 100%;
@@ -228,20 +272,20 @@ dialog.ov-dialog::backdrop {
   }
 }
 
-/* Rendu différé hors-écran uniquement pour les cartes sous la ligne de flottaison (Modern Web Guidance) */
+/* Rendu différé sous la ligne de flottaison uniquement (Modern Web Guidance) */
 .ov-feed-card-deferred {
   content-visibility: auto;
-  contain-intrinsic-size: auto none auto 280px;
+  contain-intrinsic-size: auto none auto 260px;
 }
 
 .ov-feed-row-deferred {
   content-visibility: auto;
-  contain-intrinsic-size: auto none auto 64px;
+  contain-intrinsic-size: auto none auto 56px;
 }
 
-/* Conteneur toast en top-layer popover si supporté */
+/* Conteneur toast top-layer popover */
 .ov-toast-layer[popover] {
-  inset: auto 16px 34px auto;
+  inset: auto 16px 32px auto;
   margin: 0;
   padding: 0;
   border: none;
@@ -249,12 +293,12 @@ dialog.ov-dialog::backdrop {
   overflow: visible;
 }
 
-/* Renforcement accessibilité : contraste élevé & Windows Forced Colors */
+/* Accessibilité : contraste élevé & Windows Forced Colors */
 @media (prefers-contrast: more) {
   :root {
-    --ov-border: rgba(203, 213, 225, 0.42);
-    --ov-border-strong: rgba(241, 245, 249, 0.7);
-    --ov-scroll-thumb: #94a3b8;
+    --ov-border: #5f6b7c;
+    --ov-border-strong: #8f99a8;
+    --ov-scroll-thumb: #8f99a8;
   }
 }
 
@@ -269,9 +313,6 @@ dialog.ov-dialog::backdrop {
   [aria-pressed="true"] {
     outline: 2px solid Highlight;
     outline-offset: -2px;
-  }
-  .ov-gov-ribbon {
-    background: Highlight;
   }
 }
 

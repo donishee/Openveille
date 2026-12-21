@@ -1,6 +1,5 @@
 import { useState } from "react";
 import {
-  AlertTriangle,
   Bookmark,
   ChevronDown,
   ChevronRight,
@@ -10,7 +9,6 @@ import {
   Layers,
   Link2,
   Plus,
-  Radio,
   Sparkles,
   Tag,
   Trash2,
@@ -26,7 +24,6 @@ export function Sidebar() {
   const filters = useDeskStore((s) => s.filters);
   const patchFilters = useDeskStore((s) => s.patchFilters);
   const resetAllFilters = useDeskStore((s) => s.resetAllFilters);
-  const setActiveSection = useDeskStore((s) => s.setActiveSection);
   const expandedFolders = useDeskStore((s) => s.expandedFolders);
   const toggleFolderExpanded = useDeskStore((s) => s.toggleFolderExpanded);
   const pushToast = useDeskStore((s) => s.pushToast);
@@ -164,30 +161,30 @@ export function Sidebar() {
 
   return (
     <aside
-      aria-label="Navigation des flux et théâtres"
-      className="w-64 shrink-0 border-r border-slate-800/90 bg-[#070d1b]/95 overflow-y-auto px-2.5 py-3 flex flex-col gap-5"
+      aria-label="Filtres et théâtres géopolitiques"
+      className="w-56 shrink-0 border-r border-[#252a31] bg-[#14181d] overflow-y-auto px-2 py-3 flex flex-col gap-4"
     >
       {/* Flux principaux */}
       <section>
-        <h2 className="px-2 mb-1.5 text-[10px] font-extrabold uppercase tracking-[0.12em] text-slate-400">
-          Flux opérationnels
+        <h2 className="px-2 mb-1 text-[10px] font-medium uppercase tracking-[0.08em] text-[#738091]">
+          Flux
         </h2>
         <ul className="space-y-0.5">
           <li>
             <button
               type="button"
               onClick={() => resetAllFilters(true)}
-              className={`w-full flex items-center justify-between rounded-lg border-l-2 px-2.5 py-1.5 text-xs font-medium transition-colors ${
+              className={`w-full flex items-center justify-between rounded-[4px] px-2 py-1.5 text-xs transition-colors ${
                 isAllActive
-                  ? "border-sky-400 bg-sky-500/15 text-sky-100 font-semibold"
-                  : "border-transparent text-slate-300 hover:bg-slate-900/90 hover:text-white"
+                  ? "bg-[#252a31] text-[#f6f7f9] font-medium"
+                  : "text-[#abb3bf] hover:bg-[#1c2127] hover:text-[#f6f7f9]"
               }`}
             >
               <span className="flex items-center gap-2">
-                <Inbox className="h-3.5 w-3.5 text-sky-400" aria-hidden="true" />
+                <Inbox className="h-3.5 w-3.5 text-[#8f99a8]" aria-hidden="true" />
                 Tous les articles
               </span>
-              <span className="ov-tabular text-[11px] text-slate-400">{stats?.articles_total ?? 0}</span>
+              <span className="ov-tabular text-[11px] text-[#738091]">{stats?.articles_total ?? 0}</span>
             </button>
           </li>
           <li>
@@ -197,17 +194,17 @@ export function Sidebar() {
                 resetAllFilters(true);
                 patchFilters({ unreadOnly: true });
               }}
-              className={`w-full flex items-center justify-between rounded-lg border-l-2 px-2.5 py-1.5 text-xs font-medium transition-colors ${
+              className={`w-full flex items-center justify-between rounded-[4px] px-2 py-1.5 text-xs transition-colors ${
                 filters.unreadOnly
-                  ? "border-sky-400 bg-sky-500/15 text-sky-100 font-semibold"
-                  : "border-transparent text-slate-300 hover:bg-slate-900/90 hover:text-white"
+                  ? "bg-[#252a31] text-[#f6f7f9] font-medium"
+                  : "text-[#abb3bf] hover:bg-[#1c2127] hover:text-[#f6f7f9]"
               }`}
             >
               <span className="flex items-center gap-2">
-                <Layers className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+                <Layers className="h-3.5 w-3.5 text-[#8f99a8]" aria-hidden="true" />
                 Non lus
               </span>
-              <span className="ov-tabular rounded-full bg-sky-500/20 border border-sky-500/30 px-1.5 py-0.2 text-[10px] font-bold text-sky-300">
+              <span className="ov-tabular text-[11px] font-medium text-[#8abbff]">
                 {stats?.unread_count ?? 0}
               </span>
             </button>
@@ -219,17 +216,17 @@ export function Sidebar() {
                 resetAllFilters(false);
                 patchFilters({ bookmarkedOnly: true, period: "all" });
               }}
-              className={`w-full flex items-center justify-between rounded-lg border-l-2 px-2.5 py-1.5 text-xs font-medium transition-colors ${
+              className={`w-full flex items-center justify-between rounded-[4px] px-2 py-1.5 text-xs transition-colors ${
                 filters.bookmarkedOnly
-                  ? "border-amber-400 bg-amber-500/15 text-amber-100 font-semibold"
-                  : "border-transparent text-slate-300 hover:bg-slate-900/90 hover:text-white"
+                  ? "bg-[#252a31] text-[#f6f7f9] font-medium"
+                  : "text-[#abb3bf] hover:bg-[#1c2127] hover:text-[#f6f7f9]"
               }`}
             >
               <span className="flex items-center gap-2">
-                <Bookmark className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
-                Sélection Revue ⭐
+                <Bookmark className="h-3.5 w-3.5 text-[#ec9a3c]" aria-hidden="true" />
+                Sélection Revue
               </span>
-              <span className="ov-tabular rounded-full bg-amber-500/20 border border-amber-500/30 px-1.5 py-0.2 text-[10px] font-bold text-amber-300">
+              <span className="ov-tabular text-[11px] font-medium text-[#fbb360]">
                 {stats?.bookmarked_count ?? 0}
               </span>
             </button>
@@ -241,14 +238,14 @@ export function Sidebar() {
                 resetAllFilters(true);
                 patchFilters({ corroboratedOnly: true });
               }}
-              className={`w-full flex items-center justify-between rounded-lg border-l-2 px-2.5 py-1.5 text-xs font-medium transition-colors ${
+              className={`w-full flex items-center justify-between rounded-[4px] px-2 py-1.5 text-xs transition-colors ${
                 filters.corroboratedOnly
-                  ? "border-emerald-400 bg-emerald-500/15 text-emerald-100 font-semibold"
-                  : "border-transparent text-slate-300 hover:bg-slate-900/90 hover:text-white"
+                  ? "bg-[#252a31] text-[#f6f7f9] font-medium"
+                  : "text-[#abb3bf] hover:bg-[#1c2127] hover:text-[#f6f7f9]"
               }`}
             >
               <span className="flex items-center gap-2">
-                <Link2 className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+                <Link2 className="h-3.5 w-3.5 text-[#43bf7b]" aria-hidden="true" />
                 Corroborés (≥2 src)
               </span>
             </button>
@@ -432,36 +429,6 @@ export function Sidebar() {
           ))}
         </ul>
       </section>
-
-      {/* Carte compacte Santé Collecte en pied de volet */}
-      <div className="mt-auto pt-3 border-t border-slate-800/80">
-        <button
-          type="button"
-          onClick={() => setActiveSection("sources")}
-          className="w-full rounded-xl border border-slate-800/90 bg-[#0d1629] px-3 py-2 text-left hover:border-slate-700 transition-colors"
-        >
-          <div className="flex items-center justify-between text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
-            <span className="inline-flex items-center gap-1.5">
-              {(stats?.sources_failing_count ?? 0) > 0 ? (
-                <AlertTriangle className="h-3 w-3 text-amber-400" aria-hidden="true" />
-              ) : (
-                <Radio className="h-3 w-3 text-emerald-400" aria-hidden="true" />
-              )}
-              Santé Collecte
-            </span>
-            <span className="ov-tabular text-sky-300">{stats?.sources_active ?? 0} src</span>
-          </div>
-          <div className="mt-1 text-[10.5px] text-slate-400 ov-tabular">
-            {(stats?.sources_failing_count ?? 0) > 0 ? (
-              <span className="text-amber-300 font-semibold">
-                {stats?.sources_failing_count} source(s) à vérifier →
-              </span>
-            ) : (
-              <span className="text-emerald-300/90">Flux nominaux · {stats?.articles_24h ?? 0} dép./24h</span>
-            )}
-          </div>
-        </button>
-      </div>
 
       {/* Modale Nouveau Théâtre */}
       <ModalDialog

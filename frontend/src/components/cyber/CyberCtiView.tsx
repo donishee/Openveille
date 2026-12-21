@@ -359,196 +359,101 @@ export function CyberCtiView() {
   };
 
   return (
-    <main className="flex-1 overflow-y-auto bg-transparent p-4 md:p-6">
-      <div className="max-w-7xl mx-auto space-y-5">
-        {/* En-tête Institutionnel Cellule Cyber & SOCMINT SDAT V9.5 */}
-        <div className="ov-surface rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+    <main className="flex-1 overflow-y-auto bg-[#111418] p-4 md:p-5">
+      <div className="max-w-7xl mx-auto space-y-4">
+        {/* En-tête sobre OpenCTI / Palantir Blueprint */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <div className="text-[10px] font-extrabold uppercase tracking-[0.14em] text-sky-400">
-              Cellule Cyber &amp; Renseignement Numérique · SDAT
-            </div>
-            <h1 className="text-lg font-extrabold text-white flex items-center gap-2 mt-0.5">
-              <ShieldAlert className="h-5 w-5 text-cyan-400" aria-hidden="true" />
-              Console Cyber, SOCMINT &amp; Forensique — V9.5
+            <h1 className="text-base font-semibold text-[#f6f7f9] tracking-tight">
+              Cyber, SOCMINT &amp; Forensique
             </h1>
-            <p className="text-xs text-slate-400 mt-0.5">
-              Suite souveraine 100 % CPU : SOCMINT &amp; Pages Facebook (coffre médias SHA-256 + Identity Drift), Anti-Avatar YuNet/FFT/C2PA, Vérif Image/Vidéo, Sanctions ONU offline, Radar CVE &amp; OPSEC.
+            <p className="text-xs text-[#8f99a8] mt-0.5">
+              Vérification médias, suivi passif Facebook &amp; Telegram, démasquage avatars, CTI, sanctions ONU et scellés SHA-256.
             </p>
           </div>
           {summary && (
             <div className="flex flex-wrap items-center gap-2 text-xs">
               <span
-                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 font-semibold ${
+                className={`inline-flex items-center gap-1.5 rounded-[4px] border px-2 py-1 font-medium ${
                   summary.audit_chain_valid
-                    ? "border-emerald-500/40 bg-emerald-950/35 text-emerald-200"
-                    : "border-rose-500/60 bg-rose-950/50 text-rose-200"
+                    ? "border-[#2f343c] bg-[#1c2127] text-[#dce0e5]"
+                    : "border-[#cd4246] bg-[#2e1618] text-[#fa999c]"
                 }`}
               >
-                <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
-                {summary.audit_chain_valid ? "Audit SHA-256 intègre" : "Rupture audit !"}
+                <ShieldCheck
+                  className={`h-3.5 w-3.5 ${summary.audit_chain_valid ? "text-[#43bf7b]" : "text-[#e76a6e]"}`}
+                  aria-hidden="true"
+                />
+                {summary.audit_chain_valid ? "Audit SHA-256 intègre" : "Rupture audit"}
               </span>
               {summary.sovereign_strict_mode && (
-                <span className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-950/40 px-2.5 py-1 font-bold text-amber-200">
+                <span className="inline-flex items-center gap-1.5 rounded-[4px] border border-[#c87619]/60 bg-[#2e2011] px-2 py-1 font-medium text-[#fbb360]">
                   <Lock className="h-3.5 w-3.5" aria-hidden="true" />
-                  Mode Souverain Strict
+                  Souverain strict
                 </span>
               )}
             </div>
           )}
         </div>
 
-        {/* Bandeau KPI synthétique avec indicateurs numériques tabulaires */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 ov-tabular">
-          <button
-            type="button"
-            onClick={() => setTab("videos")}
-            className={`text-left rounded-xl border border-t-2 p-3 transition-all ${
-              tab === "videos" ? "border-cyan-500/60 border-t-cyan-400 bg-cyan-950/25" : "ov-card border-t-sky-500/50"
-            }`}
-          >
-            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Vidéos HD</div>
-            <div className="mt-1 flex items-baseline gap-2">
-              <span className="text-xl font-extrabold text-white">{summary?.videos_total ?? 0}</span>
-              <span className="text-[11px] text-cyan-300">SHA-256</span>
-            </div>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setTab("radar")}
-            className={`text-left rounded-xl border border-t-2 p-3 transition-all ${
-              tab === "radar" ? "border-cyan-500/60 border-t-rose-400 bg-cyan-950/25" : "ov-card border-t-rose-500/50"
-            }`}
-          >
-            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">CVE / Ransomware</div>
-            <div className="mt-1 flex items-baseline gap-2">
-              <span className="text-xl font-extrabold text-white">{summary?.advisories_total ?? 0}</span>
-              <span className="text-[11px] font-semibold text-rose-300">{summary?.advisories_matched ?? 0} parc</span>
-            </div>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setTab("iocs")}
-            className={`text-left rounded-xl border border-t-2 p-3 transition-all ${
-              tab === "iocs" ? "border-cyan-500/60 border-t-cyan-400 bg-cyan-950/25" : "ov-card border-t-cyan-500/50"
-            }`}
-          >
-            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">IOC Défangés</div>
-            <div className="mt-1 flex items-baseline gap-2">
-              <span className="text-xl font-extrabold text-white">{summary?.iocs_total ?? 0}</span>
-              <span className="text-[11px] text-cyan-300">STIX / MISP</span>
-            </div>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setTab("sanctions")}
-            className={`text-left rounded-xl border border-t-2 p-3 transition-all ${
-              tab === "sanctions" ? "border-cyan-500/60 border-t-amber-400 bg-cyan-950/25" : "ov-card border-t-amber-500/50"
-            }`}
-          >
-            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Sanctions ONU</div>
-            <div className="mt-1 flex items-baseline gap-2">
-              <span className="text-xl font-extrabold text-white">{summary?.sanctions_total ?? 0}</span>
-              <span className="text-[11px] text-amber-300">Offline</span>
-            </div>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setTab("surface")}
-            className={`text-left rounded-xl border border-t-2 p-3 transition-all ${
-              tab === "surface" ? "border-cyan-500/60 border-t-orange-400 bg-cyan-950/25" : "ov-card border-t-orange-500/50"
-            }`}
-          >
-            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Surface .dj</div>
-            <div className="mt-1 flex items-baseline gap-2">
-              <span className="text-xl font-extrabold text-white">{summary?.surface_alerts_open ?? 0}</span>
-              <span className="text-[11px] text-amber-300">ouverte(s)</span>
-            </div>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setTab("evidence")}
-            className={`text-left rounded-xl border border-t-2 p-3 transition-all ${
-              tab === "evidence" ? "border-cyan-500/60 border-t-emerald-400 bg-cyan-950/25" : "ov-card border-t-emerald-500/50"
-            }`}
-          >
-            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Preuves Scellées</div>
-            <div className="mt-1 flex items-baseline gap-2">
-              <span className="text-xl font-extrabold text-white">{summary?.evidence_seals_total ?? 0}</span>
-              <span className="text-[11px] text-emerald-300">SHA-256</span>
-            </div>
-          </button>
+        {/* Grille KPI plate unifiée (filets 1px — style Datadog / Stripe / OpenCTI) */}
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 rounded-[4px] border border-[#2f343c] bg-[#1c2127] divide-y sm:divide-y-0 sm:divide-x divide-[#2f343c] ov-tabular overflow-hidden">
+          {[
+            { id: "videos" as const, label: "Vidéos HD", value: summary?.videos_total ?? 0, sub: "SHA-256" },
+            { id: "radar" as const, label: "CVE / Menaces", value: summary?.advisories_total ?? 0, sub: `${summary?.advisories_matched ?? 0} parc` },
+            { id: "iocs" as const, label: "IOC défangés", value: summary?.iocs_total ?? 0, sub: "STIX / MISP" },
+            { id: "sanctions" as const, label: "Sanctions ONU", value: summary?.sanctions_total ?? 0, sub: "Offline" },
+            { id: "surface" as const, label: "Surface .dj", value: summary?.surface_alerts_open ?? 0, sub: "ouvertes" },
+            { id: "evidence" as const, label: "Preuves scellées", value: summary?.evidence_seals_total ?? 0, sub: "SHA-256" },
+          ].map((kpi) => (
+            <button
+              key={kpi.id}
+              type="button"
+              onClick={() => setTab(kpi.id)}
+              className={`px-3.5 py-2.5 text-left transition-colors ${
+                tab === kpi.id ? "bg-[#252a31]" : "hover:bg-[#20262d]"
+              }`}
+            >
+              <div className="text-[11px] font-medium text-[#8f99a8]">{kpi.label}</div>
+              <div className="mt-1 flex items-baseline gap-2">
+                <span className="text-lg font-semibold text-[#f6f7f9]">{kpi.value}</span>
+                <span className="text-[11px] text-[#738091]">{kpi.sub}</span>
+              </div>
+            </button>
+          ))}
         </div>
 
-        {/* Navigation ateliers regroupée par 2 domaines opérationnels */}
-        <div className="ov-surface rounded-xl p-2.5 grid grid-cols-1 xl:grid-cols-2 gap-2.5">
-          <div className="space-y-1.5">
-            <div className="px-1 text-[9.5px] font-extrabold uppercase tracking-[0.14em] text-sky-400/90">
-              OSINT · Médias · SOCMINT
-            </div>
-            <div className="flex flex-wrap items-center gap-1.5">
-              {(
-                [
-                  { id: "verify", label: "Vérif Image / Vidéo", icon: ScanSearch },
-                  { id: "socmint", label: "SOCMINT & Anti-Avatar", icon: UserSearch },
-                  { id: "videos", label: "Capture Vidéo HD", icon: Film },
-                  { id: "pivot", label: "Pivot & Dorks", icon: Compass },
-                  { id: "sanctions", label: "Sanctions ONU", icon: Scale },
-                ] as const
-              ).map(({ id, label, icon: Icon }) => (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => setTab(id)}
-                  aria-pressed={tab === id}
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors ${
-                    tab === id
-                      ? "bg-sky-500/20 text-sky-100 border border-sky-400/50"
-                      : "text-slate-300 hover:bg-slate-800/80 hover:text-white border border-transparent"
-                  }`}
-                >
-                  <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  <span>{label}</span>
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="space-y-1.5 xl:border-l xl:border-slate-800/90 xl:pl-3">
-            <div className="px-1 text-[9.5px] font-extrabold uppercase tracking-[0.14em] text-cyan-400/90">
-              CTI · Forensique · Gouvernance OPSEC
-            </div>
-            <div className="flex flex-wrap items-center gap-1.5">
-              {(
-                [
-                  { id: "radar", label: "Radar CVE", icon: Bug },
-                  { id: "iocs", label: "IOC & Corrélation", icon: Terminal },
-                  { id: "surface", label: "Surface .dj", icon: GlobeLock },
-                  { id: "evidence", label: "Preuves & EXIF", icon: FileSearch },
-                  { id: "opsec", label: "OPSEC & Audit", icon: Shield },
-                ] as const
-              ).map(({ id, label, icon: Icon }) => (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => setTab(id)}
-                  aria-pressed={tab === id}
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors ${
-                    tab === id
-                      ? "bg-cyan-500/20 text-cyan-100 border border-cyan-400/50"
-                      : "text-slate-300 hover:bg-slate-800/80 hover:text-white border border-transparent"
-                  }`}
-                >
-                  <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  <span>{label}</span>
-                </button>
-              ))}
-            </div>
-          </div>
+        {/* Barre d'onglets soulignée sobre (style GitHub Primer / OpenCTI) */}
+        <div className="ov-scroll-fade-x flex items-center gap-0.5 overflow-x-auto border-b border-[#2f343c]">
+          {(
+            [
+              { id: "verify", label: "Vérif Médias", icon: ScanSearch },
+              { id: "socmint", label: "SOCMINT & Avatars", icon: UserSearch },
+              { id: "videos", label: "Vidéos HD", icon: Film },
+              { id: "pivot", label: "Pivot & Dorks", icon: Compass },
+              { id: "sanctions", label: "Sanctions ONU", icon: Scale },
+              { id: "radar", label: "Radar CVE", icon: Bug },
+              { id: "iocs", label: "IOC", icon: Terminal },
+              { id: "surface", label: "Surface .dj", icon: GlobeLock },
+              { id: "evidence", label: "Preuves & EXIF", icon: FileSearch },
+              { id: "opsec", label: "OPSEC & Audit", icon: Shield },
+            ] as const
+          ).map(({ id, label, icon: Icon }) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setTab(id)}
+              aria-pressed={tab === id}
+              className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-medium whitespace-nowrap transition-colors ${
+                tab === id
+                  ? "border-[#4c90f0] text-[#f6f7f9]"
+                  : "border-transparent text-[#8f99a8] hover:text-[#dce0e5] hover:border-[#383e47]"
+              }`}
+            >
+              <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>{label}</span>
+            </button>
+          ))}
         </div>
 
         {tab === "verify" && <MediaVerifyPanel />}

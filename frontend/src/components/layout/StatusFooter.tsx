@@ -1,20 +1,17 @@
-import { AlertTriangle, Lock, Radio, ShieldCheck, UserCheck } from "lucide-react";
+import { AlertTriangle, Lock, Radio, ShieldCheck } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../../api/client";
 import { useDeskStore } from "../../stores/useDeskStore";
 
 /**
- * Barre de statut opérationnelle gouvernementale (pied de poste C4ISR, desktop uniquement).
- * Affiche en permanence la posture souveraine, l'intégrité SHA-256, la santé collecte et les raccourcis clés.
+ * Barre de statut discrète (24px, style Palantir Blueprint / VS Code / OpenCTI).
+ * Regroupe les mentions institutionnelles et l'état système sans encombrer le haut de l'écran.
  */
 export function StatusFooter() {
-  const analystName = useDeskStore((s) => s.analystName);
-  const analystRole = useDeskStore((s) => s.analystRole);
   const sovereignStrictMode = useDeskStore((s) => s.sovereignStrictMode);
   const mediaProxyEnabled = useDeskStore((s) => s.mediaProxyEnabled);
   const setActiveSection = useDeskStore((s) => s.setActiveSection);
   const setActiveCyberTab = useDeskStore((s) => s.setActiveCyberTab);
-  const setShowCommandPalette = useDeskStore((s) => s.setShowCommandPalette);
 
   const { data: stats } = useQuery({
     queryKey: ["stats"],
@@ -33,33 +30,34 @@ export function StatusFooter() {
 
   return (
     <footer
-      aria-label="Barre de statut opérationnelle"
-      className="hidden md:flex shrink-0 h-7 items-center justify-between gap-3 border-t border-slate-800/90 bg-[#050914] px-3.5 text-[10.5px] text-slate-400 select-none"
+      aria-label="Barre de statut système"
+      className="hidden md:flex shrink-0 h-6 items-center justify-between gap-3 border-t border-[#252a31] bg-[#111418] px-3 text-[11px] text-[#738091] select-none"
     >
-      <div className="flex items-center gap-3 min-w-0">
-        <span className="inline-flex items-center gap-1.5 font-bold tracking-wider text-slate-300 uppercase">
-          <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
-          OPENVEILLE V9.5
+      <div className="flex items-center gap-2.5 min-w-0">
+        <span className="font-medium text-[#8f99a8] truncate">
+          République de Djibouti · Police Nationale · SDAT
         </span>
+        <span className="text-[#2f343c]" aria-hidden="true">|</span>
+        <span className="text-[#8f99a8]">Diffusion restreinte</span>
+      </div>
 
-        <span className="text-slate-700" aria-hidden="true">|</span>
-
+      <div className="flex items-center gap-3 shrink-0 ov-tabular">
         <button
           type="button"
-          onClick={() => {
-            setActiveSection("cyber");
-            setActiveCyberTab("opsec");
-          }}
-          className={`inline-flex items-center gap-1 font-medium transition-colors ${
-            auditValid ? "text-emerald-300/90 hover:text-emerald-200" : "text-rose-300 hover:text-rose-200 font-bold"
+          onClick={() => setActiveSection("sources")}
+          className={`inline-flex items-center gap-1 transition-colors ${
+            failingSources > 0 ? "text-[#ec9a3c]" : "text-[#8f99a8] hover:text-[#dce0e5]"
           }`}
-          title="Vérifier la chaîne cryptographique d'audit SHA-256"
         >
-          <ShieldCheck className="h-3 w-3 shrink-0" aria-hidden="true" />
-          <span>{auditValid ? "Audit SHA-256 : Intègre" : "Audit SHA-256 : Alerte"}</span>
+          {failingSources > 0 ? (
+            <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
+          ) : (
+            <Radio className="h-3 w-3 shrink-0 text-[#738091]" aria-hidden="true" />
+          )}
+          <span>
+            {stats?.sources_active ?? 0} sources{failingSources > 0 ? ` (${failingSources} en erreur)` : ""}
+          </span>
         </button>
-
-        <span className="text-slate-700" aria-hidden="true">|</span>
 
         <button
           type="button"
@@ -68,58 +66,25 @@ export function StatusFooter() {
             setActiveCyberTab("opsec");
           }}
           className={`inline-flex items-center gap-1 transition-colors ${
-            sovereignStrictMode ? "text-amber-300 font-semibold" : "text-slate-400 hover:text-slate-200"
+            auditValid ? "text-[#8f99a8] hover:text-[#dce0e5]" : "text-[#e76a6e] font-medium"
           }`}
         >
-          <Lock className="h-3 w-3 shrink-0" aria-hidden="true" />
-          <span>
-            {sovereignStrictMode
-              ? "Posture : Souverain Strict"
-              : mediaProxyEnabled
-                ? "Proxy OPSEC : Actif"
-                : "Proxy OPSEC : Standard"}
-          </span>
+          <ShieldCheck className={`h-3 w-3 shrink-0 ${auditValid ? "text-[#32a467]" : "text-[#e76a6e]"}`} aria-hidden="true" />
+          <span>{auditValid ? "Audit SHA-256 intègre" : "Rupture audit SHA-256"}</span>
         </button>
-
-        <span className="text-slate-700 hidden lg:inline" aria-hidden="true">|</span>
 
         <button
           type="button"
-          onClick={() => setActiveSection("sources")}
-          className={`hidden lg:inline-flex items-center gap-1 ov-tabular transition-colors ${
-            failingSources > 0 ? "text-amber-300 hover:text-amber-200" : "text-slate-400 hover:text-slate-200"
-          }`}
+          onClick={() => {
+            setActiveSection("cyber");
+            setActiveCyberTab("opsec");
+          }}
+          className="inline-flex items-center gap-1 text-[#8f99a8] hover:text-[#dce0e5] transition-colors"
         >
-          {failingSources > 0 ? (
-            <AlertTriangle className="h-3 w-3 shrink-0 text-amber-400" aria-hidden="true" />
-          ) : (
-            <Radio className="h-3 w-3 shrink-0 text-sky-400" aria-hidden="true" />
-          )}
+          <Lock className="h-3 w-3 shrink-0 text-[#738091]" aria-hidden="true" />
           <span>
-            {stats?.sources_active ?? 0} source(s) active(s)
-            {failingSources > 0 ? ` · ${failingSources} dégradée(s)` : ""}
+            {sovereignStrictMode ? "Souverain strict" : mediaProxyEnabled ? "Proxy OPSEC" : "Direct"}
           </span>
-        </button>
-      </div>
-
-      <div className="flex items-center gap-3 shrink-0">
-        <span className="hidden xl:inline-flex items-center gap-1 text-slate-400">
-          <UserCheck className="h-3 w-3 text-sky-400" aria-hidden="true" />
-          <span className="font-medium text-slate-300">{analystName}</span>
-          <span className="text-slate-500">({analystRole === "chief" ? "Chef de Service" : "Analyste"})</span>
-        </span>
-
-        <button
-          type="button"
-          onClick={() => setShowCommandPalette(true)}
-          className="inline-flex items-center gap-1.5 text-slate-400 hover:text-sky-300 transition-colors"
-        >
-          <kbd className="rounded border border-slate-700 bg-slate-900 px-1 py-0.2 font-mono text-[9.5px] text-slate-300">
-            Ctrl+K
-          </kbd>
-          <span>Commandes</span>
-          <span className="text-slate-600 hidden lg:inline">·</span>
-          <span className="hidden lg:inline text-slate-500">/ Recherche · ? Aide</span>
         </button>
       </div>
     </footer>

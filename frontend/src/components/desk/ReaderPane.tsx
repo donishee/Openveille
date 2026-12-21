@@ -439,13 +439,13 @@ export function ReaderPane() {
   if (selectedArticleId === null) return null;
 
   const containerClass = readerFullscreen
-    ? "fixed inset-0 z-50 bg-[#070d1b] flex flex-col"
-    : "fixed inset-0 z-40 lg:static lg:z-auto w-full lg:w-[46%] xl:w-[44%] shrink-0 border-l border-slate-800/90 bg-[#070d1b] flex flex-col overflow-hidden shadow-[-8px_0_32px_rgba(2,6,23,0.45)]";
+    ? "fixed inset-0 z-50 bg-[#14181d] flex flex-col"
+    : "fixed inset-0 z-40 lg:static lg:z-auto w-full lg:w-[46%] xl:w-[44%] shrink-0 border-l border-[#252a31] bg-[#14181d] flex flex-col overflow-hidden";
 
   return (
     <aside aria-label="Volet de lecture détaillé" className={containerClass}>
-      {/* Barre d'outils lecteur institutionnelle */}
-      <div className="border-b border-slate-800/90 bg-[#0b1426]/95 px-3 py-2 flex flex-wrap items-center justify-between gap-1.5">
+      {/* Barre d'outils lecteur */}
+      <div className="border-b border-[#252a31] bg-[#1c2127] px-3 py-1.5 flex flex-wrap items-center justify-between gap-1.5">
         <div className="flex flex-wrap items-center gap-1">
           <button
             type="button"

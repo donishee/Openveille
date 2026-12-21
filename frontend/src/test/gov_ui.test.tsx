@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { AppRail } from "../components/layout/AppRail";
 import { StatusFooter } from "../components/layout/StatusFooter";
 import { TopHeader } from "../components/layout/TopHeader";
 import { CommandPalette } from "../components/ui/CommandPalette";
@@ -12,12 +13,13 @@ function wrap(ui: React.ReactElement) {
   return <QueryClientProvider client={qc}>{ui}</QueryClientProvider>;
 }
 
-describe("Refonte UX/UI Gouvernementale SDAT (V9.5)", () => {
+describe("Architecture Design System Blueprint × OpenCTI (V9.5)", () => {
   beforeEach(() => {
     useDeskStore.setState({
       activeSection: "desk",
       activeCyberTab: "verify",
       density: "comfortable",
+      railCollapsed: false,
       showCommandPalette: false,
       analystName: "Analyste SDAT",
       analystRole: "analyst",
@@ -26,7 +28,6 @@ describe("Refonte UX/UI Gouvernementale SDAT (V9.5)", () => {
     });
     useSocmintStore.setState({ subTab: "username" });
 
-    // Mock HTMLDialogElement.prototype.showModal/close pour jsdom
     if (!HTMLDialogElement.prototype.showModal) {
       HTMLDialogElement.prototype.showModal = function () {
         this.setAttribute("open", "");
@@ -70,28 +71,33 @@ describe("Refonte UX/UI Gouvernementale SDAT (V9.5)", () => {
     );
   });
 
-  it("affiche le bandeau institutionnel SDAT V9.5, l'horloge EAT/UTC, la densité et la barre de statut", async () => {
+  it("affiche le rail OpenCTI, la topbar unique 46px, la densité et le pied de page sobre", async () => {
     const searchRef = { current: null };
     render(
       wrap(
         <>
+          <AppRail />
           <TopHeader searchInputRef={searchRef} />
           <StatusFooter />
         </>
       )
     );
 
+    expect(screen.getByText("OpenVeille")).toBeTruthy();
+    expect(screen.getByText(/SDAT · v9\.5/i)).toBeTruthy();
     expect(screen.getByText(/République de Djibouti/i)).toBeTruthy();
-    expect(screen.getByText(/Diffusion Restreinte/i)).toBeTruthy();
-    expect(screen.getAllByText(/V9\.5/i).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText(/Diffusion restreinte/i)).toBeTruthy();
     expect(screen.getByText("EAT")).toBeTruthy();
-    expect(screen.getByText(/Audit SHA-256 : Intègre/i)).toBeTruthy();
+    expect(screen.getByText(/Audit SHA-256 intègre/i)).toBeTruthy();
 
-    // Bascule Confort -> Compact Ops
-    const densityBtn = screen.getByRole("button", { name: /Confort/i });
-    fireEvent.click(densityBtn);
+    // Bascule densité Confort -> Compact
+    fireEvent.click(screen.getByRole("button", { name: /Confort/i }));
     expect(useDeskStore.getState().density).toBe("compact");
-    expect(screen.getByRole("button", { name: /Compact Ops/i })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Compact/i })).toBeTruthy();
+
+    // Réduction du rail vertical
+    fireEvent.click(screen.getByRole("button", { name: /Réduire le menu latéral/i }));
+    expect(useDeskStore.getState().railCollapsed).toBe(true);
   });
 
   it("permet via la Palette de Commandes (Ctrl+K) de sauter directement vers Pages Facebook Publiques", async () => {
