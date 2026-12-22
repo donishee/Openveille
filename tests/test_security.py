@@ -153,3 +153,27 @@ def test_spa_fallback_blocks_path_traversal(client):
     assert "def get_db_connection" not in resp.text
     assert "CREATE TABLE" not in resp.text
 
+
+def test_safe_fetch_decodes_windows_1256_arabic_from_header_and_meta():
+    from app.core.security import SafeFetchResult, decode_http_bytes
+
+    arabic_html = '<html><head><meta http-equiv="Content-Type" content="text/html; charset=windows-1256"><title>مأرب برس - أخبار اليمن</title></head><body>خبر عاجل في مأرب</body></html>'
+    raw = arabic_html.encode("windows-1256")
+
+    # 1. Via en-tête Content-Type
+    res_hdr = SafeFetchResult(
+        url="https://marebpress.net/",
+        status_code=200,
+        headers={"content-type": "text/html; charset=windows-1256"},
+        content=raw,
+        content_type="text/html; charset=windows-1256",
+    )
+    assert "مأرب برس" in res_hdr.text
+    assert "\ufffd" not in res_hdr.text
+
+    # 2. Via balise HTML <meta> sans en-tête charset HTTP
+    decoded_meta = decode_http_bytes(raw, content_type="text/html")
+    assert "خبر عاجل في مأرب" in decoded_meta
+    assert "\ufffd" not in decoded_meta
+
+

@@ -652,16 +652,48 @@ export function ReaderPane() {
         ) : (
           <>
             <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400 mb-2">
-              <span className="font-bold text-sky-300">{article.source_name}</span>
+              <span className="font-semibold text-sky-300">{article.source_name}</span>
               <span>•</span>
               <span>{formatFullDate(article.published_at)}</span>
               <span>•</span>
               <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[11px] text-slate-200">
                 {ENGINE_META[article.engine]?.label || article.engine}
               </span>
+              {safeHref !== "#" && (
+                <>
+                  <span>•</span>
+                  <a
+                    href={safeHref}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 font-medium text-sky-300 hover:text-sky-200 hover:underline underline-offset-2"
+                  >
+                    <span>Article original</span>
+                    <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  </a>
+                </>
+              )}
             </div>
 
-            <h2 className="text-lg font-extrabold text-white leading-snug mb-3">{displayTitle}</h2>
+            <h2 className="text-lg font-semibold text-white leading-snug mb-3">
+              {safeHref !== "#" ? (
+                <a
+                  href={safeHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title="Ouvrir l'article original dans un nouvel onglet (v)"
+                  className="group inline hover:text-sky-300 hover:underline underline-offset-4 decoration-sky-400/70 transition-colors"
+                >
+                  <span>{displayTitle}</span>
+                  <ExternalLink
+                    className="inline-block ml-1.5 mb-0.5 h-4 w-4 text-slate-400 group-hover:text-sky-300 align-middle"
+                    aria-hidden="true"
+                  />
+                </a>
+              ) : (
+                displayTitle
+              )}
+            </h2>
 
             {/* Bannière d'état de traduction FR / VO */}
             {(article.translation_status === "completed" || article.translation_status === "title_only") && article.title_fr && (
@@ -1165,8 +1197,23 @@ export function ReaderPane() {
                 ))
               ) : (
                 <p className="text-xs italic text-slate-400">
-                  Aucun corps de texte extrait. Cliquez sur le bouton d'extraction plein texte ci-dessus ou ouvrez la source originale.
+                  Aucun corps de texte extrait. Cliquez sur le bouton d&apos;extraction plein texte ci-dessus ou ouvrez la source originale.
                 </p>
+              )}
+
+              {safeHref !== "#" && (
+                <div className="mt-5 pt-3 border-t border-slate-800 flex items-center justify-between gap-2">
+                  <span className="text-[11px] text-slate-400 truncate">Source : {article.source_name}</span>
+                  <a
+                    href={safeHref}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 rounded-[4px] border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-sky-300 hover:border-sky-500/60 hover:bg-slate-800 hover:text-sky-200 transition-colors shrink-0"
+                  >
+                    <span>Lire l&apos;article original</span>
+                    <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                  </a>
+                </div>
               )}
             </div>
           </>

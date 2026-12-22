@@ -10,6 +10,7 @@ Module central de sécurité OpenVeille V6 :
 
 import asyncio
 import base64
+import codecs
 import hashlib
 import hmac
 import ipaddress
@@ -60,6 +61,111 @@ class PayloadTooLargeError(ValueError):
     """Levée lorsque la réponse distante dépasse la limite anti-DoS autorisée."""
 
 
+_CT_CHARSET_RE = re.compile(r"charset\s*=\s*['\"]?([A-Za-z0-9._\-]+)", re.IGNORECASE)
+_META_CHARSET_RE = re.compile(
+    rb"""<meta[^>]+charset\s*=\s*['"]?\s*([A-Za-z0-9._\-]+)""",
+    re.IGNORECASE,
+)
+_XML_ENCODING_RE = re.compile(rb"""<\?xml[^>]+encoding\s*=\s*['"]([A-Za-z0-9._\-]+)['"]""", re.IGNORECASE)
+
+
+def _normalize_charset_name(raw: Optional[str]) -> Optional[str]:
+    if not raw:
+        return None
+    name = raw.strip().strip("'\";").lower()
+    if not name:
+        return None
+    aliases = {
+        "utf8": "utf-8",
+        "win-1256": "windows-1256",
+        "cp1256": "windows-1256",
+        "windows1256": "windows-1256",
+        "win-1252": "windows-1252",
+        "cp1252": "windows-1252",
+        "iso8859-6": "iso-8859-6",
+        "arabic": "iso-8859-6",
+    }
+    name = aliases.get(name, name)
+    try:
+        return codecs.lookup(name).name
+    except LookupError:
+        return None
+
+
+def decode_http_bytes(
+    content: bytes,
+    content_type: str = "",
+    headers: Optional[Dict[str, str]] = None,
+) -> str:
+    """
+    Décode proprement des octets HTTP/HTML/XML multilingues (UTF-8, windows-1256 arabe,
+    iso-8859-6, windows-1252...) sans produire de caractères de remplacement `` (U+FFFD).
+    """
+    if not content:
+        return ""
+
+    # 1. BOM explicite
+    if content.startswith(codecs.BOM_UTF8):
+        return content.decode("utf-8-sig", errors="replace")
+    if content.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return content.decode("utf-16", errors="replace")
+
+    # 2. Détection charset déclaré (en-tête HTTP Content-Type + balise HTML <meta> / XML)
+    declared: List[str] = []
+    ct_val = content_type or (headers.get("content-type", "") if headers else "")
+    if ct_val:
+        m_ct = _CT_CHARSET_RE.search(ct_val)
+        enc = _normalize_charset_name(m_ct.group(1)) if m_ct else None
+        if enc:
+            declared.append(enc)
+
+    head = content[:4096]
+    for pat in (_META_CHARSET_RE, _XML_ENCODING_RE):
+        m = pat.search(head)
+        if m:
+            enc = _normalize_charset_name(m.group(1).decode("ascii", errors="ignore"))
+            if enc and enc not in declared:
+                declared.append(enc)
+
+    # 3. Priorité aux charsets explicitement déclarés (hors iso-8859-1 générique où UTF-8 prime)
+    candidates: List[str] = []
+    for enc in declared:
+        if enc in ("iso8859-1", "latin-1"):
+            continue
+        if enc not in candidates:
+            candidates.append(enc)
+    if "utf-8" not in candidates:
+        candidates.append("utf-8")
+    if any(enc in ("iso8859-1", "latin-1") for enc in declared):
+        candidates.append("cp1252")
+
+    for enc in candidates:
+        try:
+            return content.decode(enc, errors="strict")
+        except (UnicodeDecodeError, LookupError):
+            continue
+
+    # 4. Si un charset non-UTF-8 était déclaré (ex: windows-1256 avec 1 octet isolé invalide), le préférer avant fallback
+    for enc in declared:
+        if enc != "utf-8":
+            try:
+                return content.decode(enc, errors="replace")
+            except LookupError:
+                pass
+
+    # 5. Détection statistique `charset_normalizer` (si disponible)
+    try:
+        from charset_normalizer import from_bytes
+
+        best = from_bytes(content[:65536]).best()
+        if best and best.encoding:
+            return content.decode(best.encoding, errors="replace")
+    except Exception:
+        pass
+
+    return content.decode("utf-8", errors="replace")
+
+
 @dataclass
 class SafeFetchResult:
     url: str
@@ -70,7 +176,7 @@ class SafeFetchResult:
 
     @property
     def text(self) -> str:
-        return self.content.decode("utf-8", errors="replace")
+        return decode_http_bytes(self.content, self.content_type, self.headers)
 
 
 def is_ip_public_and_safe(ip_str: str) -> bool:
