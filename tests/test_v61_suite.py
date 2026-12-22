@@ -386,3 +386,97 @@ async def test_auto_heal_rss_via_google_news_on_cloudflare_403(isolated_env, mon
         assert err is None
         assert cnt == 1
 
+
+def test_unified_revue_bookmark_workflow_sync(client, isolated_env, monkeypatch):
+    """
+    Le bouton unique « Revue » synchronise atomiquement `is_bookmarked` et `workflow_status` :
+    - Retenir -> is_bookmarked=True + workflow_status='proposed' + proposed_by
+    - Retirer -> is_bookmarked=False + workflow_status='raw' + sdat_rubrique=None
+    - PATCH /workflow -> 'raw' désétoile également l'article
+    - Protection PIN Chef de Service empêche un analyste de retirer une dépêche validée
+      ou de réintégrer une dépêche écartée.
+    """
+    ids = _seed_v61_articles()
+    aid = ids[0]
+
+    # 1. Retenir via le bouton unique Revue -> proposed automatiquement
+    r1 = client.post(
+        f"/api/articles/{aid}/bookmark",
+        headers={"X-SDAT-Analyst": "Analyste Souley", "X-SDAT-Role": "analyst"},
+    )
+    assert r1.status_code == 200
+    assert r1.json()["is_bookmarked"] is True
+    assert r1.json()["workflow_status"] == "proposed"
+
+    d1 = client.get(f"/api/articles/{aid}").json()
+    assert d1["is_bookmarked"] is True
+    assert d1["workflow_status"] == "proposed"
+    assert d1["proposed_by"] == "Analyste Souley"
+    assert d1["sdat_rubrique"]
+
+    # 2. Retirer via le même bouton -> raw + sdat_rubrique NULL
+    r2 = client.post(
+        f"/api/articles/{aid}/bookmark",
+        headers={"X-SDAT-Analyst": "Analyste Souley", "X-SDAT-Role": "analyst"},
+    )
+    assert r2.status_code == 200
+    assert r2.json()["is_bookmarked"] is False
+    assert r2.json()["workflow_status"] == "raw"
+
+    d2 = client.get(f"/api/articles/{aid}").json()
+    assert d2["is_bookmarked"] is False
+    assert d2["workflow_status"] == "raw"
+    assert not d2["sdat_rubrique"]
+
+    # 3. Re-retenir puis remettre à 'raw' via /workflow -> désétoile aussi
+    assert client.post(f"/api/articles/{aid}/bookmark").status_code == 200
+    r3 = client.patch(f"/api/articles/{aid}/workflow", json={"workflow_status": "raw"})
+    assert r3.status_code == 200
+    d3 = client.get(f"/api/articles/{aid}").json()
+    assert d3["is_bookmarked"] is False
+    assert d3["workflow_status"] == "raw"
+    assert not d3["sdat_rubrique"]
+
+    # 4. Verrou Chef de Service (SDAT_CHIEF_PIN actif) : l'analyste ne peut pas retirer une dépêche validée
+    #    ni réintégrer une dépêche écartée.
+    from app.core.config import get_settings
+
+    monkeypatch.setenv("SDAT_CHIEF_PIN", "9988")
+    get_settings.cache_clear()
+    try:
+        auth = client.post("/api/actor/chief-unlock", json={"pin": "9988", "actor_name": "Chef SDAT"})
+        assert auth.status_code == 200
+        val = client.patch(f"/api/articles/{aid}/workflow", json={"workflow_status": "validated"})
+        assert val.status_code == 200
+
+        # Verrouiller la session Chef -> redevient Analyste
+        assert client.post("/api/actor/chief-lock").status_code == 200
+        blocked = client.post(
+            f"/api/articles/{aid}/bookmark",
+            headers={"X-SDAT-Analyst": "Analyste Souley", "X-SDAT-Role": "analyst"},
+        )
+        assert blocked.status_code == 403
+
+        # Toujours validée et étoilée en base
+        d4 = client.get(f"/api/articles/{aid}").json()
+        assert d4["is_bookmarked"] is True
+        assert d4["workflow_status"] == "validated"
+
+        # Écarter en tant que Chef -> l'analyste ne peut pas réintégrer via le bouton Revue
+        assert client.post("/api/actor/chief-unlock", json={"pin": "9988", "actor_name": "Chef SDAT"}).status_code == 200
+        assert client.patch(f"/api/articles/{aid}/workflow", json={"workflow_status": "rejected"}).status_code == 200
+        assert client.post("/api/actor/chief-lock").status_code == 200
+
+        blocked_readd = client.post(
+            f"/api/articles/{aid}/bookmark",
+            headers={"X-SDAT-Analyst": "Analyste Souley", "X-SDAT-Role": "analyst"},
+        )
+        assert blocked_readd.status_code == 403
+        d5 = client.get(f"/api/articles/{aid}").json()
+        assert d5["is_bookmarked"] is False
+        assert d5["workflow_status"] == "rejected"
+    finally:
+        monkeypatch.delenv("SDAT_CHIEF_PIN", raising=False)
+        get_settings.cache_clear()
+
+

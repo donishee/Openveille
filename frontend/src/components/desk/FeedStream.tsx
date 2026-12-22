@@ -173,6 +173,7 @@ export function FeedStream() {
   const bookmarkMut = useMutation({
     mutationFn: (id: number) => api.toggleBookmark(id),
     onSuccess: (res) => {
+      queryClient.invalidateQueries({ queryKey: ["article", res.id] });
       queryClient.invalidateQueries({ queryKey: ["articles"] });
       queryClient.invalidateQueries({ queryKey: ["stats"] });
       queryClient.invalidateQueries({ queryKey: ["bulletin"] });

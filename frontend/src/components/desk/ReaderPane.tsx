@@ -190,6 +190,7 @@ export function ReaderPane() {
       queryClient.invalidateQueries({ queryKey: ["bulletin"] });
       pushToast(res.message, res.is_bookmarked ? "success" : "info");
     },
+    onError: (e: Error) => pushToast(e.message, "error"),
   });
 
   const readMut = useMutation({
@@ -450,14 +451,40 @@ export function ReaderPane() {
           <button
             type="button"
             onClick={() => bookmarkMut.mutate()}
-            title="Retenir pour la Revue SDAT (s)"
+            disabled={bookmarkMut.isPending}
+            title={
+              article?.workflow_status === "validated"
+                ? "Dépêche validée dans la Revue SDAT (s)"
+                : article?.is_bookmarked
+                  ? "Retirer de la Revue SDAT (s)"
+                  : "Retenir et proposer à la Revue SDAT (s)"
+            }
             aria-pressed={Boolean(article?.is_bookmarked)}
-            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-semibold ${
-              article?.is_bookmarked ? "bg-amber-500/20 text-amber-300" : "text-slate-300 hover:bg-slate-800"
+            className={`inline-flex items-center gap-1.5 rounded-[4px] border px-2.5 py-1 text-xs font-medium transition-colors disabled:opacity-60 ${
+              article?.workflow_status === "validated"
+                ? "border-[#238551]/60 bg-[#14291f] text-[#72ca9b]"
+                : article?.is_bookmarked
+                  ? "border-[#c87619]/60 bg-[#2e2011] text-[#fbb360]"
+                  : "border-[#2f343c] bg-[#14181d] text-[#dce0e5] hover:bg-[#252a31]"
             }`}
           >
-            <Star className={`h-3.5 w-3.5 ${article?.is_bookmarked ? "fill-amber-400" : ""}`} aria-hidden="true" />
-            <span className="hidden sm:inline">Revue</span>
+            <Star
+              className={`h-3.5 w-3.5 ${
+                article?.workflow_status === "validated"
+                  ? "fill-[#43bf7b] text-[#43bf7b]"
+                  : article?.is_bookmarked
+                    ? "fill-[#ec9a3c] text-[#ec9a3c]"
+                    : "text-[#8f99a8]"
+              }`}
+              aria-hidden="true"
+            />
+            <span className="hidden sm:inline">
+              {article?.workflow_status === "validated"
+                ? "Revue · Validée"
+                : article?.is_bookmarked
+                  ? "Dans la Revue"
+                  : "Retenir · Revue"}
+            </span>
           </button>
 
           <button
@@ -751,45 +778,35 @@ export function ReaderPane() {
               </div>
             )}
 
-            {/* Barre Workflow SDAT (Analyste -> Chef de Service) + Épinglage Dossier */}
-            <div className="mb-4 rounded-xl border border-slate-800 bg-slate-900/75 p-3 flex flex-wrap items-center justify-between gap-2">
+            {/* Barre Circuit SDAT (statut synchronisé avec le bouton unique Revue + actions Chef / Preuve / Dossier) */}
+            <div className="mb-4 rounded-[4px] border border-[#2f343c] bg-[#1c2127] p-3 flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                <span className="font-bold text-slate-400 uppercase tracking-wider">Circuit SDAT :</span>
+                <span className="font-medium text-[#8f99a8] uppercase tracking-wider">Circuit SDAT :</span>
                 {article.workflow_status === "validated" ? (
-                  <span className="inline-flex items-center gap-1 rounded-md bg-emerald-500/20 border border-emerald-500/40 px-2 py-0.5 font-bold text-emerald-200">
+                  <span className="inline-flex items-center gap-1 rounded-[3px] bg-[#14291f] border border-[#238551]/60 px-2 py-0.5 font-medium text-[#72ca9b]">
                     <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
                     Validé par {article.validated_by || "Chef de Service"}
                   </span>
-                ) : article.workflow_status === "proposed" ? (
-                  <span className="rounded-md bg-sky-500/20 border border-sky-500/40 px-2 py-0.5 font-bold text-sky-200">
-                    Proposé par {article.proposed_by || "Analyste"}
+                ) : article.workflow_status === "proposed" || article.is_bookmarked ? (
+                  <span className="rounded-[3px] bg-[#2e2011] border border-[#c87619]/60 px-2 py-0.5 font-medium text-[#fbb360]">
+                    Proposé à la Revue ({article.proposed_by || "Analyste SDAT"})
                   </span>
                 ) : article.workflow_status === "rejected" ? (
-                  <span className="rounded-md bg-rose-500/20 border border-rose-500/40 px-2 py-0.5 font-bold text-rose-200">
+                  <span className="rounded-[3px] bg-[#2e1618] border border-[#cd4246]/60 px-2 py-0.5 font-medium text-[#fa999c]">
                     Écarté ({article.validated_by || "Chef"})
                   </span>
                 ) : (
-                  <span className="text-slate-400">En attente de triage</span>
+                  <span className="text-[#8f99a8]">En attente de triage</span>
                 )}
               </div>
 
               <div className="flex flex-wrap items-center gap-1.5">
-                {article.workflow_status !== "proposed" && article.workflow_status !== "validated" && (
-                  <button
-                    type="button"
-                    onClick={() => workflowMut.mutate("proposed")}
-                    disabled={workflowMut.isPending}
-                    className="rounded-lg border border-sky-500/40 bg-sky-500/15 px-2.5 py-1 text-[11px] font-semibold text-sky-200 hover:bg-sky-500/25"
-                  >
-                    Proposer à la Revue
-                  </button>
-                )}
                 {analystRole === "chief" && article.workflow_status !== "validated" && (
                   <button
                     type="button"
                     onClick={() => workflowMut.mutate("validated")}
                     disabled={workflowMut.isPending}
-                    className="rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-emerald-500"
+                    className="rounded-[4px] bg-[#238551] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#32a467]"
                   >
                     Valider SDAT
                   </button>
@@ -799,7 +816,7 @@ export function ReaderPane() {
                     type="button"
                     onClick={() => workflowMut.mutate("rejected")}
                     disabled={workflowMut.isPending}
-                    className="rounded-lg border border-rose-500/40 bg-rose-950/30 px-2 py-1 text-[11px] font-semibold text-rose-200 hover:bg-rose-900/50"
+                    className="rounded-[4px] border border-[#cd4246]/50 bg-[#2e1618] px-2.5 py-1 text-[11px] font-medium text-[#fa999c] hover:bg-[#451d20]"
                   >
                     Écarter
                   </button>

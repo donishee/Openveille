@@ -62,7 +62,10 @@ export function BulletinAtelierView() {
   const workflowMut = useMutation({
     mutationFn: ({ id, status }: { id: number; status: "proposed" | "validated" | "rejected" }) =>
       api.updateArticleWorkflow(id, status),
-    onSuccess: () => {
+    onSuccess: (_res, vars) => {
+      queryClient.invalidateQueries({ queryKey: ["article", vars.id] });
+      queryClient.invalidateQueries({ queryKey: ["articles"] });
+      queryClient.invalidateQueries({ queryKey: ["stats"] });
       queryClient.invalidateQueries({ queryKey: ["bulletin"] });
       queryClient.invalidateQueries({ queryKey: ["audit-logs"] });
       pushToast("Validation SDAT mise à jour.", "success");

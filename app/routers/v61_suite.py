@@ -594,7 +594,12 @@ async def api_article_workflow(article_id: int, payload: ArticleWorkflowPayload,
                 )
             else:
                 conn.execute(
-                    "UPDATE articles SET workflow_status = 'raw', proposed_by = '', validated_by = '', validated_at = NULL WHERE id = ?",
+                    """
+                    UPDATE articles
+                    SET workflow_status = 'raw', proposed_by = '', validated_by = '', validated_at = NULL,
+                        is_bookmarked = 0, sdat_rubrique = NULL
+                    WHERE id = ?
+                    """,
                     (article_id,),
                 )
             conn.commit()

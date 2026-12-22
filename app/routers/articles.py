@@ -447,44 +447,97 @@ async def set_article_read(article_id: int, payload: ReadStatePayload) -> Dict[s
 
 
 @router.post("/articles/{article_id}/bookmark")
-async def toggle_bookmark(article_id: int, background_tasks: BackgroundTasks) -> Dict[str, Any]:
+async def toggle_bookmark(
+    article_id: int,
+    background_tasks: BackgroundTasks,
+    request: Request,
+) -> Dict[str, Any]:
     """
-    Épingle ou retire une dépêche de la Revue de Presse SDAT.
-    CORRECTION V6 : le désétoilage remet `sdat_rubrique = NULL` afin que la dépêche quitte
-    réellement la Revue de Presse.
+    Action unique unifiée « Revue SDAT » :
+    - Retenir (`is_bookmarked = 1`) : classe en rubrique, sanctuarise le média et synchronise
+      automatiquement le Circuit SDAT vers `workflow_status = 'proposed'` (en préservant `'validated'`).
+    - Retirer (`is_bookmarked = 0`) : remet `sdat_rubrique = NULL` et `workflow_status = 'raw'`
+      (protégé par le verrou Chef de Service si déjà validé avec PIN actif).
     """
+    actor = get_request_actor(request)
     with get_db_connection() as conn:
         row = conn.execute(
-            "SELECT id, title, title_fr, summary, content_clean, keyword_term, image_url, is_bookmarked, sdat_rubrique FROM articles WHERE id = ?",
+            """
+            SELECT id, title, title_fr, summary, content_clean, keyword_term, image_url,
+                   is_bookmarked, sdat_rubrique, COALESCE(workflow_status, 'raw') AS workflow_status
+            FROM articles WHERE id = ?
+            """,
             (article_id,),
         ).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Article introuvable.")
 
+        current_wf = row["workflow_status"] or "raw"
         new_state = 0 if row["is_bookmarked"] else 1
         if new_state == 1:
+            if current_wf == "rejected" and actor["chief_pin_required"] and not actor["is_chief"]:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Seul le Chef de Service peut réintégrer une dépêche préalablement écartée.",
+                )
             rub = row["sdat_rubrique"] or auto_classify_rubrique(
                 row["title_fr"] or row["title"] or "",
                 row["content_clean"] or row["summary"] or "",
                 row["keyword_term"] or "",
             )
-            conn.execute(
-                "UPDATE articles SET is_bookmarked = 1, sdat_rubrique = ?, bulletin_included = 1 WHERE id = ?",
-                (rub, article_id),
-            )
+            next_wf = "validated" if current_wf == "validated" else "proposed"
+            if next_wf == "validated":
+                conn.execute(
+                    "UPDATE articles SET is_bookmarked = 1, sdat_rubrique = ?, bulletin_included = 1 WHERE id = ?",
+                    (rub, article_id),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE articles
+                    SET is_bookmarked = 1, sdat_rubrique = ?, bulletin_included = 1,
+                        workflow_status = 'proposed', proposed_by = ?,
+                        validated_by = CASE WHEN workflow_status = 'rejected' THEN '' ELSE validated_by END,
+                        validated_at = CASE WHEN workflow_status = 'rejected' THEN NULL ELSE validated_at END
+                    WHERE id = ?
+                    """,
+                    (rub, actor["actor"], article_id),
+                )
             conn.commit()
             background_tasks.add_task(sanctuarize_article_media, article_id, row["image_url"])
         else:
+            if current_wf == "validated" and actor["chief_pin_required"] and not actor["is_chief"]:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Seul le Chef de Service peut retirer de la Revue une dépêche déjà validée.",
+                )
+            next_wf = "raw"
             conn.execute(
-                "UPDATE articles SET is_bookmarked = 0, sdat_rubrique = NULL WHERE id = ?",
+                """
+                UPDATE articles
+                SET is_bookmarked = 0, sdat_rubrique = NULL,
+                    workflow_status = 'raw', proposed_by = '', validated_by = '', validated_at = NULL
+                WHERE id = ?
+                """,
                 (article_id,),
             )
             conn.commit()
 
+    await asyncio.to_thread(
+        record_audit_event,
+        actor["actor"],
+        actor["role"],
+        "workflow_proposed" if new_state == 1 else "workflow_raw",
+        "article",
+        article_id,
+        f"Revue SDAT ({'retenu' if new_state else 'retiré'})",
+    )
+
     return {
         "id": article_id,
         "is_bookmarked": bool(new_state),
-        "message": "Retenu pour la Revue de Presse SDAT." if new_state else "Retiré de la Revue de Presse.",
+        "workflow_status": next_wf,
+        "message": "Retenu et proposé à la Revue de Presse SDAT." if new_state else "Retiré de la Revue de Presse SDAT.",
     }
 
 

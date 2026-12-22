@@ -79,6 +79,9 @@ describe("ReaderPane — ouverture/fermeture sans crash React Hooks", () => {
 
     expect(container.textContent).toContain("Sommet de l'IGAD à Djibouti");
     expect(container.textContent).toContain("Contenu intégral traduit en français.");
+    // Bouton unique « Retenir · Revue » synchronisé — aucun doublon « Proposer à la Revue »
+    expect(container.textContent).toContain("Retenir · Revue");
+    expect(container.textContent).not.toContain("Proposer à la Revue");
 
     await act(async () => {
       useDeskStore.getState().selectArticle(null);

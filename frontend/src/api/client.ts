@@ -181,9 +181,10 @@ export const api = {
       body: JSON.stringify({ is_read }),
     }),
   toggleBookmark: (id: number) =>
-    apiFetch<{ id: number; is_bookmarked: boolean; message: string }>(`/api/articles/${id}/bookmark`, {
-      method: "POST",
-    }),
+    apiFetch<{ id: number; is_bookmarked: boolean; workflow_status?: string; message: string }>(
+      `/api/articles/${id}/bookmark`,
+      { method: "POST" }
+    ),
   markAllRead: (params: { keyword_id?: number | null; folder_id?: number | null; source_id?: number | null }) =>
     apiFetch<{ updated_count: number; message: string }>(`/api/articles/mark-all-read${buildQuery(params)}`, {
       method: "POST",
