@@ -448,6 +448,7 @@ export interface AiStatusResponse {
   sovereign_local: boolean;
   detail: string;
   ollama_models: string[];
+  openai_models?: string[];
   config: {
     provider: "disabled" | "ollama" | "gemini" | "openai_compat";
     ollama_base_url: string;

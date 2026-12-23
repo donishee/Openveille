@@ -488,3 +488,87 @@ def test_unified_revue_bookmark_workflow_sync(client, isolated_env, monkeypatch)
         get_settings.cache_clear()
 
 
+@pytest.mark.asyncio
+async def test_mammouth_openai_compat_normalization_fenced_json_and_live_models_check(isolated_env):
+    """
+    Vérifie la prise en charge complète de Mammouth.ai / OpenAI-compatible :
+    - Normalisation URL (/v1/chat/completions -> /v1)
+    - Vérification réelle GET /v1/models (200 -> liste modèles, 401 -> refusé)
+    - Parsing JSON robuste même entouré de ```json ... ``` + repli HTTP 400 sur response_format.
+    """
+    from app.services.ai_engine import (
+        ChiefNoteDraftSchema,
+        _call_openai_compat_json,
+        _normalize_openai_base_url,
+        get_ai_status,
+        update_ai_config,
+    )
+
+    assert _normalize_openai_base_url("https://api.mammouth.ai/v1/chat/completions") == "https://api.mammouth.ai/v1"
+    assert _normalize_openai_base_url("https://api.mammouth.ai") == "https://api.mammouth.ai/v1"
+
+    update_ai_config({
+        "provider": "openai_compat",
+        "openai_compat_base_url": "https://api.mammouth.ai/v1/chat/completions",
+        "openai_compat_model": "claude-sonnet-5-5",
+        "openai_compat_api_key": "sk-mammouth-test-1234",
+    })
+
+    with respx.mock:
+        # 1. GET /v1/models valide -> available=True + liste modèles
+        respx.get("https://api.mammouth.ai/v1/models").mock(
+            return_value=httpx.Response(
+                200,
+                json={"data": [{"id": "gpt-4.1"}, {"id": "claude-sonnet-5-5"}, {"id": "gemini-4-hydrogen"}]},
+            )
+        )
+        st_ok = await get_ai_status()
+        assert st_ok["available"] is True
+        assert "claude-sonnet-5-5" in st_ok["openai_models"]
+
+        # 2. Clé refusée 401 -> available=False + message clair
+        respx.get("https://api.mammouth.ai/v1/models").mock(return_value=httpx.Response(401, text="Unauthorized"))
+        st_401 = await get_ai_status()
+        assert st_401["available"] is False
+        assert "401" in st_401["detail"]
+
+        # 3. Appel /chat/completions : 1er rejet HTTP 400 response_format -> repli auto + JSON entouré ```json
+        calls = {"n": 0}
+
+        def _chat_side_effect(request: httpx.Request) -> httpx.Response:
+            calls["n"] += 1
+            body = json.loads(request.content.decode("utf-8"))
+            if calls["n"] == 1:
+                assert "response_format" in body
+                return httpx.Response(400, json={"error": {"message": "response_format json_object unsupported"}})
+            assert "response_format" not in body
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [
+                        {
+                            "message": {
+                                "content": '```json\n{"chief_note": "Situation stable sur Bab el-Mandeb.", "key_watchpoints": ["Doraleh"]}\n```'
+                            }
+                        }
+                    ]
+                },
+            )
+
+        respx.post("https://api.mammouth.ai/v1/chat/completions").mock(side_effect=_chat_side_effect)
+        parsed = await _call_openai_compat_json(
+            {
+                "openai_compat_base_url": "https://api.mammouth.ai/v1/chat/completions",
+                "openai_compat_model": "claude-sonnet-5-5",
+                "openai_compat_api_key": "sk-mammouth-test-1234",
+            },
+            "System",
+            "User",
+            ChiefNoteDraftSchema,
+        )
+        assert calls["n"] == 2
+        assert parsed.chief_note == "Situation stable sur Bab el-Mandeb."
+        assert parsed.key_watchpoints == ["Doraleh"]
+
+
+

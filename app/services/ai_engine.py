@@ -199,15 +199,49 @@ def _call_gemini_json_sync(
     return schema_cls.model_validate_json(interaction.output_text)
 
 
+def _normalize_openai_base_url(raw_url: str) -> str:
+    """Normalise une Base URL OpenAI-compatible (ex: Mammouth.ai, vLLM, Mistral)."""
+    url = (raw_url or "").strip().rstrip("/")
+    if not url:
+        return ""
+    for suffix in ("/chat/completions", "/completions", "/models"):
+        if url.lower().endswith(suffix):
+            url = url[: -len(suffix)].rstrip("/")
+    if url.lower() == "https://api.mammouth.ai":
+        url = "https://api.mammouth.ai/v1"
+    return url
+
+
+def _extract_json_payload(raw_text: str) -> str:
+    """Extrait proprement un objet JSON même entouré de balises Markdown ```json ... ``` ou de texte."""
+    txt = (raw_text or "").strip()
+    if not txt:
+        return txt
+    if txt.startswith("```"):
+        lines = txt.splitlines()
+        if lines and lines[0].lstrip().startswith("```"):
+            lines = lines[1:]
+        if lines and lines[-1].strip().startswith("```"):
+            lines = lines[:-1]
+        txt = "\n".join(lines).strip()
+    if txt.startswith("{") and txt.endswith("}"):
+        return txt
+    start = txt.find("{")
+    end = txt.rfind("}")
+    if start != -1 and end > start:
+        return txt[start : end + 1].strip()
+    return txt
+
+
 async def _call_openai_compat_json(
     cfg: Dict[str, Any],
     system_prompt: str,
     user_prompt: str,
     schema_cls: type[BaseModel],
 ) -> BaseModel:
-    base_url = (cfg.get("openai_compat_base_url") or "").rstrip("/")
-    model = cfg.get("openai_compat_model") or ""
-    api_key = cfg.get("openai_compat_api_key") or ""
+    base_url = _normalize_openai_base_url(cfg.get("openai_compat_base_url") or "")
+    model = (cfg.get("openai_compat_model") or "").strip()
+    api_key = (cfg.get("openai_compat_api_key") or "").strip()
     if not base_url or not model:
         raise ValueError("Configuration OpenAI-compatible incomplète (URL ou modèle manquant).")
 
@@ -216,19 +250,62 @@ async def _call_openai_compat_json(
         headers["Authorization"] = f"Bearer {api_key}"
 
     schema_hint = json.dumps(schema_cls.model_json_schema(), ensure_ascii=False)
-    payload = {
+    messages = [
+        {
+            "role": "system",
+            "content": (
+                f"{system_prompt}\n"
+                f"Réponds STRICTEMENT avec un objet JSON valide (sans texte ni bloc Markdown autour) "
+                f"conforme à ce schéma : {schema_hint}"
+            ),
+        },
+        {"role": "user", "content": user_prompt},
+    ]
+    payload: Dict[str, Any] = {
         "model": model,
         "temperature": 0.2,
         "response_format": {"type": "json_object"},
-        "messages": [
-            {"role": "system", "content": f"{system_prompt}\nRéponds STRICTEMENT en JSON conforme à ce schéma : {schema_hint}"},
-            {"role": "user", "content": user_prompt},
-        ],
+        "messages": messages,
     }
-    async with httpx.AsyncClient(timeout=60.0) as client:
+
+    settings = get_settings()
+    client_kwargs: Dict[str, Any] = {"timeout": 60.0}
+    if (settings.outbound_http_proxy or "").strip():
+        client_kwargs["proxy"] = settings.outbound_http_proxy.strip()
+
+    async with httpx.AsyncClient(**client_kwargs) as client:
         resp = await client.post(f"{base_url}/chat/completions", headers=headers, json=payload)
+
+        # Certains modèles routés via passerelles multi-LLM (ex: Claude ou modèles de raisonnement sur Mammouth.ai)
+        # refusent `response_format` ou `temperature` en HTTP 400/422 -> repli automatique sans ces paramètres.
+        if resp.status_code in (400, 422):
+            err_body = (resp.text or "").lower()
+            fallback_payload: Dict[str, Any] = {"model": model, "messages": messages}
+            if "temperature" not in err_body:
+                fallback_payload["temperature"] = 0.2
+            if "response_format" in err_body or "json_object" in err_body or "temperature" in err_body:
+                resp = await client.post(f"{base_url}/chat/completions", headers=headers, json=fallback_payload)
+
+        if resp.status_code in (401, 403):
+            raise RuntimeError(f"Clé API refusée par le fournisseur ({resp.status_code}). Vérifiez votre clé dans Moteur IA.")
+        if resp.status_code == 402:
+            raise RuntimeError("Crédits API insuffisants sur votre compte fournisseur (HTTP 402).")
+        if resp.status_code == 404:
+            raise RuntimeError(f"Endpoint ou modèle '{model}' introuvable sur {base_url} (HTTP 404).")
+        if resp.status_code == 429:
+            raise RuntimeError("Quota / limite de requêtes atteinte chez le fournisseur IA (HTTP 429).")
         resp.raise_for_status()
-        raw_text = resp.json()["choices"][0]["message"]["content"].strip()
+
+        data = resp.json()
+        choices = data.get("choices") or []
+        if not choices:
+            raise ValueError("Réponse vide renvoyée par l'API OpenAI-compatible.")
+        content = choices[0].get("message", {}).get("content", "")
+        if isinstance(content, list):
+            content = "".join(
+                part.get("text", "") if isinstance(part, dict) else str(part) for part in content
+            )
+        raw_text = _extract_json_payload(str(content))
         return schema_cls.model_validate_json(raw_text)
 
 
@@ -242,7 +319,11 @@ async def run_structured_ai(
     provider = cfg["provider"]
 
     if provider == "disabled":
-        raise RuntimeError("Le moteur IA est actuellement désactivé. Activez Ollama (local) ou une API dans les Paramètres IA.")
+        if cfg.get("blocked_by_sovereign_mode"):
+            raise RuntimeError(
+                "API IA externe bloquée par le Mode Souverain Strict (Cyber → OPSEC). Utilisez Ollama local ou désactivez ce verrou."
+            )
+        raise RuntimeError("Le moteur IA est actuellement désactivé. Activez Ollama (local) ou une API dans Moteur IA.")
     if provider == "ollama":
         return await _call_ollama_json(cfg, system_prompt, user_prompt, schema_cls)
     if provider == "gemini":
@@ -254,7 +335,7 @@ async def run_structured_ai(
 
 
 async def get_ai_status() -> Dict[str, Any]:
-    """Vérifie l'état du fournisseur IA configuré (et liste les modèles Ollama locaux si joignable)."""
+    """Vérifie l'état du fournisseur IA configuré (et liste les modèles Ollama / OpenAI-compatibles)."""
     cfg_masked = get_effective_ai_config(mask_secrets=True)
     cfg = get_effective_ai_config(mask_secrets=False)
     provider = cfg["provider"]
@@ -265,11 +346,15 @@ async def get_ai_status() -> Dict[str, Any]:
         "sovereign_local": provider == "ollama",
         "detail": "",
         "ollama_models": [],
+        "openai_models": [],
         "config": cfg_masked,
     }
 
     if provider == "disabled":
-        status["detail"] = "Mode hors IA (100 % déterministe). Prêt à activer Ollama local ou API externe."
+        if cfg.get("blocked_by_sovereign_mode"):
+            status["detail"] = "API IA externe bloquée par le Mode Souverain Strict (Cyber → OPSEC)."
+        else:
+            status["detail"] = "Mode hors IA (100 % déterministe). Prêt à activer Ollama local ou API externe."
         return status
 
     if provider == "ollama":
@@ -297,11 +382,56 @@ async def get_ai_status() -> Dict[str, Any]:
         return status
 
     if provider == "openai_compat":
-        if cfg.get("openai_compat_base_url") and cfg.get("openai_compat_model"):
-            status["available"] = True
-            status["detail"] = f"API compatible OpenAI configurée ({cfg['openai_compat_model']})."
-        else:
-            status["detail"] = "URL ou modèle OpenAI-compatible manquant."
+        base_url = _normalize_openai_base_url(cfg.get("openai_compat_base_url") or "")
+        model = (cfg.get("openai_compat_model") or "").strip()
+        api_key = (cfg.get("openai_compat_api_key") or "").strip()
+        if not base_url or not model:
+            status["detail"] = "URL de base (/v1) ou nom du modèle manquant."
+            return status
+
+        headers = {"Accept": "application/json"}
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+
+        settings = get_settings()
+        client_kwargs: Dict[str, Any] = {"timeout": 6.0}
+        if (settings.outbound_http_proxy or "").strip():
+            client_kwargs["proxy"] = settings.outbound_http_proxy.strip()
+
+        try:
+            async with httpx.AsyncClient(**client_kwargs) as client:
+                r = await client.get(f"{base_url}/models", headers=headers)
+            if r.status_code == 200:
+                payload = r.json()
+                raw_models = payload.get("data", []) if isinstance(payload, dict) else []
+                models = sorted(
+                    {
+                        str(m.get("id")).strip()
+                        for m in raw_models
+                        if isinstance(m, dict) and m.get("id")
+                    }
+                )
+                status["openai_models"] = models
+                status["available"] = True
+                if models and model not in models and model not in ("mammouth-recommended", "mammouth", "claude"):
+                    status["detail"] = (
+                        f"Connexion réussie ({len(models)} modèle(s) détecté(s)), "
+                        f"mais vérifiez l'identifiant « {model} » dans la liste."
+                    )
+                else:
+                    status["detail"] = f"Connexion vérifiée — modèle actif : {model} ({len(models)} modèle(s) disponibles)."
+            elif r.status_code in (401, 403):
+                status["available"] = False
+                status["detail"] = f"Clé API refusée (HTTP {r.status_code}) — vérifiez votre clé sur {base_url}."
+            elif r.status_code in (404, 405):
+                status["available"] = True
+                status["detail"] = f"API compatible OpenAI configurée ({model}) — endpoint /models non exposé."
+            else:
+                status["available"] = False
+                status["detail"] = f"L'API a répondu HTTP {r.status_code} sur {base_url}/models."
+        except Exception as exc:
+            status["available"] = False
+            status["detail"] = f"Serveur API injoignable sur {base_url} ({exc})."
         return status
 
     return status

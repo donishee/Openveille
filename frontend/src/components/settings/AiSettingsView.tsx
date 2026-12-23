@@ -78,9 +78,9 @@ export function AiSettingsView() {
     {
       id: "openai_compat",
       title: "API Compatible OpenAI",
-      desc: "Serveur interne vLLM, LM Studio ou fournisseur compatible /v1/chat/completions.",
+      desc: "Mammouth.ai, Mistral API, OpenAI, vLLM ou LM Studio (tout fournisseur /v1/chat/completions).",
       icon: Cpu,
-      badge: "Flexible",
+      badge: "Mammouth.ai / Flexible",
     },
     {
       id: "disabled",
@@ -96,7 +96,7 @@ export function AiSettingsView() {
       <div>
         <h1 className="text-xl font-extrabold text-white flex items-center gap-2">
           <Cpu className="h-5 w-5 text-violet-400" aria-hidden="true" />
-          Moteur IA Hybride Souverain (Phase 2)
+          Moteur IA Hybride
         </h1>
         <p className="text-xs text-slate-400 mt-0.5">
           Alimente l'analyse 1-clic des dépêches, la pré-rédaction de la Note Chef de Veille et la synthèse exécutive SITREP.
@@ -242,43 +242,98 @@ export function AiSettingsView() {
         )}
 
         {provider === "openai_compat" && (
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            <div>
-              <label htmlFor="oa-url" className="block text-xs font-semibold text-slate-300 mb-1">
-                Base URL (`/v1`)
-              </label>
-              <input
-                id="oa-url"
-                value={oaUrl}
-                onChange={(e) => setOaUrl(e.target.value)}
-                placeholder="http://127.0.0.1:8000/v1"
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100"
-              />
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center gap-2 text-[11px]">
+              <span className="text-slate-400 font-medium">Préréglages rapides :</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setOaUrl("https://api.mammouth.ai/v1");
+                  if (!oaModel || oaModel === "mistral-small-latest") setOaModel("gpt-4.1");
+                }}
+                className="rounded-[4px] border border-[#2d72d2]/60 bg-[#18283e] px-2 py-0.5 font-medium text-[#8abbff] hover:bg-[#1f3552]"
+              >
+                Mammouth.ai
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setOaUrl("https://api.mistral.ai/v1");
+                  setOaModel("mistral-small-latest");
+                }}
+                className="rounded-[4px] border border-slate-700 bg-slate-950 px-2 py-0.5 text-slate-300 hover:text-white"
+              >
+                Mistral API
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setOaUrl("http://127.0.0.1:1234/v1");
+                  if (!oaModel) setOaModel("local-model");
+                }}
+                className="rounded-[4px] border border-slate-700 bg-slate-950 px-2 py-0.5 text-slate-300 hover:text-white"
+              >
+                LM Studio / vLLM local
+              </button>
             </div>
-            <div>
-              <label htmlFor="oa-model" className="block text-xs font-semibold text-slate-300 mb-1">
-                Nom du modèle
-              </label>
-              <input
-                id="oa-model"
-                value={oaModel}
-                onChange={(e) => setOaModel(e.target.value)}
-                placeholder="mistral-small-latest"
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100"
-              />
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div>
+                <label htmlFor="oa-url" className="block text-xs font-semibold text-slate-300 mb-1">
+                  Base URL (<code>/v1</code>)
+                </label>
+                <input
+                  id="oa-url"
+                  value={oaUrl}
+                  onChange={(e) => setOaUrl(e.target.value)}
+                  placeholder="https://api.mammouth.ai/v1"
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100"
+                />
+              </div>
+              <div>
+                <label htmlFor="oa-model" className="block text-xs font-semibold text-slate-300 mb-1">
+                  Identifiant du modèle
+                </label>
+                <input
+                  id="oa-model"
+                  value={oaModel}
+                  onChange={(e) => setOaModel(e.target.value)}
+                  list="openai-models-list"
+                  placeholder="gpt-4.1, claude-sonnet-5-5, gemini-4-hydrogen..."
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100"
+                />
+                <datalist id="openai-models-list">
+                  {Array.from(
+                    new Set([
+                      ...(st?.openai_models || []),
+                      "gpt-4.1",
+                      "claude-sonnet-5-5",
+                      "gemini-4-hydrogen",
+                      "mistral-large-4",
+                      "mammouth-recommended",
+                    ])
+                  ).map((m) => (
+                    <option key={m} value={m} />
+                  ))}
+                </datalist>
+              </div>
+              <div>
+                <label htmlFor="oa-key" className="block text-xs font-semibold text-slate-300 mb-1">
+                  Clé API (Bearer Token)
+                </label>
+                <input
+                  id="oa-key"
+                  type="password"
+                  value={oaKey}
+                  onChange={(e) => setOaKey(e.target.value)}
+                  placeholder="sk-..."
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100"
+                />
+              </div>
             </div>
-            <div>
-              <label htmlFor="oa-key" className="block text-xs font-semibold text-slate-300 mb-1">
-                Clé API (optionnelle si local)
-              </label>
-              <input
-                id="oa-key"
-                type="password"
-                value={oaKey}
-                onChange={(e) => setOaKey(e.target.value)}
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100"
-              />
-            </div>
+            <p className="text-[11px] text-slate-400">
+              Pour <strong>Mammouth.ai</strong> : saisissez <code>https://api.mammouth.ai/v1</code>, choisissez le modèle voulu puis collez votre clé API. Le test de connexion interroge <code>/v1/models</code> et charge la liste réelle des modèles de votre compte.
+            </p>
           </div>
         )}
 
