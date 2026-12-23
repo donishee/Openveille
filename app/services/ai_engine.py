@@ -15,10 +15,11 @@ Fournit 3 tâches analytiques structurées SDAT :
 import asyncio
 import json
 import logging
+import re
 from typing import Any, Dict, List, Literal, Optional
 
 import httpx
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from app.core.config import get_settings
 from app.core.security import normalize_nato_score
@@ -166,7 +167,7 @@ async def _call_ollama_json(
         resp.raise_for_status()
         data = resp.json()
         raw_text = data.get("message", {}).get("content", "").strip()
-        return schema_cls.model_validate_json(raw_text)
+        return _validate_structured_json(raw_text, schema_cls)
 
 
 def _call_gemini_json_sync(
@@ -212,9 +213,12 @@ def _normalize_openai_base_url(raw_url: str) -> str:
     return url
 
 
+_THINK_BLOCK_RE = re.compile(r"<think>.*?</think>", re.IGNORECASE | re.DOTALL)
+
+
 def _extract_json_payload(raw_text: str) -> str:
-    """Extrait proprement un objet JSON même entouré de balises Markdown ```json ... ``` ou de texte."""
-    txt = (raw_text or "").strip()
+    """Extrait proprement un objet JSON même précédé d'un bloc <think>...</think> ou entouré de ```json ... ```."""
+    txt = _THINK_BLOCK_RE.sub("", (raw_text or "")).strip()
     if not txt:
         return txt
     if txt.startswith("```"):
@@ -233,6 +237,47 @@ def _extract_json_payload(raw_text: str) -> str:
     return txt
 
 
+def _build_flat_json_template(schema_cls: type[BaseModel]) -> str:
+    """
+    Génère un gabarit JSON plat concret (sans métadonnées JSON Schema 'properties'/'type'/'required')
+    afin d'éviter que les modèles DeepSeek/Mistral/Claude ne recopient la structure du schéma au lieu des données.
+    """
+    schema = schema_cls.model_json_schema()
+    props = schema.get("properties") or {}
+    template: Dict[str, Any] = {}
+    for field_name, meta in props.items():
+        desc = str(meta.get("description") or field_name)
+        ftype = meta.get("type")
+        if ftype == "array":
+            template[field_name] = [f"<{desc}>"]
+        elif ftype in ("number", "integer"):
+            template[field_name] = 0.0
+        elif ftype == "boolean":
+            template[field_name] = False
+        else:
+            template[field_name] = f"<{desc}>"
+    return json.dumps(template, ensure_ascii=False, indent=2)
+
+
+def _validate_structured_json(raw_text: str, schema_cls: type[BaseModel]) -> BaseModel:
+    """Parse et valide un JSON LLM en déballant proprement d'éventuels conteneurs parasites."""
+    cleaned = _extract_json_payload(raw_text)
+    parsed = json.loads(cleaned)
+    expected_keys = set(schema_cls.model_fields.keys())
+
+    if isinstance(parsed, dict) and not (expected_keys & set(parsed.keys())):
+        # Si le modèle a enveloppé la réponse dans {"data": {...}}, {"result": {...}} ou {"properties": {...}}
+        for wrapper_key in ("data", "result", "output", "response", "properties"):
+            inner = parsed.get(wrapper_key)
+            if isinstance(inner, dict) and (expected_keys & set(inner.keys())):
+                # Vérifier que ce n'est pas juste une recopie du schéma ({"type": "string", "description": ...})
+                if not all(isinstance(v, dict) and "type" in v for v in inner.values()):
+                    parsed = inner
+                    break
+
+    return schema_cls.model_validate(parsed)
+
+
 async def _call_openai_compat_json(
     cfg: Dict[str, Any],
     system_prompt: str,
@@ -249,38 +294,40 @@ async def _call_openai_compat_json(
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
 
-    schema_hint = json.dumps(schema_cls.model_json_schema(), ensure_ascii=False)
+    flat_template = _build_flat_json_template(schema_cls)
+    required_keys_str = ", ".join(schema_cls.model_fields.keys())
     messages = [
         {
             "role": "system",
             "content": (
-                f"{system_prompt}\n"
-                f"Réponds STRICTEMENT avec un objet JSON valide (sans texte ni bloc Markdown autour) "
-                f"conforme à ce schéma : {schema_hint}"
+                f"{system_prompt}\n\n"
+                f"FORMAT DE SORTIE OBLIGATOIRE : réponds UNIQUEMENT par un objet JSON valide contenant exactement "
+                f"les clés suivantes remplies avec ton analyse en français ({required_keys_str}). "
+                f"Ne renvoie JAMAIS de schéma JSON (interdiction absolue des clés 'properties', 'required', 'title', 'type'), "
+                f"ni de balises Markdown :\n{flat_template}"
             ),
         },
         {"role": "user", "content": user_prompt},
     ]
-    payload: Dict[str, Any] = {
-        "model": model,
-        "temperature": 0.2,
-        "response_format": {"type": "json_object"},
-        "messages": messages,
-    }
 
     settings = get_settings()
     client_kwargs: Dict[str, Any] = {"timeout": 60.0}
     if (settings.outbound_http_proxy or "").strip():
         client_kwargs["proxy"] = settings.outbound_http_proxy.strip()
 
-    async with httpx.AsyncClient(**client_kwargs) as client:
+    async def _post_chat(client: httpx.AsyncClient, msgs: List[Dict[str, str]]) -> str:
+        payload: Dict[str, Any] = {
+            "model": model,
+            "temperature": 0.2,
+            "response_format": {"type": "json_object"},
+            "messages": msgs,
+        }
         resp = await client.post(f"{base_url}/chat/completions", headers=headers, json=payload)
 
-        # Certains modèles routés via passerelles multi-LLM (ex: Claude ou modèles de raisonnement sur Mammouth.ai)
-        # refusent `response_format` ou `temperature` en HTTP 400/422 -> repli automatique sans ces paramètres.
+        # Repli automatique si le modèle refuse `response_format` ou `temperature` en HTTP 400/422
         if resp.status_code in (400, 422):
             err_body = (resp.text or "").lower()
-            fallback_payload: Dict[str, Any] = {"model": model, "messages": messages}
+            fallback_payload: Dict[str, Any] = {"model": model, "messages": msgs}
             if "temperature" not in err_body:
                 fallback_payload["temperature"] = 0.2
             if "response_format" in err_body or "json_object" in err_body or "temperature" in err_body:
@@ -305,8 +352,28 @@ async def _call_openai_compat_json(
             content = "".join(
                 part.get("text", "") if isinstance(part, dict) else str(part) for part in content
             )
-        raw_text = _extract_json_payload(str(content))
-        return schema_cls.model_validate_json(raw_text)
+        return str(content)
+
+    async with httpx.AsyncClient(**client_kwargs) as client:
+        raw_content = await _post_chat(client, messages)
+        try:
+            return _validate_structured_json(raw_content, schema_cls)
+        except (ValidationError, json.JSONDecodeError, ValueError) as first_err:
+            # 1 tentative d'auto-réparation ciblée si le modèle a renvoyé un schéma ou un JSON mal formé
+            logger.warning(f"Auto-réparation JSON OpenAI-compat ({model}) après 1re tentative invalide: {first_err}")
+            repair_messages = messages + [
+                {"role": "assistant", "content": raw_content[:2000]},
+                {
+                    "role": "user",
+                    "content": (
+                        f"Erreur de format : tu dois renvoyer un objet JSON plat contenant directement "
+                        f"les valeurs réelles pour les clés : {required_keys_str} "
+                        f"(sans 'properties' ni schéma JSON). Réponds uniquement avec le JSON corrigé."
+                    ),
+                },
+            ]
+            repaired_content = await _post_chat(client, repair_messages)
+            return _validate_structured_json(repaired_content, schema_cls)
 
 
 async def run_structured_ai(

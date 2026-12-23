@@ -570,5 +570,59 @@ async def test_mammouth_openai_compat_normalization_fenced_json_and_live_models_
         assert parsed.chief_note == "Situation stable sur Bab el-Mandeb."
         assert parsed.key_watchpoints == ["Doraleh"]
 
+        # 4. Auto-réparation si un modèle (ex: DeepSeek) renvoie un schéma {"properties": ...} puis un bloc <think>
+        from app.services.ai_engine import SitrepBriefSchema
+
+        repair_calls = {"n": 0}
+
+        def _schema_echo_then_think(request: httpx.Request) -> httpx.Response:
+            repair_calls["n"] += 1
+            if repair_calls["n"] == 1:
+                return httpx.Response(
+                    200,
+                    json={
+                        "choices": [
+                            {
+                                "message": {
+                                    "content": json.dumps(SitrepBriefSchema.model_json_schema())
+                                }
+                            }
+                        ]
+                    },
+                )
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [
+                        {
+                            "message": {
+                                "content": (
+                                    "<think>Analyse interne avec {accolades}</think>\n"
+                                    '{"executive_summary": "Situation sous vigilance en Mer Rouge.", '
+                                    '"theater_highlights": ["Djibouti: stable"], '
+                                    '"weak_signals_assessment": "Hausse de vélocité Corne de l\'Afrique."}'
+                                )
+                            }
+                        }
+                    ]
+                },
+            )
+
+        respx.post("https://api.mammouth.ai/v1/chat/completions").mock(side_effect=_schema_echo_then_think)
+        sitrep = await _call_openai_compat_json(
+            {
+                "openai_compat_base_url": "https://api.mammouth.ai/v1",
+                "openai_compat_model": "deepseek-v4.1-flash-1214",
+                "openai_compat_api_key": "sk-mammouth-test-1234",
+            },
+            "System",
+            "User",
+            SitrepBriefSchema,
+        )
+        assert repair_calls["n"] == 2
+        assert "Mer Rouge" in sitrep.executive_summary
+        assert sitrep.theater_highlights == ["Djibouti: stable"]
+
+
 
 
