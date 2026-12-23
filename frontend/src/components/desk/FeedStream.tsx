@@ -5,6 +5,7 @@ import {
   Columns2,
   FileText,
   FilterX,
+  GitCompareArrows,
   Languages,
   LayoutGrid,
   Link2,
@@ -19,6 +20,7 @@ import { api } from "../../api/client";
 import { useDeskStore } from "../../stores/useDeskStore";
 import type { ArticleSummary } from "../../types/api";
 import { ENGINE_META, NATO_OPTIONS, formatRelativeTime, getProxiedImageUrl, sanitizeHexColor } from "../../utils/safe";
+import { ClusterCompareModal } from "./ClusterCompareModal";
 
 const ENGINE_KEYS = ["gdelt", "telegram", "facebook", "youtube", "audio_transcript", "web_feed", "monitor", "bing", "google", "yahoo", "direct", "rss_regional"];
 
@@ -43,6 +45,11 @@ export function FeedStream() {
   const queryClient = useQueryClient();
   const attemptedAutoIdsRef = useRef<Set<number>>(new Set());
   const [translatingIds, setTranslatingIds] = useState<Set<number>>(new Set());
+  const [compareTarget, setCompareTarget] = useState<{
+    clusterKey?: string | null;
+    articleId: number;
+    titleHint: string;
+  } | null>(null);
 
   const { data: stats } = useQuery({
     queryKey: ["stats"],
@@ -591,6 +598,24 @@ export function FeedStream() {
                       </button>
 
                       <div className="flex items-center gap-1.5 shrink-0">
+                        {Boolean(art.ai_cluster_id || art.corroboration_count > 0) && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setCompareTarget({
+                                clusterKey: art.ai_cluster_id,
+                                articleId: art.id,
+                                titleHint: title,
+                              });
+                            }}
+                            title="Comparer les angles et faits entre sources du cluster (R3)"
+                            className="inline-flex items-center gap-1 rounded-[4px] border border-[#4c90f0]/45 bg-[#162436] px-2 py-0.5 text-[11px] font-semibold text-[#8abbff] hover:border-[#4c90f0] hover:bg-[#1e334d] hover:text-white transition-colors"
+                          >
+                            <GitCompareArrows className="h-3 w-3 shrink-0" aria-hidden="true" />
+                            <span className="hidden sm:inline">Comparer les sources</span>
+                          </button>
+                        )}
                         {renderTranslateBtn(true)}
                         <button
                           type="button"
@@ -728,9 +753,27 @@ export function FeedStream() {
                         ))}
                       </div>
 
-                      <div className="border-t border-slate-800/70 pt-2 flex items-center justify-between gap-2 text-[11px] text-slate-400">
+                      <div className="border-t border-slate-800/70 pt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
                         <span className="truncate">{art.keyword_term || "Veille"} • {art.reading_time_min} min</span>
-                        <div className="flex items-center gap-1.5 shrink-0">
+                        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                          {Boolean(art.ai_cluster_id || art.corroboration_count > 0) && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setCompareTarget({
+                                  clusterKey: art.ai_cluster_id,
+                                  articleId: art.id,
+                                  titleHint: title,
+                                });
+                              }}
+                              title="Comparer les angles et faits entre sources du cluster (R3)"
+                              className="inline-flex items-center gap-1 rounded-[4px] border border-[#4c90f0]/45 bg-[#162436] px-2 py-0.5 text-[11px] font-semibold text-[#8abbff] hover:border-[#4c90f0] hover:bg-[#1e334d] hover:text-white transition-colors"
+                            >
+                              <GitCompareArrows className="h-3 w-3 shrink-0" aria-hidden="true" />
+                              <span>Comparer les sources</span>
+                            </button>
+                          )}
                           {renderTranslateBtn(false)}
                           <button
                             type="button"
@@ -769,6 +812,18 @@ export function FeedStream() {
           </>
         )}
       </div>
+
+      <ClusterCompareModal
+        open={compareTarget !== null}
+        onClose={() => setCompareTarget(null)}
+        clusterKey={compareTarget?.clusterKey}
+        articleId={compareTarget?.articleId}
+        titleHint={compareTarget?.titleHint}
+        onSelectArticle={(articleId) => {
+          setCompareTarget(null);
+          selectArticle(articleId);
+        }}
+      />
     </main>
   );
 }

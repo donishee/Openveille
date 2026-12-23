@@ -1,33 +1,58 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Archive,
   ArrowDown,
   ArrowUp,
   BookOpen,
+  Check,
   CheckCircle2,
   Copy,
   FileDown,
   GitCompare,
   History,
+  Loader2,
   Pencil,
   Printer,
+  RefreshCw,
   Send,
+  ShieldAlert,
   ShieldCheck,
   Sparkles,
   Trash2,
   Wand2,
+  XCircle,
 } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { api } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import { useDeskStore } from "../../stores/useDeskStore";
-import type { BulletinArticle } from "../../types/api";
-import { NATO_OPTIONS, SDAT_RUBRIQUES } from "../../utils/safe";
+import type {
+  AiWindowHours,
+  BulletinArticle,
+  BulletinTop10Response,
+  Top10SuggestionItem,
+} from "../../types/api";
+import { NATO_OPTIONS, SDAT_RUBRIQUES, formatRelativeTime } from "../../utils/safe";
 import { ModalDialog } from "../ui/ModalDialog";
 
 function getDefaultSdatEdition(): string {
   const hour = new Date().getHours();
   return hour < 14 ? "Mi-Journée" : "Soirée";
+}
+
+function getDefaultTop10Hours(edition: string): AiWindowHours {
+  return edition === "Soirée" ? 24 : 12;
+}
+
+function normalizeEditionKey(ed: string): string {
+  return (
+    ed
+      .normalize("NFKD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "_")
+      .replace(/^_+|_+$/g, "") || "mi_journee"
+  );
 }
 
 function normalizeEditionValue(raw?: string): string {
@@ -61,8 +86,21 @@ export function BulletinAtelierView() {
   const [leftArchiveId, setLeftArchiveId] = useState<number | "">("");
   const [rightArchiveId, setRightArchiveId] = useState<number | "">("");
 
+  // R4. Pré-sélection Intelligente « Top 10 Revue »
+  const [top10Hours, setTop10Hours] = useState<AiWindowHours>(() =>
+    getDefaultTop10Hours(getDefaultSdatEdition())
+  );
+  const top10HoursManualRef = useRef(false);
+  const [top10Data, setTop10Data] = useState<BulletinTop10Response | null>(null);
+  const [top10Loading, setTop10Loading] = useState(false);
+  const [top10Error, setTop10Error] = useState<{ status: number; message: string } | null>(null);
+  const [decidingIds, setDecidingIds] = useState<Set<number>>(new Set());
+  const top10ReqSeqRef = useRef(0);
+
   const analystRole = useDeskStore((s) => s.analystRole);
   const chiefPinRequired = useDeskStore((s) => s.chiefPinRequired);
+  const setActiveSection = useDeskStore((s) => s.setActiveSection);
+  const selectArticle = useDeskStore((s) => s.selectArticle);
   const pushToast = useDeskStore((s) => s.pushToast);
   const queryClient = useQueryClient();
 
@@ -108,11 +146,151 @@ export function BulletinAtelierView() {
   useEffect(() => {
     const d = starredQuery.data?.draft;
     if (d) {
-      setEdition(normalizeEditionValue(d.edition));
+      const nextEd = normalizeEditionValue(d.edition);
+      setEdition(nextEd);
+      if (!top10HoursManualRef.current) {
+        setTop10Hours(getDefaultTop10Hours(nextEd));
+      }
       setDensity(d.density_mode || "complet");
       setChiefNote(d.chief_note || "");
     }
   }, [starredQuery.data?.draft?.chief_note, starredQuery.data?.draft?.edition]);
+
+  // Lecture passive du cache R4 Top 10 (0 appel IA automatique)
+  useEffect(() => {
+    if (tab !== "atelier") return;
+    const seq = ++top10ReqSeqRef.current;
+    const cacheKey = `r4_top10:${top10Hours}h:${normalizeEditionKey(edition)}`;
+    setTop10Error(null);
+    let cancelled = false;
+    api
+      .getAiModuleCache<BulletinTop10Response>("r4_top10", cacheKey)
+      .then((res) => {
+        if (cancelled || top10ReqSeqRef.current !== seq) return;
+        if (res.cached && res.data) {
+          setTop10Data(res.data);
+        } else {
+          setTop10Data(null);
+        }
+      })
+      .catch(() => {
+        // Lookup passif silencieux
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [tab, top10Hours, edition]);
+
+  const handleSuggestTop10 = useCallback(
+    async (forceRefresh = false) => {
+      const seq = ++top10ReqSeqRef.current;
+      setTop10Loading(true);
+      setTop10Error(null);
+      try {
+        const res = await api.suggestBulletinTop10(top10Hours, edition, forceRefresh);
+        if (top10ReqSeqRef.current !== seq) return;
+        setTop10Data(res);
+        if (forceRefresh) {
+          pushToast("Pré-sélection Top 10 IA actualisée.", "success");
+        } else if (!res.cached) {
+          pushToast(
+            `${res.suggestions.length} dépêche(s) incontournable(s) pré-sélectionnée(s) sur ${top10Hours}h.`,
+            "success"
+          );
+        }
+      } catch (err) {
+        if (top10ReqSeqRef.current !== seq) return;
+        if (err instanceof ApiError) {
+          setTop10Error({ status: err.status, message: err.message });
+          if (err.status === 503) pushToast(err.message, "warning");
+        } else {
+          setTop10Error({
+            status: 502,
+            message: err instanceof Error ? err.message : "Erreur lors de la suggestion Top 10 IA.",
+          });
+        }
+      } finally {
+        if (top10ReqSeqRef.current === seq) {
+          setTop10Loading(false);
+        }
+      }
+    },
+    [top10Hours, edition, pushToast]
+  );
+
+  const handleDecideTop10 = useCallback(
+    async (item: Top10SuggestionItem, decision: "accept" | "reject") => {
+      setDecidingIds((prev) => new Set(prev).add(item.article_id));
+      try {
+        await api.decideBulletinTop10(item.article_id, {
+          decision,
+          rubrique: decision === "accept" ? item.rubrique : undefined,
+          cache_key: top10Data?.cache_key,
+        });
+        const nextStatus = decision === "accept" ? "accepted" : "rejected";
+        setTop10Data((prev) =>
+          prev
+            ? {
+                ...prev,
+                suggestions: prev.suggestions.map((s) =>
+                  s.article_id === item.article_id ? { ...s, decision: nextStatus } : s
+                ),
+              }
+            : prev
+        );
+        if (decision === "accept") {
+          queryClient.invalidateQueries({ queryKey: ["bulletin"] });
+          queryClient.invalidateQueries({ queryKey: ["articles"] });
+          queryClient.invalidateQueries({ queryKey: ["stats"] });
+          queryClient.invalidateQueries({ queryKey: ["audit-logs"] });
+          pushToast(`Dépêche #${item.article_id} validée et ajoutée à la rubrique SDAT.`, "success");
+        } else {
+          queryClient.invalidateQueries({ queryKey: ["audit-logs"] });
+          pushToast(`Suggestion #${item.article_id} écartée.`, "info");
+        }
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : "Échec de la décision Top 10.", "error");
+      } finally {
+        setDecidingIds((prev) => {
+          const next = new Set(prev);
+          next.delete(item.article_id);
+          return next;
+        });
+      }
+    },
+    [top10Data?.cache_key, queryClient, pushToast]
+  );
+
+  const groupedTop10 = useMemo(() => {
+    const suggestions = top10Data?.suggestions ?? [];
+    if (suggestions.length === 0) return [];
+    const byRubrique = new Map<string, Top10SuggestionItem[]>();
+    for (const r of SDAT_RUBRIQUES) {
+      byRubrique.set(r, []);
+    }
+    const extra: Top10SuggestionItem[] = [];
+    for (const item of suggestions) {
+      const bucket = byRubrique.get(item.rubrique);
+      if (bucket) {
+        bucket.push(item);
+      } else {
+        extra.push(item);
+      }
+    }
+    const groups = Array.from(byRubrique.entries())
+      .filter(([, list]) => list.length > 0)
+      .map(([rubrique, list]) => ({
+        rubrique,
+        items: [...list].sort((a, b) => a.priorite_rang - b.priorite_rang),
+      }));
+    if (extra.length > 0) {
+      groups.push({
+        rubrique: "Autres propositions",
+        items: [...extra].sort((a, b) => a.priorite_rang - b.priorite_rang),
+      });
+    }
+    return groups;
+  }, [top10Data?.suggestions]);
 
   const saveDraftMut = useMutation({
     mutationFn: () =>
@@ -287,7 +465,13 @@ export function BulletinAtelierView() {
                 <select
                   aria-label="Édition du bulletin"
                   value={edition}
-                  onChange={(e) => setEdition(e.target.value)}
+                  onChange={(e) => {
+                    const nextEd = e.target.value;
+                    setEdition(nextEd);
+                    if (!top10HoursManualRef.current) {
+                      setTop10Hours(getDefaultTop10Hours(nextEd));
+                    }
+                  }}
                   className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs font-semibold text-slate-100"
                 >
                   <option value="Mi-Journée">Revue de Mi-Journée (12h)</option>
@@ -335,6 +519,44 @@ export function BulletinAtelierView() {
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
+                <div
+                  role="group"
+                  aria-label="Fenêtre d'analyse Top 10 IA"
+                  className="inline-flex items-center rounded-[4px] border border-[#2f343c] bg-[#111418] p-0.5"
+                >
+                  {([6, 12, 24] as const).map((h) => (
+                    <button
+                      key={h}
+                      type="button"
+                      onClick={() => {
+                        top10HoursManualRef.current = true;
+                        setTop10Hours(h);
+                      }}
+                      aria-pressed={top10Hours === h}
+                      className={`rounded-[3px] px-2 py-1 text-[11px] font-semibold ov-tabular transition-colors ${
+                        top10Hours === h
+                          ? "bg-[#4c90f0] text-white"
+                          : "text-slate-300 hover:bg-[#252a31] hover:text-white"
+                      }`}
+                    >
+                      {h}h
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleSuggestTop10(false)}
+                  disabled={top10Loading}
+                  title={`Pré-sélectionner les 10 dépêches incontournables (${edition}, fenêtre ${top10Hours}h)`}
+                  className="inline-flex items-center gap-1.5 rounded-[4px] border border-[#4c90f0]/60 bg-[#162436] px-3 py-1.5 text-xs font-semibold text-[#8abbff] hover:border-[#4c90f0] hover:bg-[#1e334d] hover:text-white disabled:opacity-50 transition-colors"
+                >
+                  {top10Loading ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                  <span>Suggérer Top 10</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => prepareMut.mutate()}
@@ -469,6 +691,230 @@ export function BulletinAtelierView() {
               />
             </div>
           </div>
+
+          {/* Panneau R4 : Pré-sélection Top 10 IA */}
+          {(top10Loading || top10Error || top10Data) && (
+            <section
+              aria-label="Pré-sélection Top 10 IA"
+              className="rounded-[4px] border border-[#4c90f0]/45 bg-[#16202c] p-4 space-y-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#252a31] pb-2.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Sparkles className="h-4 w-4 text-[#4c90f0]" aria-hidden="true" />
+                  <h2 className="text-xs font-bold uppercase tracking-wider text-[#8abbff]">
+                    Pré-sélection Top 10 IA — {edition} ({top10Hours}h)
+                  </h2>
+                  {top10Data && (
+                    <span
+                      className={`rounded border px-1.5 py-0.5 font-mono text-[10px] ${
+                        top10Data.cached
+                          ? "border-emerald-700/50 bg-emerald-950/50 text-emerald-300"
+                          : "border-[#4c90f0]/40 bg-[#162436] text-[#8abbff]"
+                      }`}
+                    >
+                      {top10Data.cached ? "Cache" : "Analyse IA"}
+                    </span>
+                  )}
+                  {top10Data?.cached_at && (
+                    <span className="text-[11px] text-slate-400 ov-tabular">
+                      {formatRelativeTime(top10Data.cached_at)}
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2">
+                  {top10Data && (
+                    <span className="text-[11px] text-slate-400 ov-tabular">
+                      {top10Data.suggestions.length} proposition(s)
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    disabled={top10Loading}
+                    onClick={() => void handleSuggestTop10(true)}
+                    className="inline-flex items-center gap-1 rounded-[4px] border border-[#2f343c] bg-[#1c2127] px-2.5 py-1 text-[11px] font-semibold text-slate-200 hover:border-[#4c90f0] hover:text-white disabled:opacity-50"
+                  >
+                    <RefreshCw className={`h-3 w-3 ${top10Loading ? "animate-spin" : ""}`} aria-hidden="true" />
+                    <span>Actualiser</span>
+                  </button>
+                </div>
+              </div>
+
+              {top10Loading && !top10Data && (
+                <div className="space-y-2 py-1" aria-busy="true">
+                  <div className="flex items-center gap-2 text-xs text-[#8abbff]">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-[#4c90f0]" aria-hidden="true" />
+                    <span>
+                      Sélection des 10 dépêches incontournables sur les titres et clusters ({top10Hours}h)…
+                    </span>
+                  </div>
+                  <div className="h-14 animate-pulse rounded bg-[#111418] border border-[#252a31]" />
+                  <div className="h-24 animate-pulse rounded bg-[#111418] border border-[#252a31]" />
+                </div>
+              )}
+
+              {top10Error && (
+                <div
+                  role="alert"
+                  className={`rounded-[4px] border p-3 flex items-start justify-between gap-2.5 ${
+                    top10Error.status === 503 || top10Error.status === 400
+                      ? "border-amber-600/50 bg-amber-950/40 text-amber-100"
+                      : "border-rose-600/50 bg-rose-950/40 text-rose-100"
+                  }`}
+                >
+                  <div className="flex items-start gap-2 min-w-0">
+                    <ShieldAlert className="h-4 w-4 shrink-0 text-amber-400 mt-0.5" aria-hidden="true" />
+                    <div className="space-y-0.5 text-xs">
+                      <p className="font-bold">
+                        {top10Error.status === 503
+                          ? "Fournisseur IA désactivé ou indisponible (503)"
+                          : top10Error.status === 400
+                            ? "Aucune dépêche exploitable sur cette fenêtre (400)"
+                            : `Erreur lors de la suggestion Top 10 (${top10Error.status})`}
+                      </p>
+                      <p className="opacity-90">{top10Error.message}</p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={top10Loading}
+                    onClick={() => void handleSuggestTop10(false)}
+                    className="shrink-0 inline-flex items-center gap-1 rounded-[4px] border border-slate-600 bg-[#1c2127] px-2.5 py-1 text-[11px] font-semibold text-slate-100 hover:border-[#4c90f0]"
+                  >
+                    <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                    Réessayer
+                  </button>
+                </div>
+              )}
+
+              {top10Data && (
+                <div className="space-y-3">
+                  {top10Data.edition_resume && (
+                    <div className="rounded-[4px] border border-[#2f343c] bg-[#111418] px-3 py-2 text-xs text-slate-200 leading-relaxed">
+                      {top10Data.edition_resume}
+                    </div>
+                  )}
+
+                  {groupedTop10.length === 0 ? (
+                    <p className="text-xs text-slate-400">
+                      Aucune proposition retournée pour cette fenêtre.
+                    </p>
+                  ) : (
+                    <div className="space-y-3">
+                      {groupedTop10.map((group) => (
+                        <div
+                          key={group.rubrique}
+                          className="rounded-[4px] border border-[#2f343c] bg-[#111418] p-3 space-y-2"
+                        >
+                          <div className="flex items-center justify-between gap-2 border-b border-[#252a31] pb-1.5">
+                            <h3 className="text-[11px] font-bold uppercase tracking-wider text-amber-300">
+                              {group.rubrique}
+                            </h3>
+                            <span className="text-[10px] text-slate-400 ov-tabular">
+                              {group.items.length} dépêche(s)
+                            </span>
+                          </div>
+
+                          <ul className="space-y-2">
+                            {group.items.map((item) => {
+                              const isBusy = decidingIds.has(item.article_id);
+                              const isAccepted = item.decision === "accepted";
+                              const isRejected = item.decision === "rejected";
+                              const displayTitle =
+                                item.title_fr || item.title || `Dépêche #${item.article_id}`;
+                              return (
+                                <li
+                                  key={item.article_id}
+                                  className={`rounded-[4px] border px-3 py-2.5 flex flex-wrap items-center justify-between gap-3 transition-colors ${
+                                    isAccepted
+                                      ? "border-[#238551]/60 bg-[#14291f]/50"
+                                      : isRejected
+                                        ? "border-[#252a31] bg-[#14181d] opacity-60"
+                                        : "border-[#252a31] bg-[#1c2127]"
+                                  }`}
+                                >
+                                  <div className="min-w-0 flex-1 space-y-1">
+                                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                                      <span className="rounded-[3px] border border-[#4c90f0]/45 bg-[#162436] px-1.5 py-0.5 font-mono ov-tabular text-[10px] font-bold text-[#8abbff]">
+                                        #{item.priorite_rang}
+                                      </span>
+                                      {item.source_name && (
+                                        <span className="font-semibold text-sky-300">
+                                          {item.source_name}
+                                        </span>
+                                      )}
+                                      {item.published_at && (
+                                        <span className="text-slate-400 ov-tabular">
+                                          • {formatRelativeTime(item.published_at)}
+                                        </span>
+                                      )}
+                                      {isAccepted && (
+                                        <span className="rounded-[3px] border border-[#238551]/60 bg-[#14291f] px-1.5 py-0.5 text-[10px] font-semibold text-[#72ca9b]">
+                                          Retenue
+                                        </span>
+                                      )}
+                                      {isRejected && (
+                                        <span className="rounded-[3px] border border-rose-500/40 bg-rose-950/40 px-1.5 py-0.5 text-[10px] font-semibold text-rose-300">
+                                          Rejetée
+                                        </span>
+                                      )}
+                                    </div>
+
+                                    <div>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setActiveSection("desk");
+                                          selectArticle(item.article_id);
+                                        }}
+                                        title={`Inspecter la dépêche #${item.article_id} dans le Desk`}
+                                        className="text-left text-xs font-bold text-slate-100 hover:text-[#8abbff] hover:underline"
+                                      >
+                                        {displayTitle}
+                                      </button>
+                                    </div>
+
+                                    <p className="text-[11px] text-slate-300 leading-snug">
+                                      {item.justification}
+                                    </p>
+                                  </div>
+
+                                  <div className="flex items-center gap-1.5 shrink-0">
+                                    <button
+                                      type="button"
+                                      disabled={isBusy || isAccepted}
+                                      onClick={() => void handleDecideTop10(item, "accept")}
+                                      className="inline-flex items-center gap-1 rounded-[4px] bg-[#238551] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#32a467] disabled:opacity-50 transition-colors"
+                                    >
+                                      {isBusy ? (
+                                        <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                                      ) : (
+                                        <Check className="h-3 w-3" aria-hidden="true" />
+                                      )}
+                                      <span>{isAccepted ? "Validée" : "Valider"}</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={isBusy || isRejected}
+                                      onClick={() => void handleDecideTop10(item, "reject")}
+                                      className="inline-flex items-center gap-1 rounded-[4px] border border-[#cd4246]/50 bg-[#2e1618] px-2.5 py-1 text-[11px] font-semibold text-[#fa999c] hover:bg-[#451d20] disabled:opacity-50 transition-colors"
+                                    >
+                                      <XCircle className="h-3 w-3" aria-hidden="true" />
+                                      <span>{isRejected ? "Rejetée" : "Rejeter"}</span>
+                                    </button>
+                                  </div>
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </section>
+          )}
 
           {/* Liste des dépêches de la revue (tiroir d'édition en colonne propre !) */}
           <div className="space-y-2.5">

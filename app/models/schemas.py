@@ -464,3 +464,267 @@ class SourceReliabilityPayload(BaseModel):
     def clean_grade(cls, v: str) -> str:
         from app.core.security import normalize_source_grade
         return normalize_source_grade(v)
+
+
+# -------------------------------------------------------------
+# SCHÉMAS V9.5 — 5 MODULES D'ANALYSE IA À LA DEMANDE (R1–R5)
+# -------------------------------------------------------------
+
+class AiSitrepNarrativesPayload(BaseModel):
+    hours: Literal[6, 12, 24] = 24
+    force_refresh: bool = False
+
+
+class AiArticleContextPayload(BaseModel):
+    force_refresh: bool = False
+
+
+class AiClusterComparePayload(BaseModel):
+    cluster_key: Optional[str] = Field(default=None, max_length=160)
+    article_id: Optional[int] = Field(default=None, ge=1)
+    force_refresh: bool = False
+
+
+class AiTop10SuggestPayload(BaseModel):
+    hours: Literal[6, 12, 24] = 12
+    edition: str = Field(default="Mi-Journée", max_length=40)
+    force_refresh: bool = False
+
+
+class AiTop10DecidePayload(BaseModel):
+    decision: Literal["accept", "reject"]
+    rubrique: Optional[str] = Field(default=None, max_length=120)
+    cache_key: Optional[str] = Field(default=None, max_length=160)
+
+
+class AiSemanticGraphPayload(BaseModel):
+    hours: Literal[6, 12, 24] = 24
+    force_refresh: bool = False
+
+
+# --- Modèles de sortie structurée LLM (R1–R5) ---
+
+class NarrativeStepItem(BaseModel):
+    horodatage: str = Field(description="Horodatage ISO ou lisible de l'étape")
+    source: str = Field(description="Nom du média, canal Telegram ou page Facebook")
+    canal_type: Literal["officiel", "presse", "militant_osint"] = Field(
+        description="Type de canal : officiel, presse ou militant_osint"
+    )
+    etape: Literal["source_initiale", "relais", "derive_angle"] = Field(
+        description="Rôle chronologique : source_initiale, relais ou derive_angle"
+    )
+    angle_observe: str = Field(description="Angle éditorial ou cadrage observé à cette étape")
+    article_id: Optional[int] = Field(default=None, description="ID numérique [#ID] si dépêche Desk, sinon null")
+
+
+class NarrativeContradictionItem(BaseModel):
+    sujet: str = Field(description="Point factuel ou événement contesté")
+    version_medias_officiels: str = Field(description="Version portée par les médias/sources officielles")
+    version_canaux_militants: str = Field(description="Version portée par les canaux militants/OSINT")
+    article_ids: List[int] = Field(default_factory=list, description="Liste des IDs [#ID] associés")
+
+
+class NarrativeItem(BaseModel):
+    narrative_title: str = Field(description="Titre synthétique du narratif dominant")
+    these_poussee: str = Field(description="Thèse centrale poussée sur la fenêtre")
+    elements_de_langage: List[str] = Field(
+        default_factory=list,
+        description="Expressions, slogans ou éléments de langage répétés",
+    )
+    acteurs_amplificateurs: List[str] = Field(
+        default_factory=list,
+        description="Canaux Telegram, pages Facebook, médias ou acteurs amplifiant ce narratif",
+    )
+    chronologie_reprise: List[NarrativeStepItem] = Field(
+        default_factory=list,
+        description="Chronologie ordonnée : source_initiale -> relais -> derive_angle",
+    )
+    contradictions_factuelles: List[NarrativeContradictionItem] = Field(
+        default_factory=list,
+        description="Contradictions factuelles entre médias officiels et canaux militants",
+    )
+    article_ids: List[int] = Field(default_factory=list, description="IDs [#ID] des dépêches liées")
+
+
+class NarrativesAnalysisSchema(BaseModel):
+    window_summary: str = Field(
+        description="Résumé transversal en français du paysage informationnel sur la fenêtre"
+    )
+    narratives: List[NarrativeItem] = Field(
+        default_factory=list,
+        description="1 à 6 narratifs dominants regroupés sur la fenêtre",
+    )
+
+
+class ContextLinkItem(BaseModel):
+    titre: str = Field(description="Titre court de la filiation, contradiction ou évolution")
+    detail: str = Field(description="Explication factuelle en français sourcée avec [#ID]")
+    article_ids: List[int] = Field(default_factory=list, description="IDs [#ID] cités")
+
+
+class SuggestedCaseSchema(BaseModel):
+    case_id: Optional[int] = Field(default=None, description="ID numérique du Dossier d'enquête ouvert pertinent, sinon null")
+    code_ref: str = Field(default="", description="Code référence du dossier (ex: DOS-2026-001)")
+    title: str = Field(default="", description="Intitulé du Dossier d'enquête")
+    raison: str = Field(default="", description="Justification du rattachement proposé")
+
+
+class ArticleContextLinksSchema(BaseModel):
+    synthese_filiation: str = Field(
+        description="Synthèse de filiation et contexte en français citant impérativement les sources [#ID]"
+    )
+    liens_causaux: List[ContextLinkItem] = Field(
+        default_factory=list,
+        description="Liens causaux identifiés avec [#ID]",
+    )
+    contradictions_sources: List[ContextLinkItem] = Field(
+        default_factory=list,
+        description="Contradictions factuelles entre sources avec [#ID]",
+    )
+    evolution_precedents_jours: List[ContextLinkItem] = Field(
+        default_factory=list,
+        description="Évolution par rapport aux jours précédents avec [#ID]",
+    )
+    dossier_suggere: Optional[SuggestedCaseSchema] = Field(
+        default=None,
+        description="Dossier d'enquête ouvert suggéré si pertinent, sinon null",
+    )
+
+
+class ConfirmedFactSchema(BaseModel):
+    fait: str = Field(description="Fait confirmé de façon concordante par les sources")
+    sources: List[str] = Field(default_factory=list, description="Noms des sources confirmant ce fait")
+    article_ids: List[int] = Field(default_factory=list, description="IDs [#ID] associés")
+
+
+class DivergentPointSchema(BaseModel):
+    point: str = Field(description="Point factuel divergent ou non confirmé")
+    versions_en_presence: str = Field(description="Résumé des versions ou affirmations divergentes")
+    statut: Literal["divergent", "non_confirme"] = Field(
+        description="Statut : divergent ou non_confirme"
+    )
+    article_ids: List[int] = Field(default_factory=list, description="IDs [#ID] associés")
+
+
+class SourceAngleSchema(BaseModel):
+    source_name: str = Field(description="Nom exact de la source comparée")
+    article_id: Optional[int] = Field(default=None, description="ID [#ID] de la dépêche de cette source")
+    angle_editorial: str = Field(description="Angle éditorial privilégié par cette source")
+    biais_detecte: str = Field(description="Biais, prisme ou emphase détectée (ou 'Neutre / factuel')")
+    tons_ou_cadre: str = Field(description="Ton ou cadrage dominant (ex: alarmiste, institutionnel, militant)")
+
+
+class ClusterComparisonSchema(BaseModel):
+    evenement_resume: str = Field(description="Synthèse neutre de l'événement couvert par ces sources")
+    faits_confirmes_par_tous: List[ConfirmedFactSchema] = Field(
+        default_factory=list,
+        description="Faits confirmés de manière concordante par les sources",
+    )
+    points_divergents_ou_non_confirmes: List[DivergentPointSchema] = Field(
+        default_factory=list,
+        description="Points divergents ou non recoupés entre sources",
+    )
+    angles_biais_par_source: List[SourceAngleSchema] = Field(
+        default_factory=list,
+        description="Comparatif d'angle éditorial et de biais par source",
+    )
+
+
+class Top10SuggestionItem(BaseModel):
+    article_id: int = Field(description="ID numérique exact de la dépêche sélectionnée")
+    rubrique: str = Field(description="L'une des 5 rubriques SDAT officielles exactes")
+    justification: str = Field(description="Justification en 1 ligne concise en français")
+    priorite_rang: int = Field(default=1, description="Rang de priorité de 1 à 10")
+
+
+class Top10BulletinSchema(BaseModel):
+    edition_resume: str = Field(description="Résumé court de l'équilibre éditorial du Top 10 proposé")
+    suggestions: List[Top10SuggestionItem] = Field(
+        default_factory=list,
+        description="Jusqu'à 10 dépêches incontournables réparties dans les 5 rubriques SDAT",
+    )
+
+
+class SemanticRelationItem(BaseModel):
+    source_actor: str = Field(description="Acteur, infrastructure, organisation ou lieu émetteur de l'action")
+    relation_label: str = Field(description="Verbe ou type de relation court qualifié (ex: accuse, accord, revendique frappe)")
+    relation_category: Literal["hostile", "cooperation", "diplomatie", "economie", "operation", "autre"] = Field(
+        description="Catégorie de relation"
+    )
+    target_actor: str = Field(description="Acteur, infrastructure, navire ou État cible de l'action")
+    evidence: str = Field(description="Courte justification factuelle citant [#ID]")
+    article_ids: List[int] = Field(default_factory=list, description="IDs [#ID] sourcés")
+
+
+class SemanticGraphSchema(BaseModel):
+    summary: str = Field(description="Synthèse courte des dynamiques relationnelles extraites")
+    relations: List[SemanticRelationItem] = Field(
+        default_factory=list,
+        description="Jusqu'à 30 relations sémantiques orientées extraites",
+    )
+
+
+# --- Modèles de réponse API R1–R5 ---
+
+class AiModuleCacheLookupResponse(BaseModel):
+    cached: bool
+    cache_key: str
+    cached_at: Optional[str] = None
+    data: Optional[Dict[str, Any]] = None
+
+
+class AiSitrepNarrativesResponse(NarrativesAnalysisSchema):
+    cache_key: str
+    hours: Literal[6, 12, 24]
+    sources_breakdown: Dict[str, int]
+    facebook_post_ids: List[int] = Field(default_factory=list)
+    cached: bool
+    cached_at: str
+
+
+class AiArticleContextResponse(ArticleContextLinksSchema):
+    article_id: int
+    cache_key: str
+    candidates_articles: List[Dict[str, Any]] = Field(default_factory=list)
+    cached: bool
+    cached_at: str
+
+
+class AiClusterCompareResponse(ClusterComparisonSchema):
+    cache_key: str
+    cluster_key: str
+    sources_count: int
+    coverage_status: str
+    coverage_note: str
+    sources_meta: List[Dict[str, Any]] = Field(default_factory=list)
+    cached: bool
+    cached_at: str
+
+
+class AiTop10SuggestResponse(BaseModel):
+    edition_resume: str
+    suggestions: List[Dict[str, Any]]
+    hours: Literal[6, 12, 24]
+    edition: str
+    rubriques: List[str]
+    cache_key: str
+    cached: bool
+    cached_at: str
+
+
+class AiTop10DecideResponse(BaseModel):
+    article_id: int
+    decision: Literal["accepted", "rejected"]
+    rubrique: str = ""
+    workflow_status: str
+    is_bookmarked: bool
+    updated_cache_keys: List[str] = Field(default_factory=list)
+
+
+class AiSemanticGraphResponse(SemanticGraphSchema):
+    cache_key: str
+    hours: Literal[6, 12, 24]
+    articles_analyzed: int
+    extra_nodes: List[Dict[str, Any]] = Field(default_factory=list)
+    cached: bool
+    cached_at: str

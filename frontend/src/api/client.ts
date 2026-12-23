@@ -1,6 +1,9 @@
 import type {
+  AiModuleCacheResponse,
   AiStatusResponse,
+  AiWindowHours,
   ArchiveRagResponse,
+  ArticleContextLinksResponse,
   ArticleDetail,
   ArticlesPageResponse,
   AudioJobItem,
@@ -12,8 +15,10 @@ import type {
   BulletinArticle,
   BulletinCompareResponse,
   BulletinQualityCheck,
+  BulletinTop10Response,
   CaseDetail,
   CaseSummary,
+  ClusterComparisonResponse,
   CorrelationResponse,
   CyberAdvisoryListResponse,
   CyberBrandWatchItem,
@@ -46,8 +51,10 @@ import type {
   SanctionEntityMatch,
   SanctionsSearchResponse,
   SavedViewItem,
+  SemanticGraphResponse,
   SitrepArchiveItem,
   SitrepData,
+  SitrepNarrativesResponse,
   SolarChronoResponse,
   SourceHealthEvent,
   SourceItem,
@@ -55,6 +62,7 @@ import type {
   TacticalMapResponse,
   TagItem,
   ThreatFeedsResponse,
+  Top10DecideResponse,
   TranslationStatusResponse,
   VideoArchiveItem,
   VideoArchiverStatus,
@@ -1030,4 +1038,52 @@ export const api = {
       `/api/socmint/facebook-media/${encodeURIComponent(sha256)}/analyze-avatar${buildQuery({ label })}`,
       { method: "POST", timeoutMs: 45_000 }
     ),
+
+  // === V9.5 MODULES D'ANALYSE IA À LA DEMANDE (R1-R5 + CACHE PASSIF) ===
+  getAiModuleCache: <T = unknown>(moduleName: string, cacheKey: string) =>
+    apiFetch<AiModuleCacheResponse<T>>(
+      `/api/ai/modules/cache${buildQuery({ module_name: moduleName, cache_key: cacheKey })}`
+    ),
+  analyzeSitrepNarratives: (hours: AiWindowHours, forceRefresh = false) =>
+    apiFetch<SitrepNarrativesResponse>("/api/ai/sitrep-narratives", {
+      method: "POST",
+      body: JSON.stringify({ hours, force_refresh: forceRefresh }),
+      timeoutMs: 150_000,
+    }),
+  getArticleContextLinks: (articleId: number, forceRefresh = false) =>
+    apiFetch<ArticleContextLinksResponse>(`/api/ai/articles/${articleId}/context-links`, {
+      method: "POST",
+      body: JSON.stringify({ force_refresh: forceRefresh }),
+      timeoutMs: 150_000,
+    }),
+  compareClusterSources: (params: { clusterKey?: string; articleId?: number; forceRefresh?: boolean }) =>
+    apiFetch<ClusterComparisonResponse>("/api/ai/clusters/compare", {
+      method: "POST",
+      body: JSON.stringify({
+        cluster_key: params.clusterKey ?? null,
+        article_id: params.articleId ?? null,
+        force_refresh: Boolean(params.forceRefresh),
+      }),
+      timeoutMs: 150_000,
+    }),
+  suggestBulletinTop10: (hours: AiWindowHours, edition: string, forceRefresh = false) =>
+    apiFetch<BulletinTop10Response>("/api/ai/bulletin-top10", {
+      method: "POST",
+      body: JSON.stringify({ hours, edition, force_refresh: forceRefresh }),
+      timeoutMs: 150_000,
+    }),
+  decideBulletinTop10: (
+    articleId: number,
+    payload: { decision: "accept" | "reject"; rubrique?: string; cache_key?: string }
+  ) =>
+    apiFetch<Top10DecideResponse>(`/api/ai/bulletin-top10/${articleId}/decide`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  extractSemanticEntityGraph: (hours: AiWindowHours, forceRefresh = false) =>
+    apiFetch<SemanticGraphResponse>("/api/ai/entities/semantic-graph", {
+      method: "POST",
+      body: JSON.stringify({ hours, force_refresh: forceRefresh }),
+      timeoutMs: 150_000,
+    }),
 };

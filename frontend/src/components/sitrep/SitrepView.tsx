@@ -4,6 +4,7 @@ import {
   ChevronDown,
   ChevronRight,
   Flame,
+  GitCompareArrows,
   Link2,
   Radar,
   RefreshCw,
@@ -25,13 +26,16 @@ import { useDeskStore } from "../../stores/useDeskStore";
 import { formatRelativeTime, sanitizeHexColor } from "../../utils/safe";
 import { ArchiveRagPanel, PropagationPanel } from "./PropagationAndRagPanels";
 import { MonthlyReportPanel, MorningSitrepPanel } from "./MorningSitrepAndMonthlyPanels";
+import { SitrepNarrativesPanel } from "./SitrepNarrativesPanel";
+import { ClusterCompareModal } from "../desk/ClusterCompareModal";
 
 const SERIES_COLORS = ["#38bdf8", "#f59e0b", "#10b981", "#ec4899", "#ef4444", "#a855f7"];
 
 export function SitrepView() {
-  const [subTab, setSubTab] = useState<"overview" | "morning" | "monthly" | "propagation" | "rag">("overview");
+  const [subTab, setSubTab] = useState<"overview" | "narratives" | "morning" | "monthly" | "propagation" | "rag">("overview");
   const [hours, setHours] = useState(24);
   const [openCluster, setOpenCluster] = useState<string | null>(null);
+  const [compareTarget, setCompareTarget] = useState<{ clusterKey: string; titleHint: string } | null>(null);
   const [aiBrief, setAiBrief] = useState<{
     executive_summary: string;
     theater_highlights: string[];
@@ -139,6 +143,7 @@ export function SitrepView() {
       <div role="tablist" className="flex flex-wrap gap-1.5 border-b border-slate-800 pb-3">
         {[
           { id: "overview" as const, label: "Vue d'ensemble & Signaux faibles" },
+          { id: "narratives" as const, label: "Narratifs" },
           { id: "morning" as const, label: "SITREP Matinal 07h EAT" },
           { id: "monthly" as const, label: "Rapport Mensuel (Word / Excel)" },
           { id: "propagation" as const, label: "Patient Zéro & Propagande" },
@@ -161,7 +166,9 @@ export function SitrepView() {
         ))}
       </div>
 
-      {subTab === "morning" ? (
+      {subTab === "narratives" ? (
+        <SitrepNarrativesPanel />
+      ) : subTab === "morning" ? (
         <MorningSitrepPanel />
       ) : subTab === "monthly" ? (
         <MonthlyReportPanel />
@@ -371,32 +378,43 @@ export function SitrepView() {
                     const isOpen = openCluster === c.cluster_key;
                     return (
                       <div key={c.cluster_key} className="rounded-lg border border-slate-800 bg-slate-950/70">
-                        <button
-                          type="button"
-                          onClick={() => setOpenCluster(isOpen ? null : c.cluster_key)}
-                          aria-expanded={isOpen}
-                          className="w-full flex items-start justify-between gap-2 p-3 text-left"
-                        >
-                          <div className="min-w-0">
-                            <div className="flex flex-wrap items-center gap-1.5 mb-1">
-                              <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-bold text-emerald-300">
-                                {c.sources_count} sources • {c.article_count} dépêches
-                              </span>
-                              {c.is_weak_signal === 1 && (
-                                <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-300">
-                                  Signal faible
+                        <div className="flex items-start justify-between gap-2 p-3">
+                          <button
+                            type="button"
+                            onClick={() => setOpenCluster(isOpen ? null : c.cluster_key)}
+                            aria-expanded={isOpen}
+                            className="flex-1 min-w-0 flex items-start justify-between gap-2 text-left"
+                          >
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-1.5 mb-1">
+                                <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-bold text-emerald-300">
+                                  {c.sources_count} sources • {c.article_count} dépêches
                                 </span>
-                              )}
-                              {c.theater && <span className="text-[10px] text-slate-400">{c.theater}</span>}
+                                {c.is_weak_signal === 1 && (
+                                  <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-300">
+                                    Signal faible
+                                  </span>
+                                )}
+                                {c.theater && <span className="text-[10px] text-slate-400">{c.theater}</span>}
+                              </div>
+                              <p className="text-xs font-semibold text-slate-100">{c.title}</p>
                             </div>
-                            <p className="text-xs font-semibold text-slate-100">{c.title}</p>
-                          </div>
-                          {isOpen ? (
-                            <ChevronDown className="h-4 w-4 text-slate-400 shrink-0" aria-hidden="true" />
-                          ) : (
-                            <ChevronRight className="h-4 w-4 text-slate-400 shrink-0" aria-hidden="true" />
-                          )}
-                        </button>
+                            {isOpen ? (
+                              <ChevronDown className="h-4 w-4 text-slate-400 shrink-0 mt-0.5" aria-hidden="true" />
+                            ) : (
+                              <ChevronRight className="h-4 w-4 text-slate-400 shrink-0 mt-0.5" aria-hidden="true" />
+                            )}
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => setCompareTarget({ clusterKey: c.cluster_key, titleHint: c.title })}
+                            className="shrink-0 inline-flex items-center gap-1 rounded border border-[#4c90f0]/45 bg-[#162436] px-2 py-1 text-[11px] font-semibold text-[#8abbff] hover:border-[#4c90f0] hover:bg-[#1b314d] hover:text-white transition-colors"
+                          >
+                            <GitCompareArrows className="h-3 w-3" aria-hidden="true" />
+                            Comparer les sources
+                          </button>
+                        </div>
                         {isOpen && (
                           <ul className="border-t border-slate-800 px-3 py-2 space-y-1.5">
                             {c.articles.map((art) => (
@@ -458,6 +476,17 @@ export function SitrepView() {
       )}
         </>
       )}
+
+      <ClusterCompareModal
+        open={Boolean(compareTarget)}
+        onClose={() => setCompareTarget(null)}
+        clusterKey={compareTarget?.clusterKey}
+        titleHint={compareTarget?.titleHint}
+        onSelectArticle={(articleId) => {
+          setCompareTarget(null);
+          drillIntoArticle(articleId);
+        }}
+      />
     </main>
   );
 }

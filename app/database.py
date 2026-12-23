@@ -22,7 +22,7 @@ from app.core.security import normalize_nato_score, sanitize_hex_color
 
 logger = logging.getLogger("openveille.db")
 
-SCHEMA_VERSION = 16
+SCHEMA_VERSION = 17
 _AUDIT_LOG_LOCK = threading.Lock()
 
 # Aliases de rétrocompatibilité évalués au chargement (les fonctions lisent get_settings() à chaud)
@@ -1014,6 +1014,23 @@ def _create_base_schema(cursor: sqlite3.Cursor) -> None:
         );
     """)
 
+    # V9.5 : Cache à la demande des 5 modules d'analyse IA (TTL borné <= rétention 48h)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS ai_module_cache (
+            cache_key TEXT PRIMARY KEY,
+            module_name TEXT NOT NULL,
+            window_hours INTEGER NULL,
+            article_id INTEGER NULL REFERENCES articles(id) ON DELETE CASCADE,
+            cluster_key TEXT NULL,
+            provider TEXT NOT NULL DEFAULT '',
+            model TEXT NOT NULL DEFAULT '',
+            payload_json TEXT NOT NULL,
+            source_article_ids_json TEXT NOT NULL DEFAULT '[]',
+            created_at TEXT NOT NULL,
+            expires_at TEXT NOT NULL
+        );
+    """)
+
 
 def _ensure_columns_for_legacy_dbs(cursor: sqlite3.Cursor) -> None:
     """Ajoute les colonnes introduites au fil des versions V1..V6 si la base est pré-existante."""
@@ -1227,6 +1244,8 @@ def _ensure_indexes(cursor: sqlite3.Cursor) -> None:
         "CREATE INDEX IF NOT EXISTS idx_fb_events_page_det ON facebook_page_events(page_id, detected_at DESC);",
         "CREATE INDEX IF NOT EXISTS idx_fb_events_ack ON facebook_page_events(acknowledged, detected_at DESC);",
         "CREATE INDEX IF NOT EXISTS idx_fb_snaps_page_cap ON facebook_page_snapshots(page_id, captured_at DESC);",
+        "CREATE INDEX IF NOT EXISTS idx_ai_module_cache_mod_exp ON ai_module_cache(module_name, expires_at);",
+        "CREATE INDEX IF NOT EXISTS idx_ai_module_cache_art ON ai_module_cache(article_id);",
     ]
     for ddl in indexes:
         cursor.execute(ddl)
@@ -1467,6 +1486,26 @@ def _run_versioned_migrations(cursor: sqlite3.Cursor) -> None:
                 "UPDATE socmint_investigations SET phash_q0 = ?, phash_q1 = ?, phash_q2 = ?, phash_q3 = ? WHERE id = ?",
                 (ph[0:4], ph[4:8], ph[8:12], ph[12:16], sr["id"]),
             )
+
+    # Migration 17 (V9.5) : Création table ai_module_cache + index pour les 5 modules IA à la demande
+    if current_version < 17:
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS ai_module_cache (
+                cache_key TEXT PRIMARY KEY,
+                module_name TEXT NOT NULL,
+                window_hours INTEGER NULL,
+                article_id INTEGER NULL REFERENCES articles(id) ON DELETE CASCADE,
+                cluster_key TEXT NULL,
+                provider TEXT NOT NULL DEFAULT '',
+                model TEXT NOT NULL DEFAULT '',
+                payload_json TEXT NOT NULL,
+                source_article_ids_json TEXT NOT NULL DEFAULT '[]',
+                created_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL
+            );
+        """)
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_ai_module_cache_mod_exp ON ai_module_cache(module_name, expires_at);")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_ai_module_cache_art ON ai_module_cache(article_id);")
 
     cursor.execute(f"PRAGMA user_version = {SCHEMA_VERSION};")
 
@@ -1883,32 +1922,44 @@ def purge_old_articles(hours: Optional[int] = None, qualified_days: Optional[int
             select_sql, (qualified_cutoff, qualified_cutoff, raw_cutoff, raw_cutoff)
         ).fetchall()
 
-        if not to_delete:
-            return 0
-
-        del_ids = [r["id"] for r in to_delete]
-        for r in to_delete:
-            if r["local_image_path"]:
-                filename = os.path.basename(r["local_image_path"])
-                orphan_files.append(os.path.join(settings.media_dir, filename))
-
-        # Enregistrer le delta anti-purge DANS la même transaction SQLite juste avant DELETE
-        from app.services.activity_rollup import record_purged_articles_metrics
-
-        record_purged_articles_metrics(conn, del_ids)
-
-        # Suppression par paquets de 500 (respect limite SQLITE_MAX_VARIABLE_NUMBER)
         deleted_count = 0
-        for i in range(0, len(del_ids), 500):
-            batch = del_ids[i : i + 500]
-            placeholders = ",".join("?" for _ in batch)
-            cursor.execute(f"DELETE FROM articles WHERE id IN ({placeholders})", batch)
-            deleted_count += cursor.rowcount
+        if to_delete:
+            del_ids = [r["id"] for r in to_delete]
+            for r in to_delete:
+                if r["local_image_path"]:
+                    filename = os.path.basename(r["local_image_path"])
+                    orphan_files.append(os.path.join(settings.media_dir, filename))
 
-        # Entretien glissant des tables auxiliaires V6.2–V6.4
-        cursor.execute("DELETE FROM source_health_events WHERE created_at < ?", (utc_offset_iso(days=14),))
-        cursor.execute("DELETE FROM translation_cache WHERE created_at < ?", (utc_offset_iso(days=30),))
-        cursor.execute("DELETE FROM media_fingerprints WHERE created_at < ?", (utc_offset_iso(days=180),))
+            # Enregistrer le delta anti-purge DANS la même transaction SQLite juste avant DELETE
+            from app.services.activity_rollup import record_purged_articles_metrics
+
+            record_purged_articles_metrics(conn, del_ids)
+
+            # Suppression par paquets de 500 (respect limite SQLITE_MAX_VARIABLE_NUMBER)
+            for i in range(0, len(del_ids), 500):
+                batch = del_ids[i : i + 500]
+                placeholders = ",".join("?" for _ in batch)
+                cursor.execute(f"DELETE FROM articles WHERE id IN ({placeholders})", batch)
+                deleted_count += cursor.rowcount
+
+            # Entretien glissant des tables auxiliaires V6.2–V6.4
+            cursor.execute("DELETE FROM source_health_events WHERE created_at < ?", (utc_offset_iso(days=14),))
+            cursor.execute("DELETE FROM translation_cache WHERE created_at < ?", (utc_offset_iso(days=30),))
+            cursor.execute("DELETE FROM media_fingerprints WHERE created_at < ?", (utc_offset_iso(days=180),))
+
+        # Nettoyage inconditionnel du cache IA 48h et des entrées r3_compare orphelines (même si to_delete est vide)
+        cursor.execute(
+            "DELETE FROM ai_module_cache WHERE expires_at < ? OR created_at < ?",
+            (utc_now_iso(), raw_cutoff),
+        )
+        cursor.execute(
+            """
+            DELETE FROM ai_module_cache
+            WHERE module_name = 'r3_compare'
+              AND cluster_key IS NOT NULL
+              AND cluster_key NOT IN (SELECT cluster_key FROM event_clusters)
+            """
+        )
         conn.commit()
 
     # Nettoyage disque hors transaction SQLite

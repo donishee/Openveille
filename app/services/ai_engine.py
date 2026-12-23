@@ -149,6 +149,7 @@ async def _call_ollama_json(
     system_prompt: str,
     user_prompt: str,
     schema_cls: type[BaseModel],
+    timeout_seconds: Optional[float] = None,
 ) -> BaseModel:
     base_url = (cfg["ollama_base_url"] or "http://127.0.0.1:11434").rstrip("/")
     model = cfg["ollama_model"] or "mistral:7b-instruct"
@@ -162,7 +163,8 @@ async def _call_ollama_json(
         ],
         "options": {"temperature": 0.2},
     }
-    async with httpx.AsyncClient(timeout=90.0) as client:
+    timeout = float(timeout_seconds) if timeout_seconds is not None else 90.0
+    async with httpx.AsyncClient(timeout=timeout) as client:
         resp = await client.post(f"{base_url}/api/chat", json=payload)
         resp.raise_for_status()
         data = resp.json()
@@ -240,23 +242,84 @@ def _extract_json_payload(raw_text: str) -> str:
 def _build_flat_json_template(schema_cls: type[BaseModel]) -> str:
     """
     Génère un gabarit JSON plat concret (sans métadonnées JSON Schema 'properties'/'type'/'required')
-    afin d'éviter que les modèles DeepSeek/Mistral/Claude ne recopient la structure du schéma au lieu des données.
+    en résolvant récursivement $defs, $ref, items, anyOf/oneOf/Optional[...] et Literal/enum,
+    afin d'éviter que les modèles DeepSeek/Mistral/Claude ne recopient la structure du schéma.
     """
     schema = schema_cls.model_json_schema()
-    props = schema.get("properties") or {}
-    template: Dict[str, Any] = {}
-    for field_name, meta in props.items():
-        desc = str(meta.get("description") or field_name)
-        ftype = meta.get("type")
+    defs = schema.get("$defs") or schema.get("definitions") or {}
+
+    def _resolve_ref(ref: str) -> Dict[str, Any]:
+        if isinstance(ref, str) and ref.startswith("#/"):
+            node: Any = schema
+            for part in ref[2:].split("/"):
+                if isinstance(node, dict) and part in node:
+                    node = node[part]
+                else:
+                    return {}
+            return node if isinstance(node, dict) else {}
+        return defs.get(ref, {}) if isinstance(ref, str) else {}
+
+    def _build_node(
+        node: Dict[str, Any],
+        fallback_name: str = "valeur",
+        visited: Optional[set[str]] = None,
+    ) -> Any:
+        if visited is None:
+            visited = set()
+        if not isinstance(node, dict):
+            return f"<{fallback_name}>"
+
+        if "$ref" in node:
+            ref = str(node["$ref"])
+            if ref in visited:
+                return {}
+            target = _resolve_ref(ref)
+            merged = {k: v for k, v in node.items() if k != "$ref"}
+            return _build_node({**target, **merged}, fallback_name=fallback_name, visited=visited | {ref})
+
+        for union_key in ("anyOf", "oneOf"):
+            branches = node.get(union_key)
+            if isinstance(branches, list) and branches:
+                non_null = [b for b in branches if isinstance(b, dict) and b.get("type") != "null"]
+                chosen = non_null[0] if non_null else branches[0]
+                merged = {k: v for k, v in node.items() if k != union_key}
+                return _build_node({**chosen, **merged}, fallback_name=fallback_name, visited=visited)
+
+        if "const" in node:
+            return node["const"]
+
+        if "enum" in node and isinstance(node["enum"], list) and node["enum"]:
+            return node["enum"][0]
+
+        ftype = node.get("type")
+        desc = str(node.get("description") or node.get("title") or fallback_name)
+
+        if ftype == "object" or "properties" in node:
+            props = node.get("properties") or {}
+            return {
+                k: _build_node(v, fallback_name=k, visited=visited)
+                for k, v in props.items()
+            }
+
         if ftype == "array":
-            template[field_name] = [f"<{desc}>"]
-        elif ftype in ("number", "integer"):
-            template[field_name] = 0.0
-        elif ftype == "boolean":
-            template[field_name] = False
-        else:
-            template[field_name] = f"<{desc}>"
-    return json.dumps(template, ensure_ascii=False, indent=2)
+            items = node.get("items")
+            if isinstance(items, dict):
+                return [_build_node(items, fallback_name=desc, visited=visited)]
+            return [f"<{desc}>"]
+
+        if ftype == "integer":
+            return 0
+        if ftype == "number":
+            return 0.0
+        if ftype == "boolean":
+            return False
+
+        return f"<{desc}>"
+
+    root_template = _build_node(schema, fallback_name="root", visited=set())
+    if not isinstance(root_template, dict):
+        root_template = {}
+    return json.dumps(root_template, ensure_ascii=False, indent=2)
 
 
 def _validate_structured_json(raw_text: str, schema_cls: type[BaseModel]) -> BaseModel:
@@ -283,6 +346,7 @@ async def _call_openai_compat_json(
     system_prompt: str,
     user_prompt: str,
     schema_cls: type[BaseModel],
+    timeout_seconds: Optional[float] = None,
 ) -> BaseModel:
     base_url = _normalize_openai_base_url(cfg.get("openai_compat_base_url") or "")
     model = (cfg.get("openai_compat_model") or "").strip()
@@ -311,7 +375,8 @@ async def _call_openai_compat_json(
     ]
 
     settings = get_settings()
-    client_kwargs: Dict[str, Any] = {"timeout": 60.0}
+    timeout = float(timeout_seconds) if timeout_seconds is not None else 60.0
+    client_kwargs: Dict[str, Any] = {"timeout": timeout}
     if (settings.outbound_http_proxy or "").strip():
         client_kwargs["proxy"] = settings.outbound_http_proxy.strip()
 
@@ -380,6 +445,7 @@ async def run_structured_ai(
     system_prompt: str,
     user_prompt: str,
     schema_cls: type[BaseModel],
+    timeout_seconds: Optional[float] = None,
 ) -> BaseModel:
     """Point d'entrée unique vers le fournisseur IA hybride actif."""
     cfg = get_effective_ai_config(mask_secrets=False)
@@ -392,11 +458,11 @@ async def run_structured_ai(
             )
         raise RuntimeError("Le moteur IA est actuellement désactivé. Activez Ollama (local) ou une API dans Moteur IA.")
     if provider == "ollama":
-        return await _call_ollama_json(cfg, system_prompt, user_prompt, schema_cls)
+        return await _call_ollama_json(cfg, system_prompt, user_prompt, schema_cls, timeout_seconds=timeout_seconds)
     if provider == "gemini":
         return await asyncio.to_thread(_call_gemini_json_sync, cfg, system_prompt, user_prompt, schema_cls)
     if provider == "openai_compat":
-        return await _call_openai_compat_json(cfg, system_prompt, user_prompt, schema_cls)
+        return await _call_openai_compat_json(cfg, system_prompt, user_prompt, schema_cls, timeout_seconds=timeout_seconds)
 
     raise ValueError(f"Fournisseur IA inconnu : {provider}")
 

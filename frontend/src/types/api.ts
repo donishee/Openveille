@@ -1965,3 +1965,225 @@ export interface FacebookPageDeletionCheckResponse {
   deleted_found: number;
   results: FacebookPostStatusCheck[];
 }
+
+// === V9.5 MODULES D'ANALYSE IA À LA DEMANDE (R1-R5 + CACHE PASSIF) ===
+
+export type AiWindowHours = 6 | 12 | 24;
+
+export interface AiModuleCacheResponse<T = unknown> {
+  cached: boolean;
+  cache_key: string;
+  cached_at: string | null;
+  data: T | null;
+}
+
+// R1. Détecteur de Narratifs & Liens de Propagande (SITREP → Narratifs)
+export interface NarrativeStepItem {
+  horodatage: string;
+  source: string;
+  canal_type: "officiel" | "presse" | "militant_osint" | string;
+  etape: "source_initiale" | "relais" | "derive_angle" | string;
+  angle_observe: string;
+  article_id?: number | null;
+}
+
+export interface NarrativeContradictionItem {
+  sujet: string;
+  version_medias_officiels: string;
+  version_canaux_militants: string;
+  article_ids: number[];
+}
+
+export interface NarrativeItem {
+  narrative_title: string;
+  these_poussee: string;
+  elements_de_langage: string[];
+  acteurs_amplificateurs: string[];
+  chronologie_reprise: NarrativeStepItem[];
+  contradictions_factuelles: NarrativeContradictionItem[];
+  article_ids: number[];
+}
+
+export interface SitrepNarrativesResponse {
+  window_summary: string;
+  narratives: NarrativeItem[];
+  cache_key: string;
+  hours: number;
+  sources_breakdown: {
+    press_official: number;
+    telegram: number;
+    facebook: number;
+    total_analyzed: number;
+  };
+  cached: boolean;
+  cached_at: string;
+  facebook_post_ids: number[];
+}
+
+// R2. Mise en Lien & Filiation d'une Dépêche (Desk → Liens & Contexte IA)
+export interface ContextLinkItem {
+  titre: string;
+  detail: string;
+  article_ids: number[];
+}
+
+export interface SuggestedCaseItem {
+  case_id: number | null;
+  code_ref: string;
+  title: string;
+  raison: string;
+}
+
+export interface ArticleContextCandidate {
+  id: number;
+  title: string;
+  title_fr?: string | null;
+  source_name: string;
+  published_at: string;
+  engine?: string;
+  reliability_score?: string;
+  score?: number;
+}
+
+export interface ArticleContextLinksResponse {
+  article_id?: number;
+  synthese_filiation: string;
+  liens_causaux: ContextLinkItem[];
+  contradictions_sources: ContextLinkItem[];
+  evolution_precedents_jours: ContextLinkItem[];
+  dossier_suggere: SuggestedCaseItem | null;
+  candidates_articles: ArticleContextCandidate[];
+  cache_key: string;
+  cached: boolean;
+  cached_at: string;
+}
+
+// R3. Synthèse Comparée Multi-Sources par Cluster (Desk & SITREP)
+export interface ConfirmedFactItem {
+  fait: string;
+  sources: string[];
+  article_ids: number[];
+}
+
+export interface DivergentPointItem {
+  point: string;
+  versions_en_presence: string;
+  statut: "divergent" | "non_confirme" | string;
+  article_ids: number[];
+}
+
+export interface SourceAngleItem {
+  source_name: string;
+  article_id: number | null;
+  angle_editorial: string;
+  biais_detecte: string;
+  tons_ou_cadre: string;
+}
+
+export interface ClusterCompareSourceMeta {
+  id?: number;
+  article_id?: number;
+  source_name: string;
+  reliability_grade?: string;
+  reliability_score?: string;
+  engine?: string;
+  published_at: string;
+  title: string;
+  title_fr?: string | null;
+  url?: string;
+}
+
+export interface ClusterComparisonResponse {
+  evenement_resume: string;
+  faits_confirmes_par_tous: ConfirmedFactItem[];
+  points_divergents_ou_non_confirmes: DivergentPointItem[];
+  angles_biais_par_source: SourceAngleItem[];
+  cache_key: string;
+  cluster_key: string;
+  sources_count: number;
+  coverage_status: "partial" | "nominal" | "capped" | string;
+  coverage_note: string;
+  sources_meta: ClusterCompareSourceMeta[];
+  cached: boolean;
+  cached_at: string;
+}
+
+// R4. Pré-sélection Intelligente « Top 10 Revue » (Revue SDAT)
+export type Top10DecisionStatus = "pending" | "accepted" | "rejected";
+
+export interface Top10SuggestionItem {
+  article_id: number;
+  rubrique: string;
+  justification: string;
+  priorite_rang: number;
+  decision: Top10DecisionStatus;
+  title?: string;
+  title_fr?: string | null;
+  source_name?: string;
+  published_at?: string;
+  ai_cluster_id?: string | null;
+  reliability_score?: string;
+  is_bookmarked?: boolean;
+}
+
+export interface BulletinTop10Response {
+  edition_resume: string;
+  suggestions: Top10SuggestionItem[];
+  cache_key: string;
+  hours?: number;
+  edition?: string;
+  titles_analyzed?: number;
+  clusters_analyzed?: number;
+  cached: boolean;
+  cached_at: string;
+}
+
+export interface Top10DecideResponse {
+  article_id: number;
+  decision: "accept" | "reject" | "accepted" | "rejected" | string;
+  status?: Top10DecisionStatus;
+  rubrique?: string | null;
+  workflow_status?: string;
+  is_bookmarked?: boolean;
+  bulletin_included?: number | boolean;
+  cache_updated?: boolean;
+  message?: string;
+}
+
+// R5. Graphe de Relations Sémantiques Qualifiées (Cibles → Graphe)
+export type SemanticRelationCategory =
+  | "hostile"
+  | "cooperation"
+  | "diplomatie"
+  | "economie"
+  | "operation"
+  | "autre";
+
+export interface SemanticRelationItem {
+  source_actor: string;
+  relation_label: string;
+  relation_category: SemanticRelationCategory;
+  target_actor: string;
+  evidence: string;
+  article_ids: number[];
+}
+
+export interface SemanticExtraNode {
+  id: string;
+  label: string;
+  category: string;
+  color: string;
+  mentions: number;
+  is_ai_node: boolean;
+}
+
+export interface SemanticGraphResponse {
+  summary: string;
+  relations: SemanticRelationItem[];
+  extra_nodes: SemanticExtraNode[];
+  cache_key: string;
+  hours?: number;
+  articles_analyzed?: number;
+  cached: boolean;
+  cached_at: string;
+}

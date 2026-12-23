@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Briefcase,
@@ -8,6 +8,9 @@ import {
   FileDown,
   FileSearch,
   FileText,
+  GitBranch,
+  GitCompareArrows,
+  History,
   Languages,
   Link2,
   Loader2,
@@ -19,6 +22,7 @@ import {
   Printer,
   RefreshCw,
   ScanSearch,
+  ShieldAlert,
   ShieldCheck,
   Sparkles,
   Star,
@@ -28,18 +32,21 @@ import {
   X,
 } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { api } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import { useDeskStore } from "../../stores/useDeskStore";
-import type { DetectedEntity } from "../../types/api";
+import type { ArticleContextLinksResponse, DetectedEntity } from "../../types/api";
 import {
   ENGINE_META,
   NATO_OPTIONS,
   detectTtsLang,
   formatFullDate,
+  formatRelativeTime,
   getCleanArticleUrl,
   getProxiedImageUrl,
   sanitizeHexColor,
 } from "../../utils/safe";
+import { CitedText } from "../ui/CitedText";
+import { ClusterCompareModal } from "./ClusterCompareModal";
 
 /**
  * Surlignage DOM 100 % sûr (aucun innerHTML) : découpe le texte brut en fragments React
@@ -125,6 +132,13 @@ export function ReaderPane() {
   const [showCasePicker, setShowCasePicker] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [ytLang, setYtLang] = useState("fr");
+  const [compareModalOpen, setCompareModalOpen] = useState(false);
+
+  // R2. Mise en Lien & Filiation d'une Dépêche
+  const [contextLinksData, setContextLinksData] = useState<ArticleContextLinksResponse | null>(null);
+  const [contextLinksLoading, setContextLinksLoading] = useState(false);
+  const [contextLinksError, setContextLinksError] = useState<{ status: number; message: string } | null>(null);
+  const contextReqSeqRef = useRef(0);
 
   const showOriginal = selectedArticleId !== null ? Boolean(showOriginalByArticle[selectedArticleId]) : false;
 
@@ -181,6 +195,66 @@ export function ReaderPane() {
       setIsSpeaking(false);
     }
   }, [article?.id]);
+
+  // Vérification passive du cache R2 (0 appel IA automatique) lors du changement de dépêche
+  useEffect(() => {
+    const seq = ++contextReqSeqRef.current;
+    setContextLinksData(null);
+    setContextLinksError(null);
+    setContextLinksLoading(false);
+    setCompareModalOpen(false);
+
+    if (selectedArticleId === null) return;
+    let cancelled = false;
+    api
+      .getAiModuleCache<ArticleContextLinksResponse>("r2_context", `r2_context:${selectedArticleId}`)
+      .then((res) => {
+        if (cancelled || contextReqSeqRef.current !== seq) return;
+        if (res.cached && res.data) {
+          setContextLinksData(res.data);
+        }
+      })
+      .catch(() => {
+        // Lookup passif silencieux : ne bloque jamais l'ouverture du lecteur
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedArticleId]);
+
+  const handleLoadContextLinks = useCallback(
+    async (forceRefresh = false) => {
+      if (selectedArticleId === null) return;
+      const seq = ++contextReqSeqRef.current;
+      setContextLinksLoading(true);
+      setContextLinksError(null);
+      try {
+        const res = await api.getArticleContextLinks(selectedArticleId, forceRefresh);
+        if (contextReqSeqRef.current !== seq) return;
+        setContextLinksData(res);
+        if (forceRefresh) {
+          pushToast("Liens & Contexte IA actualisés.", "success");
+        }
+      } catch (err) {
+        if (contextReqSeqRef.current !== seq) return;
+        if (err instanceof ApiError) {
+          setContextLinksError({ status: err.status, message: err.message });
+          if (err.status === 503) pushToast(err.message, "warning");
+        } else {
+          setContextLinksError({
+            status: 502,
+            message: err instanceof Error ? err.message : "Erreur lors de l'analyse contextuelle IA.",
+          });
+        }
+      } finally {
+        if (contextReqSeqRef.current === seq) {
+          setContextLinksLoading(false);
+        }
+      }
+    },
+    [selectedArticleId, pushToast]
+  );
 
   const bookmarkMut = useMutation({
     mutationFn: () => api.toggleBookmark(selectedArticleId!),
@@ -606,6 +680,21 @@ export function ReaderPane() {
 
           <button
             type="button"
+            onClick={() => void handleLoadContextLinks(false)}
+            disabled={contextLinksLoading || !article}
+            title="Croiser avec les 8–10 dépêches proches et les Dossiers ouverts (R2)"
+            className="inline-flex items-center gap-1 rounded-[4px] border border-[#4c90f0]/50 bg-[#162436] px-2 py-1.5 text-xs font-semibold text-[#8abbff] hover:border-[#4c90f0] hover:bg-[#1e334d] hover:text-white disabled:opacity-50 transition-colors"
+          >
+            {contextLinksLoading ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+            ) : (
+              <GitBranch className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            <span className="hidden sm:inline">Liens &amp; Contexte IA</span>
+          </button>
+
+          <button
+            type="button"
             onClick={handleToggleTts}
             title={isSpeaking ? "Arrêter la lecture vocale" : "Écouter la dépêche (langue active)"}
             className={`inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs ${
@@ -978,6 +1067,229 @@ export function ReaderPane() {
               </div>
             )}
 
+            {/* R2 : Encart Structuré Blueprint « Liens & Contexte IA » */}
+            {(contextLinksLoading || contextLinksError || contextLinksData) && (
+              <section
+                aria-label="Liens et contexte IA"
+                className="mb-4 rounded-[4px] border border-[#4c90f0]/45 bg-[#16202c] p-3.5 space-y-3"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#252a31] pb-2">
+                  <div className="flex items-center gap-2">
+                    <GitBranch className="h-4 w-4 text-[#4c90f0]" aria-hidden="true" />
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-[#8abbff]">
+                      Liens &amp; Contexte IA (Filiation &amp; Dossiers)
+                    </h3>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {contextLinksData && (
+                      <>
+                        <span
+                          className={`rounded border px-1.5 py-0.5 font-mono text-[10px] ${
+                            contextLinksData.cached
+                              ? "border-emerald-700/50 bg-emerald-950/50 text-emerald-300"
+                              : "border-[#4c90f0]/40 bg-[#162436] text-[#8abbff]"
+                          }`}
+                        >
+                          {contextLinksData.cached ? "Cache" : "Analyse IA"}
+                        </span>
+                        {contextLinksData.cached_at && (
+                          <span className="text-[10px] text-slate-400 ov-tabular">
+                            {formatRelativeTime(contextLinksData.cached_at)}
+                          </span>
+                        )}
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      disabled={contextLinksLoading}
+                      onClick={() => void handleLoadContextLinks(true)}
+                      title="Recalculer les liens contextuels via l'IA"
+                      className="inline-flex items-center gap-1 rounded-[4px] border border-[#2f343c] bg-[#1c2127] px-2 py-1 text-[11px] font-semibold text-slate-200 hover:border-[#4c90f0] hover:text-white disabled:opacity-50"
+                    >
+                      <RefreshCw className={`h-3 w-3 ${contextLinksLoading ? "animate-spin" : ""}`} aria-hidden="true" />
+                      <span>Actualiser</span>
+                    </button>
+                  </div>
+                </div>
+
+                {contextLinksLoading && !contextLinksData && (
+                  <div className="space-y-2 py-1" aria-busy="true">
+                    <div className="flex items-center gap-2 text-xs text-[#8abbff]">
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-[#4c90f0]" aria-hidden="true" />
+                      <span>Croisement avec les dépêches proches en base et les Dossiers ouverts…</span>
+                    </div>
+                    <div className="h-12 animate-pulse rounded bg-[#111418] border border-[#252a31]" />
+                    <div className="h-20 animate-pulse rounded bg-[#111418] border border-[#252a31]" />
+                  </div>
+                )}
+
+                {contextLinksError && (
+                  <div
+                    role="alert"
+                    className={`rounded-[4px] border p-3 flex items-start justify-between gap-2.5 ${
+                      contextLinksError.status === 503
+                        ? "border-amber-600/50 bg-amber-950/40 text-amber-100"
+                        : "border-rose-600/50 bg-rose-950/40 text-rose-100"
+                    }`}
+                  >
+                    <div className="flex items-start gap-2 min-w-0">
+                      <ShieldAlert className="h-4 w-4 shrink-0 text-amber-400 mt-0.5" aria-hidden="true" />
+                      <div className="space-y-0.5 text-xs">
+                        <p className="font-bold">
+                          {contextLinksError.status === 503
+                            ? "Fournisseur IA désactivé ou indisponible (503)"
+                            : `Erreur d'analyse contextuelle (${contextLinksError.status})`}
+                        </p>
+                        <p className="opacity-90">{contextLinksError.message}</p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={contextLinksLoading}
+                      onClick={() => void handleLoadContextLinks(false)}
+                      className="shrink-0 inline-flex items-center gap-1 rounded-[4px] border border-slate-600 bg-[#1c2127] px-2 py-1 text-[11px] font-semibold text-slate-100 hover:border-[#4c90f0]"
+                    >
+                      <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                      Réessayer
+                    </button>
+                  </div>
+                )}
+
+                {contextLinksData && (
+                  <div className="space-y-3">
+                    {/* Synthèse de filiation */}
+                    <div className="rounded-[4px] border border-[#2f343c] bg-[#111418] p-3 space-y-1">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-[#8abbff]">
+                        Synthèse de filiation
+                      </div>
+                      <p className="text-xs leading-6 text-slate-100">
+                        <CitedText text={contextLinksData.synthese_filiation} onSelectArticle={selectArticle} />
+                      </p>
+                    </div>
+
+                    {/* Dossier d'enquête suggéré */}
+                    {contextLinksData.dossier_suggere && (
+                      <div className="rounded-[4px] border border-[#238551]/60 bg-[#14291f]/75 p-3 flex flex-wrap items-center justify-between gap-2.5">
+                        <div className="space-y-0.5 min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold text-[#72ca9b]">
+                            <Briefcase className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                            <span>Dossier d&apos;enquête suggéré :</span>
+                            {contextLinksData.dossier_suggere.code_ref.trim() && (
+                              <span className="font-mono rounded border border-[#238551]/50 bg-[#111418] px-1.5 py-0.5 text-[10px] text-emerald-200">
+                                {contextLinksData.dossier_suggere.code_ref}
+                              </span>
+                            )}
+                            <span className="text-slate-100 truncate">{contextLinksData.dossier_suggere.title}</span>
+                          </div>
+                          <p className="text-xs text-emerald-100/90 leading-relaxed">
+                            {contextLinksData.dossier_suggere.raison}
+                          </p>
+                        </div>
+                        {contextLinksData.dossier_suggere.case_id !== null && (
+                          (() => {
+                            const suggestedCaseId = contextLinksData.dossier_suggere.case_id;
+                            const alreadyAttached = (article.cases || []).some((c) => c.id === suggestedCaseId);
+                            return (
+                              <button
+                                type="button"
+                                disabled={attachCaseMut.isPending || alreadyAttached}
+                                onClick={() => attachCaseMut.mutate(suggestedCaseId)}
+                                className={`shrink-0 inline-flex items-center gap-1.5 rounded-[4px] px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                                  alreadyAttached
+                                    ? "border border-[#238551]/60 bg-[#111418] text-[#72ca9b]"
+                                    : "bg-[#238551] text-white hover:bg-[#32a467] disabled:opacity-50"
+                                }`}
+                              >
+                                <Briefcase className="h-3.5 w-3.5" aria-hidden="true" />
+                                <span>
+                                  {alreadyAttached
+                                    ? `Rattaché à ${contextLinksData.dossier_suggere.code_ref}`
+                                    : `Rattacher à ${contextLinksData.dossier_suggere.code_ref}`}
+                                </span>
+                              </button>
+                            );
+                          })()
+                        )}
+                      </div>
+                    )}
+
+                    {/* 3 blocs structurés : Liens causaux, Contradictions, Évolution */}
+                    <div className="grid grid-cols-1 gap-2.5">
+                      {[
+                        {
+                          title: "Liens causaux",
+                          items: contextLinksData.liens_causaux,
+                          emptyText: "Aucun lien causal direct identifié.",
+                          accentClass: "text-[#8abbff]",
+                          icon: GitBranch,
+                        },
+                        {
+                          title: "Contradictions entre sources",
+                          items: contextLinksData.contradictions_sources,
+                          emptyText: "Aucune contradiction factuelle relevée avec les dépêches proches.",
+                          accentClass: "text-amber-300",
+                          icon: AlertTriangle,
+                        },
+                        {
+                          title: "Évolution vs jours précédents",
+                          items: contextLinksData.evolution_precedents_jours,
+                          emptyText: "Aucune évolution notable par rapport aux jours précédents.",
+                          accentClass: "text-emerald-300",
+                          icon: History,
+                        },
+                      ].map((group) => {
+                        const GroupIcon = group.icon;
+                        return (
+                          <div
+                            key={group.title}
+                            className="rounded-[4px] border border-[#2f343c] bg-[#111418] p-3 space-y-2"
+                          >
+                            <div className={`flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider ${group.accentClass}`}>
+                              <GroupIcon className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>
+                                {group.title} ({group.items.length})
+                              </span>
+                            </div>
+                            {group.items.length === 0 ? (
+                              <p className="text-xs text-slate-400">{group.emptyText}</p>
+                            ) : (
+                              <ul className="space-y-2">
+                                {group.items.map((item, idx) => (
+                                  <li
+                                    key={idx}
+                                    className="rounded-[4px] border border-[#252a31] bg-[#1c2127] p-2.5 space-y-1"
+                                  >
+                                    <div className="text-xs font-semibold text-slate-100">{item.titre}</div>
+                                    <p className="text-xs leading-5 text-slate-300">
+                                      <CitedText text={item.detail} onSelectArticle={selectArticle} />
+                                    </p>
+                                    {item.article_ids.length > 0 && (
+                                      <div className="flex flex-wrap gap-1 pt-0.5">
+                                        {item.article_ids.map((refId) => (
+                                          <button
+                                            key={refId}
+                                            type="button"
+                                            onClick={() => selectArticle(refId)}
+                                            className="rounded-[3px] border border-[#4c90f0]/45 bg-[#4c90f0]/15 px-1.5 py-0.5 font-mono ov-tabular text-[10px] font-semibold text-[#8abbff] hover:border-[#4c90f0] hover:bg-[#4c90f0]/30 hover:text-white transition-colors"
+                                          >
+                                            #{refId}
+                                          </button>
+                                        ))}
+                                      </div>
+                                    )}
+                                  </li>
+                                ))}
+                              </ul>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </section>
+            )}
+
             {/* Encart Note Analyste & Cotation OTAN unifiée */}
             <div className="mb-4 rounded-xl border border-amber-500/30 bg-amber-950/15 p-3.5 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1031,26 +1343,43 @@ export function ReaderPane() {
               </div>
             </div>
 
-            {/* Corroboration multi-sources */}
-            {article.corroborated_articles && article.corroborated_articles.length > 0 && (
+            {/* Corroboration multi-sources & comparaison cluster R3 */}
+            {(Boolean(article.ai_cluster_id) ||
+              article.corroboration_count > 0 ||
+              (article.corroborated_articles && article.corroborated_articles.length > 0)) && (
               <div className="mb-4 rounded-xl border border-emerald-500/30 bg-emerald-950/20 p-3.5">
-                <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-emerald-300 mb-2">
-                  <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  Corroboration Multi-Sources ({article.corroborated_articles.length} autre(s) dépêche(s))
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                  <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-emerald-300">
+                    <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    Corroboration Multi-Sources (
+                    {article.corroborated_articles?.length ?? article.corroboration_count} autre(s) dépêche(s))
+                  </div>
+                  {(Boolean(article.ai_cluster_id) || article.corroboration_count > 0) && (
+                    <button
+                      type="button"
+                      onClick={() => setCompareModalOpen(true)}
+                      className="inline-flex items-center gap-1.5 rounded-[4px] border border-[#4c90f0]/50 bg-[#162436] px-2.5 py-1 text-[11px] font-semibold text-[#8abbff] hover:border-[#4c90f0] hover:bg-[#1e334d] hover:text-white transition-colors"
+                    >
+                      <GitCompareArrows className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Comparer les sources</span>
+                    </button>
+                  )}
                 </div>
-                <ul className="space-y-1.5">
-                  {article.corroborated_articles.map((cor) => (
-                    <li key={cor.id} className="text-xs">
-                      <button
-                        type="button"
-                        onClick={() => selectArticle(cor.id)}
-                        className="text-left text-emerald-100 hover:text-sky-300 hover:underline"
-                      >
-                        <strong className="text-emerald-300">[{cor.source_name}]</strong> {cor.title}
-                      </button>
-                    </li>
-                  ))}
-                </ul>
+                {article.corroborated_articles && article.corroborated_articles.length > 0 && (
+                  <ul className="space-y-1.5">
+                    {article.corroborated_articles.map((cor) => (
+                      <li key={cor.id} className="text-xs">
+                        <button
+                          type="button"
+                          onClick={() => selectArticle(cor.id)}
+                          className="text-left text-emerald-100 hover:text-sky-300 hover:underline"
+                        >
+                          <strong className="text-emerald-300">[{cor.source_name}]</strong> {cor.title}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
               </div>
             )}
 
@@ -1246,6 +1575,16 @@ export function ReaderPane() {
           </>
         )}
       </div>
+
+      {/* Modale R3 : Comparaison multi-sources du cluster */}
+      <ClusterCompareModal
+        open={compareModalOpen}
+        onClose={() => setCompareModalOpen(false)}
+        clusterKey={article?.ai_cluster_id}
+        articleId={article?.id}
+        titleHint={article?.title_fr || article?.title}
+        onSelectArticle={selectArticle}
+      />
     </aside>
   );
 }
