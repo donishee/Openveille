@@ -339,15 +339,23 @@ async def test_smart_rss_discovery_weekly_window_and_html_auto_heal(isolated_env
 
     monkeypatch.setattr("app.core.security.validate_external_url", _allow_all)
 
-    # 1. Source directe hebdomadaire (article vieux de 5 jours) -> ingérée (fenêtre 14j, plus coupée à 48h)
+    # 1. Fenêtre stricte RETENTION_RAW_HOURS (48h) : un article vieux de 5 jours est ignoré
+    #    (évite toute ré-ingestion après purge 48h), tandis qu'un article de 30h est bien ingéré.
     five_days_ago = format_datetime(datetime.now(timezone.utc) - timedelta(days=5))
+    thirty_hours_ago = format_datetime(datetime.now(timezone.utc) - timedelta(hours=30))
     rss_weekly = f"""<?xml version="1.0" encoding="UTF-8"?>
     <rss version="2.0"><channel><title>Weekly Horn</title>
       <item>
-        <title>Port of Djibouti weekly logistics report</title>
-        <link>https://weekly-horn.example.org/report-1</link>
+        <title>Port of Djibouti old logistics report</title>
+        <link>https://weekly-horn.example.org/report-old</link>
         <pubDate>{five_days_ago}</pubDate>
-        <description>Weekly trade update for Djibouti and Addis Ababa.</description>
+        <description>Old report outside 48h retention window.</description>
+      </item>
+      <item>
+        <title>Port of Djibouti recent logistics report</title>
+        <link>https://weekly-horn.example.org/report-1</link>
+        <pubDate>{thirty_hours_ago}</pubDate>
+        <description>Recent trade update for Djibouti and Addis Ababa.</description>
       </item>
     </channel></rss>"""
 

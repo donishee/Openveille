@@ -485,11 +485,12 @@ def verify_chief_session_token(token: Optional[str]) -> Optional[Dict[str, Any]]
 def get_request_actor(request: Request) -> Dict[str, Any]:
     """
     Identifie l'opérateur SDAT sans jamais imposer d'écran de login :
-    - Nom d'affichage : en-tête `X-SDAT-Analyst` (ou en-tête Tailscale optionnel si présent), fallback 'Analyste SDAT'.
-    - Rôle :
-      * Si `SDAT_CHIEF_PIN` est configuré dans `.env` : SEUL un cookie `HttpOnly` signé valide (`sdat_chief_session`)
-        confère `role = 'chief'`. L'en-tête client `X-SDAT-Role` est strictement ignoré.
-      * Si `SDAT_CHIEF_PIN` est vide (mode ouvert / dev local) : le rôle léger `X-SDAT-Role` est accepté.
+    - Mode Administrateur unique par défaut (`SDAT_CHIEF_PIN` vide) : tout opérateur dispose
+      d'emblée des pleins pouvoirs (`role = 'chief'`, accès complet) tant que la gestion multi-rôles
+      n'est pas activée dans `.env`.
+    - Mode multi-rôles ultérieur (`SDAT_CHIEF_PIN` configuré dans `.env`) : SEUL un cookie `HttpOnly`
+      signé valide (`sdat_chief_session`) confère `role = 'chief'`. L'en-tête client `X-SDAT-Role`
+      est strictement ignoré.
     """
     settings = get_settings()
     pin_required = bool((settings.sdat_chief_pin or "").strip())
@@ -497,10 +498,11 @@ def get_request_actor(request: Request) -> Dict[str, Any]:
     ts_name = urllib.parse.unquote((request.headers.get("tailscale-user-name") or "").strip())
     ts_login = urllib.parse.unquote((request.headers.get("tailscale-user-login") or "").strip())
     custom_actor = urllib.parse.unquote((request.headers.get("x-sdat-analyst") or "").strip())
-    custom_role = (request.headers.get("x-sdat-role") or "analyst").strip().lower()
+    custom_role = (request.headers.get("x-sdat-role") or "").strip().lower()
 
-    actor = ts_name or ts_login or custom_actor or "Analyste SDAT"
-    actor = re.sub(r"[\r\n\t<>]", "", actor)[:60] or "Analyste SDAT"
+    default_name = "Analyste SDAT" if pin_required else "Admin SDAT"
+    actor = ts_name or ts_login or custom_actor or default_name
+    actor = re.sub(r"[\r\n\t<>]", "", actor)[:60] or default_name
     via_tailscale = bool(ts_name or ts_login)
 
     if pin_required:
@@ -508,12 +510,13 @@ def get_request_actor(request: Request) -> Dict[str, Any]:
         verified = verify_chief_session_token(session_cookie)
         if verified:
             role = "chief"
-            if actor == "Analyste SDAT" and verified.get("a"):
+            if actor == default_name and verified.get("a"):
                 actor = str(verified["a"])
         else:
             role = "analyst"
     else:
-        role = custom_role if custom_role in ("analyst", "chief") else "analyst"
+        # Mode Administrateur complet par défaut (conserve X-SDAT-Role explicite si fourni par un client/test)
+        role = custom_role if custom_role in ("analyst", "chief") else "chief"
 
     return {
         "actor": actor,

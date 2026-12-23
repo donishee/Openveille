@@ -100,11 +100,11 @@ export async function apiFetch<T>(
 ): Promise<T> {
   const { timeoutMs = 45_000, signal: externalSignal, ...fetchOpts } = options;
   const isFormData = fetchOpts.body instanceof FormData;
-  const { analystName, analystRole, chiefPinRequired } = useDeskStore.getState();
+  const { analystName, chiefPinRequired } = useDeskStore.getState();
   const headers: Record<string, string> = {
     Accept: "application/json",
-    "X-SDAT-Analyst": encodeURIComponent(analystName || "Analyste SDAT"),
-    ...(chiefPinRequired ? {} : { "X-SDAT-Role": analystRole || "analyst" }),
+    "X-SDAT-Analyst": encodeURIComponent(analystName || "Admin SDAT"),
+    ...(chiefPinRequired ? {} : { "X-SDAT-Role": "chief" }),
     ...(isFormData ? {} : { "Content-Type": "application/json" }),
     ...(fetchOpts.headers as Record<string, string> | undefined),
   };

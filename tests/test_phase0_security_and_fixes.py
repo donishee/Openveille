@@ -156,6 +156,24 @@ def test_t04_chief_pin_mode_enforces_roles_prevents_downgrade_and_rate_limits(cl
     assert "chief_pin_locked" in actions
 
 
+def test_default_admin_full_access_mode_when_pin_not_configured(client, isolated_env, monkeypatch):
+    """Sans SDAT_CHIEF_PIN, l'application démarre en mode Administrateur complet (pleins pouvoirs par défaut)."""
+    monkeypatch.delenv("SDAT_CHIEF_PIN", raising=False)
+    reload_settings()
+
+    who = client.get("/api/actor/whoami")
+    assert who.status_code == 200
+    body = who.json()
+    assert body["role"] == "chief"
+    assert body["is_chief"] is True
+    assert body["chief_pin_required"] is False
+    assert body["actor"] == "Admin SDAT"
+
+    aid = _insert_sample_article("Dépêche validée immédiatement en mode Admin")
+    r_val = client.patch(f"/api/articles/{aid}/workflow", json={"workflow_status": "validated"})
+    assert r_val.status_code == 200
+
+
 def test_t05_translation_sovereignty_stats_and_retry_failed(client, isolated_env, monkeypatch):
     reset_translation_circuit_breaker()
     aid = _insert_sample_article("English dispatch pending retry")

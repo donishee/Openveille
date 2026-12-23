@@ -5,6 +5,7 @@ import { AppRail } from "../components/layout/AppRail";
 import { StatusFooter } from "../components/layout/StatusFooter";
 import { TopHeader } from "../components/layout/TopHeader";
 import { CommandPalette } from "../components/ui/CommandPalette";
+import { ProfileModal } from "../components/ui/ProfileModal";
 import { useDeskStore } from "../stores/useDeskStore";
 import { useSocmintStore } from "../stores/useSocmintStore";
 
@@ -21,8 +22,9 @@ describe("Architecture Design System Blueprint × OpenCTI (V9.5)", () => {
       density: "comfortable",
       railCollapsed: false,
       showCommandPalette: false,
-      analystName: "Analyste SDAT",
-      analystRole: "analyst",
+      analystName: "Admin SDAT",
+      analystRole: "chief",
+      chiefPinRequired: false,
       sovereignStrictMode: false,
       mediaProxyEnabled: true,
     });
@@ -43,7 +45,15 @@ describe("Architecture Design System Blueprint × OpenCTI (V9.5)", () => {
       "fetch",
       vi.fn(async (input: RequestInfo | URL) => {
         const url = String(input);
-        const body = url.includes("/api/folders")
+        const body = url.includes("/api/actor/whoami")
+      ? {
+          actor: "Admin SDAT",
+          role: "chief",
+          is_chief: true,
+          chief_pin_required: false,
+          via_tailscale: false,
+        }
+      : url.includes("/api/folders")
           ? [{ id: 1, name: "Djibouti", icon: "flag", position: 1, count_24h: 12, count_48h: 24, articles_count: 24, sources: [] }]
           : url.includes("/api/cyber/summary")
             ? {
@@ -114,5 +124,11 @@ describe("Architecture Design System Blueprint × OpenCTI (V9.5)", () => {
     expect(useDeskStore.getState().activeCyberTab).toBe("socmint");
     expect(useSocmintStore.getState().subTab).toBe("facebook");
     expect(useDeskStore.getState().showCommandPalette).toBe(false);
+  });
+
+  it("affiche uniquement le mode Administrateur complet sans sélecteur Analyste limité", () => {
+    render(wrap(<ProfileModal open={true} onClose={() => {}} />));
+    expect(screen.getByText(/Mode Administrateur · Accès complet/i)).toBeTruthy();
+    expect(screen.queryByText(/Cote OTAN & propose à la Revue/i)).toBeNull();
   });
 });

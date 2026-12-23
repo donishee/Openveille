@@ -55,7 +55,8 @@ function OpenVeilleShell() {
       .getWhoami()
       .then((info) => {
         if (active) {
-          setServerActorState(info.role === "chief" ? "chief" : "analyst", Boolean(info.chief_pin_required));
+          const pinReq = Boolean(info.chief_pin_required);
+          setServerActorState(pinReq ? (info.role === "chief" ? "chief" : "analyst") : "chief", pinReq);
         }
       })
       .catch(() => {});

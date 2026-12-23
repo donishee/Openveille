@@ -28,19 +28,22 @@ const INITIAL_DENSITY = loadStoredDensity();
 const INITIAL_RAIL_COLLAPSED = loadStoredRailCollapsed();
 
 function loadStoredActorName(): string {
-  if (typeof window === "undefined") return "Analyste SDAT";
+  if (typeof window === "undefined") return "Admin SDAT";
   try {
     const raw = window.localStorage.getItem("openveille_sdat_actor");
     if (raw) {
       const parsed = JSON.parse(raw);
       if (typeof parsed?.name === "string" && parsed.name.trim()) {
-        return parsed.name.trim();
+        const stored = parsed.name.trim();
+        // Migration douce de l'ancien libellé par défaut vers le mode Administrateur unique
+        if (stored === "Analyste SDAT") return "Admin SDAT";
+        return stored;
       }
     }
   } catch {
     // ignore storage errors
   }
-  return "Analyste SDAT";
+  return "Admin SDAT";
 }
 
 const INITIAL_ACTOR_NAME = loadStoredActorName();
@@ -159,13 +162,13 @@ export const useDeskStore = create<DeskState>((set) => ({
   autoTranslateEnabled: true,
   showOriginalByArticle: {},
   analystName: INITIAL_ACTOR_NAME,
-  analystRole: "analyst",
+  analystRole: "chief",
   chiefPinRequired: false,
   sovereignStrictMode: false,
   mediaProxyEnabled: true,
 
   setAnalystProfile: (name, role) => {
-    const cleanName = name.trim() || "Analyste SDAT";
+    const cleanName = name.trim() || "Admin SDAT";
     if (typeof window !== "undefined") {
       try {
         // Ne persister QUE le nom d'affichage (jamais le rôle privilégié dans localStorage)
@@ -176,13 +179,13 @@ export const useDeskStore = create<DeskState>((set) => ({
     }
     set((state) => ({
       analystName: cleanName,
-      analystRole: state.chiefPinRequired ? state.analystRole : role ?? state.analystRole,
+      analystRole: state.chiefPinRequired ? state.analystRole : role ?? "chief",
     }));
   },
 
   setServerActorState: (role, chiefPinRequired) =>
     set({
-      analystRole: role,
+      analystRole: chiefPinRequired ? role : "chief",
       chiefPinRequired,
     }),
 

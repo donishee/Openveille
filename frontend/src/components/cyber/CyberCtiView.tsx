@@ -1362,9 +1362,9 @@ export function CyberCtiView() {
                   </div>
                 </div>
                 <div className="rounded-lg border border-slate-800 bg-slate-950 p-2.5">
-                  <div className="text-slate-400">PIN Chef de Service</div>
+                  <div className="text-slate-400">Contrôle d&apos;accès</div>
                   <div className="font-bold text-slate-200 mt-0.5">
-                    {opsecQuery.data?.chief_pin_enabled ? "Verrouillé (.env)" : "Mode ouvert LAN"}
+                    {opsecQuery.data?.chief_pin_enabled ? "Multi-rôles (PIN .env)" : "Mode Admin complet"}
                   </div>
                 </div>
                 <div className="rounded-lg border border-slate-800 bg-slate-950 p-2.5">

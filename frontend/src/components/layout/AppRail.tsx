@@ -214,10 +214,10 @@ export function AppRail() {
         <button
           type="button"
           onClick={() => setProfileOpen(true)}
-          title={`${analystName} (${analystRole === "chief" ? "Chef de Service" : "Analyste"})`}
+          title={`${analystName} (${analystRole === "chief" ? "Administrateur · Accès complet" : "Analyste"})`}
           className={`w-full flex items-center ${
             railCollapsed ? "justify-center px-0" : "gap-2 px-2"
-          } h-8 rounded-[4px] text-xs text-[#abb3bf] hover:bg-[#1c2127] hover:text-[#f6f7f9] transition-colors`}
+          } h-9 rounded-[4px] text-xs text-[#abb3bf] hover:bg-[#1c2127] hover:text-[#f6f7f9] transition-colors`}
         >
           {analystRole === "chief" ? (
             <ShieldCheck className="h-4 w-4 text-[#43bf7b] shrink-0" aria-hidden="true" />
@@ -225,8 +225,11 @@ export function AppRail() {
             <UserCheck className="h-4 w-4 text-[#8f99a8] shrink-0" aria-hidden="true" />
           )}
           {!railCollapsed && (
-            <span className="min-w-0 flex-1 text-left">
+            <span className="min-w-0 flex-1 text-left leading-tight">
               <span className="block text-xs font-medium text-[#dce0e5] truncate">{analystName}</span>
+              <span className="block text-[10px] text-[#738091] truncate">
+                {analystRole === "chief" ? "Admin · accès complet" : "Analyste"}
+              </span>
             </span>
           )}
         </button>
