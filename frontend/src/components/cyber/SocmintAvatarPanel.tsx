@@ -240,7 +240,7 @@ export function SocmintAvatarPanel({
         <div>
           <h2 className="text-sm font-extrabold text-white flex items-center gap-2">
             <UserSearch className="h-4 w-4 text-violet-400" aria-hidden="true" />
-            Centre SOCMINT &amp; Démasquage de Comptes Avatars V9.3 (0 Clé API · 100 % CPU)
+            Centre SOCMINT &amp; Analyse de Comptes Avatars (0 Clé API · 100 % CPU)
           </h2>
           <p className="text-[11px] text-slate-400 mt-0.5">
             Démasquez les <strong>faux comptes, trolls et réseaux coordonnés</strong> en croisant 5 preuves :{" "}
@@ -598,7 +598,7 @@ export function SocmintAvatarPanel({
                 <div>
                   <h3 className="text-xs font-extrabold uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
                     <ScanFace className="h-4 w-4" />
-                    Autopsie Forensique d&apos;Avatar V9.3 (YuNet ONNX + FFT 2D Hann + Résidu SRM + C2PA + pHash O(1))
+                    Autopsie Forensique d&apos;Avatar (YuNet ONNX + FFT 2D Hann + Résidu SRM + C2PA + pHash O(1))
                   </h3>
                   <p className="text-[11px] text-slate-400">
                     Détection faciale biométrique <strong>YuNet ONNX CPU</strong> (repères oculaires verts vs gabarit FFHQ rose), analyse spectrale <strong>FFT 2D native</strong>, carte de bruit <strong>SRM 3×3</strong>, sémantique <strong>C2PA/IPTC/PNG zTXt</strong> (capture authentique vs IA) et clustering <strong>Multi-Index Hashing O(1)</strong>.

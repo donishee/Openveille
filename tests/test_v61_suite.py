@@ -428,8 +428,16 @@ def test_unified_revue_bookmark_workflow_sync(client, isolated_env, monkeypatch)
     assert d2["workflow_status"] == "raw"
     assert not d2["sdat_rubrique"]
 
-    # 3. Re-retenir puis remettre à 'raw' via /workflow -> désétoile aussi
-    assert client.post(f"/api/articles/{aid}/bookmark").status_code == 200
+    # 3. Mode Administrateur unique par défaut (sans X-SDAT-Role: analyst) -> valide directement en 1 clic !
+    r_admin = client.post(f"/api/articles/{aid}/bookmark")
+    assert r_admin.status_code == 200
+    assert r_admin.json()["is_bookmarked"] is True
+    assert r_admin.json()["workflow_status"] == "validated"
+    # Quality Gate ne doit PAS réclamer de validation Chef en mode Admin unique
+    q_admin = client.get("/api/bulletin/starred?period=all").json()["quality"]
+    assert all(c["code"] != "PENDING_CHIEF_VALIDATION" for c in q_admin["checks"])
+
+    # Remettre à 'raw' via /workflow -> désétoile aussi
     r3 = client.patch(f"/api/articles/{aid}/workflow", json={"workflow_status": "raw"})
     assert r3.status_code == 200
     d3 = client.get(f"/api/articles/{aid}").json()

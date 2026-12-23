@@ -109,6 +109,7 @@ export function ReaderPane() {
   const openEntityDossier = useDeskStore((s) => s.openEntityDossier);
   const setActiveSection = useDeskStore((s) => s.setActiveSection);
   const analystRole = useDeskStore((s) => s.analystRole);
+  const chiefPinRequired = useDeskStore((s) => s.chiefPinRequired);
   const autoTranslateEnabled = useDeskStore((s) => s.autoTranslateEnabled);
   const showOriginalByArticle = useDeskStore((s) => s.showOriginalByArticle);
   const toggleArticleOriginal = useDeskStore((s) => s.toggleArticleOriginal);
@@ -453,15 +454,13 @@ export function ReaderPane() {
             onClick={() => bookmarkMut.mutate()}
             disabled={bookmarkMut.isPending}
             title={
-              article?.workflow_status === "validated"
-                ? "Dépêche validée dans la Revue SDAT (s)"
-                : article?.is_bookmarked
-                  ? "Retirer de la Revue SDAT (s)"
-                  : "Retenir et proposer à la Revue SDAT (s)"
+              article?.is_bookmarked
+                ? "Retirer de la Revue SDAT (s)"
+                : "Retenir pour la Revue SDAT (s)"
             }
             aria-pressed={Boolean(article?.is_bookmarked)}
             className={`inline-flex items-center gap-1.5 rounded-[4px] border px-2.5 py-1 text-xs font-medium transition-colors disabled:opacity-60 ${
-              article?.workflow_status === "validated"
+              article?.is_bookmarked && (!chiefPinRequired || article?.workflow_status === "validated")
                 ? "border-[#238551]/60 bg-[#14291f] text-[#72ca9b]"
                 : article?.is_bookmarked
                   ? "border-[#c87619]/60 bg-[#2e2011] text-[#fbb360]"
@@ -470,7 +469,7 @@ export function ReaderPane() {
           >
             <Star
               className={`h-3.5 w-3.5 ${
-                article?.workflow_status === "validated"
+                article?.is_bookmarked && (!chiefPinRequired || article?.workflow_status === "validated")
                   ? "fill-[#43bf7b] text-[#43bf7b]"
                   : article?.is_bookmarked
                     ? "fill-[#ec9a3c] text-[#ec9a3c]"
@@ -479,11 +478,13 @@ export function ReaderPane() {
               aria-hidden="true"
             />
             <span className="hidden sm:inline">
-              {article?.workflow_status === "validated"
-                ? "Revue · Validée"
-                : article?.is_bookmarked
+              {!article?.is_bookmarked
+                ? "Retenir · Revue"
+                : !chiefPinRequired
                   ? "Dans la Revue"
-                  : "Retenir · Revue"}
+                  : article?.workflow_status === "validated"
+                    ? "Revue · Validée"
+                    : "Proposée · Revue"}
             </span>
           </button>
 
@@ -778,11 +779,20 @@ export function ReaderPane() {
               </div>
             )}
 
-            {/* Barre Circuit SDAT (statut synchronisé avec le bouton unique Revue + actions Chef / Preuve / Dossier) */}
+            {/* Barre Circuit SDAT (100 % synchronisée avec le bouton unique Revue + actions Preuve / Dossier) */}
             <div className="mb-4 rounded-[4px] border border-[#2f343c] bg-[#1c2127] p-3 flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                <span className="font-medium text-[#8f99a8] uppercase tracking-wider">Circuit SDAT :</span>
-                {article.workflow_status === "validated" ? (
+                <span className="font-medium text-[#8f99a8] uppercase tracking-wider">Revue SDAT :</span>
+                {!chiefPinRequired ? (
+                  article.is_bookmarked ? (
+                    <span className="inline-flex items-center gap-1 rounded-[3px] bg-[#14291f] border border-[#238551]/60 px-2 py-0.5 font-medium text-[#72ca9b]">
+                      <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                      Retenue pour la Revue ({article.validated_by || article.proposed_by || "Admin SDAT"})
+                    </span>
+                  ) : (
+                    <span className="text-[#8f99a8]">Non retenue</span>
+                  )
+                ) : article.workflow_status === "validated" ? (
                   <span className="inline-flex items-center gap-1 rounded-[3px] bg-[#14291f] border border-[#238551]/60 px-2 py-0.5 font-medium text-[#72ca9b]">
                     <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
                     Validé par {article.validated_by || "Chef de Service"}
@@ -801,7 +811,7 @@ export function ReaderPane() {
               </div>
 
               <div className="flex flex-wrap items-center gap-1.5">
-                {analystRole === "chief" && article.workflow_status !== "validated" && (
+                {chiefPinRequired && analystRole === "chief" && article.workflow_status !== "validated" && (
                   <button
                     type="button"
                     onClick={() => workflowMut.mutate("validated")}
@@ -811,7 +821,7 @@ export function ReaderPane() {
                     Valider SDAT
                   </button>
                 )}
-                {analystRole === "chief" && article.workflow_status !== "rejected" && (
+                {chiefPinRequired && analystRole === "chief" && article.workflow_status !== "rejected" && (
                   <button
                     type="button"
                     onClick={() => workflowMut.mutate("rejected")}

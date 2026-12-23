@@ -184,7 +184,7 @@ export function MediaVerifyPanel() {
         <div>
           <h2 className="text-sm font-extrabold text-white flex items-center gap-2">
             <ScanSearch className="h-4 w-4 text-cyan-400" aria-hidden="true" />
-            Labo Autonome « Vérif Image / Vidéo » V8.2 (0 Clé API · 100 % CPU)
+            Labo Forensique Image &amp; Vidéo (0 Clé API · 100 % CPU)
           </h2>
           <p className="text-[11px] text-slate-400 mt-0.5">
             Déposez une <strong>photo ou vidéo (Facebook, TikTok, WhatsApp, YouTube, X, Telegram)</strong> : Auto-Crop &amp; <strong>Crop ROI interactif</strong>, scan auto des <strong>3 meilleurs plans clés</strong>, <strong>TinEye + Yandex + Google Lens + Baidu</strong>, <strong>ELA réglable + Bruit Capteur + Clones Copy-Move + JPEG DQT + ffprobe + Spectrogramme Audio</strong>, <strong>OCR multilingue</strong>, <strong>Météo Historique + Ombres</strong> &amp; <strong>Scellé SHA-256</strong>.
@@ -257,7 +257,7 @@ export function MediaVerifyPanel() {
           <div className="rounded-lg border border-cyan-500/40 bg-cyan-950/30 px-3 py-2 text-xs text-cyan-200 flex items-center gap-2">
             <Loader2 className="h-4 w-4 animate-spin shrink-0" aria-hidden="true" />
             <span>
-              Pipeline Labo V8.2 en cours : Keyframes FFmpeg + Auto-Crop + ELA/Bruit/Clones/DQT + OCR multilingue + mémoire anti-recyclage SDAT + recherche simultanée TinEye, Yandex, Google Lens &amp; Baidu…
+              Pipeline Labo en cours : Keyframes FFmpeg + Auto-Crop + ELA/Bruit/Clones/DQT + OCR multilingue + mémoire anti-recyclage SDAT + recherche simultanée TinEye, Yandex, Google Lens &amp; Baidu…
             </span>
           </div>
         )}
@@ -332,7 +332,7 @@ export function MediaVerifyPanel() {
         <section className="lg:col-span-3 space-y-4">
           {!detail ? (
             <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-10 text-center text-xs text-slate-400">
-              Collez un lien vidéo/image ou déposez un fichier ci-dessus pour ouvrir le Labo Média V8.2.
+              Collez un lien vidéo/image ou déposez un fichier ci-dessus pour ouvrir le Labo Média.
             </div>
           ) : (
             <>

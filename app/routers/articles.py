@@ -485,24 +485,42 @@ async def toggle_bookmark(
                 row["content_clean"] or row["summary"] or "",
                 row["keyword_term"] or "",
             )
-            next_wf = "validated" if current_wf == "validated" else "proposed"
-            if next_wf == "validated":
-                conn.execute(
-                    "UPDATE articles SET is_bookmarked = 1, sdat_rubrique = ?, bulletin_included = 1 WHERE id = ?",
-                    (rub, article_id),
-                )
-            else:
+            # En mode Administrateur complet (ou Chef déverrouillé), retenir une dépêche
+            # la valide directement pour la Revue SDAT en 1 clic (zéro double validation).
+            # En mode multi-rôles (Analyste), elle passe en 'proposed' en attente du Chef.
+            now_iso = utc_now_iso()
+            if actor["is_chief"]:
+                next_wf = "validated"
                 conn.execute(
                     """
                     UPDATE articles
                     SET is_bookmarked = 1, sdat_rubrique = ?, bulletin_included = 1,
-                        workflow_status = 'proposed', proposed_by = ?,
-                        validated_by = CASE WHEN workflow_status = 'rejected' THEN '' ELSE validated_by END,
-                        validated_at = CASE WHEN workflow_status = 'rejected' THEN NULL ELSE validated_at END
+                        workflow_status = 'validated',
+                        proposed_by = CASE WHEN COALESCE(proposed_by, '') = '' THEN ? ELSE proposed_by END,
+                        validated_by = ?, validated_at = ?
                     WHERE id = ?
                     """,
-                    (rub, actor["actor"], article_id),
+                    (rub, actor["actor"], actor["actor"], now_iso, article_id),
                 )
+            else:
+                next_wf = "validated" if current_wf == "validated" else "proposed"
+                if next_wf == "validated":
+                    conn.execute(
+                        "UPDATE articles SET is_bookmarked = 1, sdat_rubrique = ?, bulletin_included = 1 WHERE id = ?",
+                        (rub, article_id),
+                    )
+                else:
+                    conn.execute(
+                        """
+                        UPDATE articles
+                        SET is_bookmarked = 1, sdat_rubrique = ?, bulletin_included = 1,
+                            workflow_status = 'proposed', proposed_by = ?,
+                            validated_by = CASE WHEN workflow_status = 'rejected' THEN '' ELSE validated_by END,
+                            validated_at = CASE WHEN workflow_status = 'rejected' THEN NULL ELSE validated_at END
+                        WHERE id = ?
+                        """,
+                        (rub, actor["actor"], article_id),
+                    )
             conn.commit()
             background_tasks.add_task(sanctuarize_article_media, article_id, row["image_url"])
         else:
@@ -523,11 +541,16 @@ async def toggle_bookmark(
             )
             conn.commit()
 
+    audit_action = (
+        "workflow_validated" if (new_state == 1 and next_wf == "validated")
+        else "workflow_proposed" if new_state == 1
+        else "workflow_raw"
+    )
     await asyncio.to_thread(
         record_audit_event,
         actor["actor"],
         actor["role"],
-        "workflow_proposed" if new_state == 1 else "workflow_raw",
+        audit_action,
         "article",
         article_id,
         f"Revue SDAT ({'retenu' if new_state else 'retiré'})",
@@ -537,7 +560,13 @@ async def toggle_bookmark(
         "id": article_id,
         "is_bookmarked": bool(new_state),
         "workflow_status": next_wf,
-        "message": "Retenu et proposé à la Revue de Presse SDAT." if new_state else "Retiré de la Revue de Presse SDAT.",
+        "message": (
+            "Retenu pour la Revue de Presse SDAT."
+            if (new_state and next_wf == "validated")
+            else "Retenu et proposé à la Revue de Presse SDAT."
+            if new_state
+            else "Retiré de la Revue de Presse SDAT."
+        ),
     }
 
 

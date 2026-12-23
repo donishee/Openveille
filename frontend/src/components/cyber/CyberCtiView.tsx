@@ -693,7 +693,7 @@ export function CyberCtiView() {
                 </form>
               ) : (
                 <p className="text-[10px] text-amber-300/90 border-t border-slate-800 pt-2">
-                  Passez en rôle <strong>Chef de Service</strong> (bouton profil en haut à droite) pour modifier le parc surveillé.
+                  Déverrouillez le mode <strong>Chef de Service</strong> (bouton profil en bas à gauche) pour modifier le parc surveillé.
                 </p>
               )}
             </aside>

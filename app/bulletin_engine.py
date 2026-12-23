@@ -408,10 +408,12 @@ def evaluate_bulletin_quality(period_filter: str = "all", validated_only: bool =
         checks.append({
             "code": "MISSING_ANALYST_NOTE",
             "severity": "info",
-            "message": f"{len(missing_note)} dépêche(s) sans commentaire d'analyste SDAT.",
+            "message": f"{len(missing_note)} dépêche(s) sans note / analyse SDAT.",
             "article_ids": missing_note,
         })
-    if unvalidated and not validated_only:
+    # Le contrôle de validation hiérarchique n'est pertinent qu'en mode multi-rôles (SDAT_CHIEF_PIN actif)
+    chief_pin_active = bool((get_settings().sdat_chief_pin or "").strip())
+    if chief_pin_active and unvalidated and not validated_only:
         checks.append({
             "code": "PENDING_CHIEF_VALIDATION",
             "severity": "info",
@@ -698,7 +700,7 @@ def generate_sdat_bulletin_docx(
                 r_nt = p_note.add_run(art["analyst_note"])
                 r_nt.font.size = Pt(9)
 
-    p_foot = doc.add_paragraph(f"\nOpenVeille V6 — Cellule de Veille SDAT • Généré le {now_utc.strftime('%d/%m/%Y %H:%M')} UTC")
+    p_foot = doc.add_paragraph(f"\nOpenVeille — Cellule de Veille SDAT • Généré le {now_utc.strftime('%d/%m/%Y %H:%M')} UTC")
     p_foot.alignment = WD_ALIGN_PARAGRAPH.RIGHT
     p_foot.runs[0].font.size = Pt(8)
     p_foot.runs[0].font.color.rgb = RGBColor(0x64, 0x74, 0x8B)

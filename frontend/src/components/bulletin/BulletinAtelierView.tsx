@@ -62,8 +62,12 @@ export function BulletinAtelierView() {
   const [rightArchiveId, setRightArchiveId] = useState<number | "">("");
 
   const analystRole = useDeskStore((s) => s.analystRole);
+  const chiefPinRequired = useDeskStore((s) => s.chiefPinRequired);
   const pushToast = useDeskStore((s) => s.pushToast);
   const queryClient = useQueryClient();
+
+  // Le filtre « Validées Chef uniquement » n'a de sens qu'en mode multi-rôles (SDAT_CHIEF_PIN actif)
+  const effectiveValidatedOnly = chiefPinRequired && validatedOnly;
 
   const auditQuery = useQuery({
     queryKey: ["audit-logs"],
@@ -86,8 +90,8 @@ export function BulletinAtelierView() {
   });
 
   const starredQuery = useQuery({
-    queryKey: ["bulletin", period, validatedOnly],
-    queryFn: () => api.getBulletinStarred(period, validatedOnly),
+    queryKey: ["bulletin", period, effectiveValidatedOnly],
+    queryFn: () => api.getBulletinStarred(period, effectiveValidatedOnly),
   });
 
   const archivesQuery = useQuery({
@@ -228,7 +232,7 @@ export function BulletinAtelierView() {
     }
   };
 
-  const valParam = validatedOnly ? "&validated_only=true" : "";
+  const valParam = effectiveValidatedOnly ? "&validated_only=true" : "";
   const previewUrl = `/api/bulletin/preview?edition=${encodeURIComponent(edition)}&period=${encodeURIComponent(period)}&density=${encodeURIComponent(density)}${valParam}`;
   const docxUrl = `/api/bulletin/export/docx?edition=${encodeURIComponent(edition)}&period=${encodeURIComponent(period)}&density=${encodeURIComponent(density)}${valParam}`;
 
@@ -239,10 +243,10 @@ export function BulletinAtelierView() {
         <div>
           <h1 className="text-xl font-extrabold text-white flex items-center gap-2">
             <BookOpen className="h-5 w-5 text-amber-400" aria-hidden="true" />
-            Atelier Revue de Presse Officielle SDAT V6
+            Atelier Revue de Presse Officielle SDAT
           </h1>
           <p className="text-xs text-slate-400 mt-0.5">
-            Rédaction assistée, Quality Gate pré-export, export Word/PDF A4 institutionnel, archivage figé et comparateur d'éditions.
+            Rédaction assistée, contrôle qualité pré-export, export Word/PDF A4 institutionnel, archivage figé et comparateur d&apos;éditions.
           </p>
         </div>
 
@@ -291,27 +295,29 @@ export function BulletinAtelierView() {
                   <option value="Matinée">Édition Matinale</option>
                   <option value="Flash">Édition Spéciale Flash</option>
                 </select>
-                <button
-                  type="button"
-                  onClick={() => setValidatedOnly((v) => !v)}
-                  aria-pressed={validatedOnly}
-                  title="Limiter l'atelier, l'aperçu A4 et l'export Word aux dépêches validées par le Chef de Service"
-                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
-                    validatedOnly
-                      ? "border-emerald-500/50 bg-emerald-500/20 text-emerald-200"
-                      : "border-slate-700 bg-slate-950 text-slate-300 hover:text-white"
-                  }`}
-                >
-                  <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{validatedOnly ? "Validées Chef uniquement" : "Toutes étoilées"}</span>
-                </button>
+                {chiefPinRequired && (
+                  <button
+                    type="button"
+                    onClick={() => setValidatedOnly((v) => !v)}
+                    aria-pressed={effectiveValidatedOnly}
+                    title="Limiter l'atelier, l'aperçu A4 et l'export Word aux dépêches validées par le Chef de Service"
+                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                      effectiveValidatedOnly
+                        ? "border-emerald-500/50 bg-emerald-500/20 text-emerald-200"
+                        : "border-slate-700 bg-slate-950 text-slate-300 hover:text-white"
+                    }`}
+                  >
+                    <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{effectiveValidatedOnly ? "Validées Chef uniquement" : "Toutes les propositions"}</span>
+                  </button>
+                )}
                 <select
                   aria-label="Période de sélection"
                   value={period}
                   onChange={(e) => setPeriod(e.target.value)}
                   className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-100"
                 >
-                  <option value="all">Toutes les étoilées</option>
+                  <option value="all">Toute la période</option>
                   <option value="12h">12 dernières heures</option>
                   <option value="24h">24 dernières heures</option>
                   <option value="48h">48 dernières heures</option>
@@ -514,13 +520,13 @@ export function BulletinAtelierView() {
                                 {art.reliability_score}
                               </span>
                             )}
-                            {art.workflow_status === "validated" && (
+                            {chiefPinRequired && art.workflow_status === "validated" && (
                               <span className="inline-flex items-center gap-0.5 rounded bg-emerald-500/20 px-1.5 py-0.2 text-[10px] font-bold text-emerald-200">
                                 <ShieldCheck className="h-3 w-3" aria-hidden="true" />
                                 Validé {art.validated_by ? `(${art.validated_by})` : ""}
                               </span>
                             )}
-                            {art.workflow_status === "proposed" && (
+                            {chiefPinRequired && art.workflow_status === "proposed" && (
                               <span className="rounded bg-sky-500/20 px-1.5 py-0.2 text-[10px] font-bold text-sky-200">
                                 Proposé {art.proposed_by ? `(${art.proposed_by})` : ""}
                               </span>
@@ -569,7 +575,7 @@ export function BulletinAtelierView() {
                         >
                           <ArrowDown className="h-3.5 w-3.5" aria-hidden="true" />
                         </button>
-                        {analystRole === "chief" && art.workflow_status !== "validated" && (
+                        {chiefPinRequired && analystRole === "chief" && art.workflow_status !== "validated" && (
                           <button
                             type="button"
                             onClick={() => workflowMut.mutate({ id: art.id, status: "validated" })}
@@ -857,18 +863,20 @@ export function BulletinAtelierView() {
                 Journal d&apos;Audit &amp; Traçabilité SDAT
               </h2>
               <p className="text-xs text-slate-400">
-                Historique horodaté des cotations OTAN, validations Chef de Service, créations de dossiers et ajouts de sources.
+                Historique horodaté des cotations OTAN, sélections Revue SDAT, créations de dossiers et actions d&apos;administration.
               </p>
             </div>
-            <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={validatedOnly}
-                onChange={(e) => setValidatedOnly(e.target.checked)}
-                className="accent-emerald-500"
-              />
-              Filtrer l&apos;Atelier sur dépêches validées uniquement
-            </label>
+            {chiefPinRequired && (
+              <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={validatedOnly}
+                  onChange={(e) => setValidatedOnly(e.target.checked)}
+                  className="accent-emerald-500"
+                />
+                Filtrer l&apos;Atelier sur dépêches validées uniquement
+              </label>
+            )}
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
@@ -894,7 +902,7 @@ export function BulletinAtelierView() {
                           log.role === "chief" ? "bg-emerald-500/20 text-emerald-300" : "bg-slate-800 text-slate-300"
                         }`}
                       >
-                        {log.role === "chief" ? "Chef" : "Analyste"}
+                        {log.role === "chief" ? (chiefPinRequired ? "Chef" : "Admin") : "Analyste"}
                       </span>
                     </td>
                     <td className="py-2 px-3 font-mono text-[11px]">{log.action} ({log.target_type} #{log.target_id})</td>
