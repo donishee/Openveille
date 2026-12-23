@@ -844,9 +844,9 @@ async def parse_and_insert_feed_entries(
     if not entries:
         return 0
 
-    # Fenêtre 48 h pour la veille générique par mots-clés, mais 14 jours pour les sources abonnées directes
-    # (indispensable pour hebdomadaires/institutionnels comme RTD, Addis Fortune, Awate, Somaliland Chronicle, CEP)
-    cutoff_age = utc_offset_iso(days=14) if source_id is not None else utc_offset_iso(hours=48)
+    # Fenêtre stricte alignée sur RETENTION_RAW_HOURS (48 h par défaut) pour toutes les sources :
+    # empêche les flux RSS / Web Feeds de ré-ingérer sans fin des articles déjà expirés après purge.
+    cutoff_age = utc_offset_iso(hours=get_settings().retention_raw_hours)
     cutoff_30d = utc_offset_iso(days=30)
 
     # 1. Lecture rapide des ensembles existants (connexion fermée immédiatement avant le réseau !)

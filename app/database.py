@@ -1475,7 +1475,7 @@ def _seed_defaults(cursor: sqlite3.Cursor) -> None:
     """Amorce les dossiers, mots-clés, tags, entités, vues sauvegardées, sources OSINT et règles SDAT."""
     cursor.execute("""
         INSERT OR IGNORE INTO bulletin_drafts (id, edition, period_filter, density_mode, chief_note)
-        VALUES (1, 'Matinée', 'all', 'complet', '')
+        VALUES (1, 'Mi-Journée', 'all', 'complet', '')
     """)
 
     for fld in DEFAULT_FOLDERS:
@@ -1827,10 +1827,10 @@ def get_priority_tag_ids(conn: sqlite3.Connection) -> List[int]:
 
 def purge_old_articles(hours: Optional[int] = None, qualified_days: Optional[int] = None) -> int:
     """
-    Rétention intelligente SDAT :
-    1. is_bookmarked = 1 : protégé indéfiniment.
-    2. Qualifié (note analyste, cote OTAN, sanctuarisé ou tag prioritaire) : conservé `qualified_days` jours.
-    3. Flux brut non qualifié : purgé après `hours` heures.
+    Rétention intelligente SDAT (cycle strict 48h pour 2 revues quotidiennes Mi-Journée / Soirée) :
+    1. Protégé indéfiniment : is_bookmarked = 1 (Revue), attaché à un Dossier d'enquête, ou Preuve scellée.
+    2. Qualifié manuellement par l'analyste (note analyste, cote OTAN, ou sanctuarisé) : conservé `qualified_days` jours.
+    3. Flux brut non qualifié (y compris les tags automatiques #Prioritaire / #Sécurité & Défense) : purgé après `hours` heures (48h).
     Supprime aussi les fichiers média locaux devenus orphelins sur disque.
     """
     settings = get_settings()
@@ -1861,12 +1861,6 @@ def purge_old_articles(hours: Optional[int] = None, qualified_days: Optional[int
                     (analyst_note IS NOT NULL AND trim(analyst_note) != '')
                     OR (reliability_score IS NOT NULL AND trim(reliability_score) != '')
                     OR is_sanctuarized = 1
-                    OR EXISTS (
-                      SELECT 1 FROM article_tags at
-                      JOIN tags t ON at.tag_id = t.id
-                      WHERE at.article_id = articles.id
-                        AND lower(t.name) IN ('prioritaire', 'sécurité & défense', 'sécurité maritime')
-                    )
                   )
                   AND (
                     (published_at != '' AND published_at < ?)
@@ -1878,12 +1872,6 @@ def purge_old_articles(hours: Optional[int] = None, qualified_days: Optional[int
                   (analyst_note IS NULL OR trim(analyst_note) = '')
                   AND (reliability_score IS NULL OR trim(reliability_score) = '')
                   AND (is_sanctuarized IS NULL OR is_sanctuarized = 0)
-                  AND NOT EXISTS (
-                    SELECT 1 FROM article_tags at
-                    JOIN tags t ON at.tag_id = t.id
-                    WHERE at.article_id = articles.id
-                      AND lower(t.name) IN ('prioritaire', 'sécurité & défense', 'sécurité maritime')
-                  )
                   AND (
                     (published_at != '' AND published_at < ?)
                     OR ((published_at IS NULL OR published_at = '') AND created_at < ?)

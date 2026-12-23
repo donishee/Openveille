@@ -25,10 +25,22 @@ import type { BulletinArticle } from "../../types/api";
 import { NATO_OPTIONS, SDAT_RUBRIQUES } from "../../utils/safe";
 import { ModalDialog } from "../ui/ModalDialog";
 
+function getDefaultSdatEdition(): string {
+  const hour = new Date().getHours();
+  return hour < 14 ? "Mi-Journée" : "Soirée";
+}
+
+function normalizeEditionValue(raw?: string): string {
+  const v = (raw || "").trim();
+  if (!v) return getDefaultSdatEdition();
+  if (v === "Soir") return "Soirée";
+  return v;
+}
+
 export function BulletinAtelierView() {
   const [tab, setTab] = useState<"atelier" | "archives" | "compare" | "audit">("atelier");
   const [validatedOnly, setValidatedOnly] = useState(false);
-  const [edition, setEdition] = useState("Matinée");
+  const [edition, setEdition] = useState<string>(() => getDefaultSdatEdition());
   const [period, setPeriod] = useState("all");
   const [density, setDensity] = useState("complet");
   const [chiefNote, setChiefNote] = useState("");
@@ -40,9 +52,9 @@ export function BulletinAtelierView() {
     reliability_score: "",
   });
 
-  // Modale confirmation archivage
+  // Modale confirmation archivage — désétoilage activé par défaut entre Mi-Journée (12h) et Soirée
   const [archiveModalOpen, setArchiveModalOpen] = useState(false);
-  const [unstarAfter, setUnstarAfter] = useState(false);
+  const [unstarAfter, setUnstarAfter] = useState(true);
   const [deleteArchiveId, setDeleteArchiveId] = useState<number | null>(null);
 
   // Comparateur d'éditions
@@ -92,7 +104,7 @@ export function BulletinAtelierView() {
   useEffect(() => {
     const d = starredQuery.data?.draft;
     if (d) {
-      setEdition(d.edition || "Matinée");
+      setEdition(normalizeEditionValue(d.edition));
       setDensity(d.density_mode || "complet");
       setChiefNote(d.chief_note || "");
     }
@@ -274,9 +286,9 @@ export function BulletinAtelierView() {
                   onChange={(e) => setEdition(e.target.value)}
                   className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs font-semibold text-slate-100"
                 >
+                  <option value="Mi-Journée">Revue de Mi-Journée (12h)</option>
+                  <option value="Soirée">Revue de la Soirée</option>
                   <option value="Matinée">Édition Matinale</option>
-                  <option value="Mi-Journée">Édition de Mi-Journée</option>
-                  <option value="Soir">Édition du Soir</option>
                   <option value="Flash">Édition Spéciale Flash</option>
                 </select>
                 <button

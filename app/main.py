@@ -151,7 +151,7 @@ async def lifespan(app: FastAPI):
         scheduler.add_job(
             _job_retention_purge,
             "interval",
-            hours=6,
+            hours=1,
             id="retention_purge_job",
             replace_existing=True,
             **job_defaults,

@@ -79,16 +79,16 @@ NATO_INFO_CODES = {
 
 
 def format_edition_label(edition: str) -> str:
-    """Corrige les libellés d'édition ('matin' -> 'Édition Matinale', etc.)."""
-    key = (edition or "Matinée").strip().lower()
+    """Corrige les libellés d'édition SDAT (Revue de Mi-Journée 12h & Revue de la Soirée)."""
+    key = (edition or "Mi-Journée").strip().lower()
     mapping = {
         "matin": "Édition Matinale",
         "matinée": "Édition Matinale",
         "matinale": "Édition Matinale",
-        "midi": "Édition de Mi-Journée",
-        "mi-journée": "Édition de Mi-Journée",
-        "soir": "Édition du Soir",
-        "soirée": "Édition du Soir",
+        "midi": "Édition de Mi-Journée (12h)",
+        "mi-journée": "Édition de Mi-Journée (12h)",
+        "soir": "Édition de la Soirée",
+        "soirée": "Édition de la Soirée",
         "flash": "Édition Spéciale Flash",
         "spéciale": "Édition Spéciale",
         "speciale": "Édition Spéciale",

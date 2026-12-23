@@ -288,7 +288,12 @@ async def archive_bulletin_route(payload: BulletinArchivePayload) -> Dict[str, A
             with get_db_connection() as conn:
                 ph = ",".join("?" for _ in archived_ids)
                 conn.execute(
-                    f"UPDATE articles SET is_bookmarked = 0, sdat_rubrique = NULL WHERE id IN ({ph})",
+                    f"""
+                    UPDATE articles
+                    SET is_bookmarked = 0, sdat_rubrique = NULL,
+                        workflow_status = 'raw', proposed_by = '', validated_by = '', validated_at = NULL
+                    WHERE id IN ({ph})
+                    """,
                     archived_ids,
                 )
                 conn.commit()

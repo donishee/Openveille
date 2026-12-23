@@ -3,6 +3,8 @@
 import os
 import sqlite3
 
+import pytest
+
 from app.core.config import get_settings
 from app.database import (
     SCHEMA_VERSION,
@@ -125,3 +127,106 @@ def test_purge_deletes_expired_articles_and_orphan_media_while_protecting_starre
     assert deleted == 1
     assert not os.path.exists(exp_file)
     assert os.path.exists(star_file)
+
+
+def test_purge_48h_cleans_auto_tagged_raw_articles_and_keeps_human_qualified(isolated_env):
+    """
+    Les tags automatiques (#Prioritaire, #Sécurité & Défense) ne doivent PAS empêcher
+    le nettoyage 48h : seules les dépêches étoilées, en Dossier/Preuve, ou qualifiées
+    manuellement (note analyste / cote OTAN / sanctuarisées) survivent au-delà de 48h.
+    """
+    old_60h = utc_offset_iso(hours=60)
+    recent_6h = utc_offset_iso(hours=6)
+
+    with get_db_connection() as conn:
+        cur = conn.cursor()
+        prio_tag = cur.execute("SELECT id FROM tags WHERE lower(name) = 'prioritaire' LIMIT 1").fetchone()
+        assert prio_tag is not None
+        prio_tag_id = prio_tag["id"]
+
+        # 1. Article brut > 48h auto-tagué #Prioritaire -> DOIT être purgé
+        cur.execute(
+            """
+            INSERT INTO articles (guid_hash, title, url, source_name, published_at, is_bookmarked)
+            VALUES ('auto_prio_old', 'Alerte auto-taguée expirée', 'https://example.com/auto-prio', 'RTD', ?, 0)
+            """,
+            (old_60h,),
+        )
+        auto_id = cur.lastrowid
+        cur.execute("INSERT INTO article_tags (article_id, tag_id) VALUES (?, ?)", (auto_id, prio_tag_id))
+
+        # 2. Article > 48h avec note analyste (qualification humaine) -> CONSERVÉ (10j)
+        cur.execute(
+            """
+            INSERT INTO articles (guid_hash, title, url, source_name, published_at, is_bookmarked, analyst_note)
+            VALUES ('human_note_old', 'Dépêche annotée', 'https://example.com/note', 'ADI', ?, 0, 'Recoupement terrain')
+            """,
+            (old_60h,),
+        )
+        note_id = cur.lastrowid
+
+        # 3. Article récent (< 48h) -> CONSERVÉ
+        cur.execute(
+            """
+            INSERT INTO articles (guid_hash, title, url, source_name, published_at, is_bookmarked)
+            VALUES ('recent_raw', 'Dépêche fraîche du jour', 'https://example.com/fresh', 'ADI', ?, 0)
+            """,
+            (recent_6h,),
+        )
+        fresh_id = cur.lastrowid
+        conn.commit()
+
+    deleted = purge_old_articles(hours=48, qualified_days=10)
+    assert deleted == 1
+
+    with get_db_connection() as conn:
+        remaining = {r["id"] for r in conn.execute("SELECT id FROM articles").fetchall()}
+    assert auto_id not in remaining
+    assert note_id in remaining
+    assert fresh_id in remaining
+
+
+@pytest.mark.asyncio
+async def test_collector_skips_direct_source_articles_older_than_48h(isolated_env, monkeypatch):
+    """Un flux RSS / Web Feed direct ne doit pas ré-ingérer des articles de plus de 48h après la purge."""
+    from email.utils import format_datetime
+    from datetime import datetime, timedelta, timezone
+    import app.collector as collector_mod
+
+    async def fake_enrich(link, summary, fallback_img):
+        return summary, fallback_img, link, 1
+
+    monkeypatch.setattr(collector_mod, "enrich_article", fake_enrich)
+
+    old_pub = format_datetime(datetime.now(timezone.utc) - timedelta(days=5))
+    fresh_pub = format_datetime(datetime.now(timezone.utc) - timedelta(hours=3))
+
+    entries = [
+        {
+            "title": "Ancienne dépêche de 5 jours à ignorer par le collecteur",
+            "link": "https://www.lanation.dj/old-article-5d",
+            "summary": "Article ancien hors fenêtre 48h.",
+            "published": old_pub,
+        },
+        {
+            "title": "Nouvelle dépêche Djibouti de moins de 3 heures",
+            "link": "https://www.lanation.dj/fresh-article-3h",
+            "summary": "Article frais du jour à Djibouti.",
+            "published": fresh_pub,
+        },
+    ]
+
+    inserted = await collector_mod.parse_and_insert_feed_entries(
+        entries,
+        keyword_id=None,
+        keyword_term="Djibouti",
+        category="Djibouti",
+        source_id=1,
+        enforce_relevance=False,
+    )
+    assert inserted == 1
+    with get_db_connection() as conn:
+        titles = [r["title"] for r in conn.execute("SELECT title FROM articles").fetchall()]
+    assert len(titles) == 1
+    assert "Nouvelle dépêche Djibouti" in titles[0]
+
