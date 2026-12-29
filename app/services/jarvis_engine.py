@@ -643,20 +643,32 @@ def _deterministic_concordance_analysis(
     )
 
     actions_by_type = {
+        "securite_interieure": [
+            f"Qualifier immédiatement le signalement sur le territoire national djiboutien {top_refs_tokens}.",
+            "Informer la hiérarchie SDAT et corréler avec les remontées Douanes, Police Nationale et SOCMINT.",
+        ],
+        "infrastructure_vitale": [
+            f"Vérifier l'exposition des ports (Doraleh, Damerjog), bases, énergie ou câbles sous-marins {top_refs_tokens}.",
+            "Assurer le suivi avec les opérateurs critiques nationaux et les services de sûreté portuaire.",
+        ],
+        "trafics": [
+            f"Recouper avec les contrôles douaniers, postes frontières et flux portuaires de Djibouti {top_refs_tokens}.",
+            "Ouvrir ou alimenter un Dossier SDAT sur les filières de contrebande / contournement identifiées.",
+        ],
         "cyber": [
             f"Vérifier les indicateurs cyber et la surface .dj dans Radar / IOCs {top_refs_tokens}.",
             "Notifier l'équipe CERT / Djibouti Telecom si un domaine institutionnel est visé.",
         ],
         "maritime": [
-            f"Maintenir la veille sur le corridor Bab el-Mandeb / Mer Rouge et les câbles sous-marins {top_refs_tokens}.",
-            "Corréler avec les alertes maritimes et dépêches portuaires de Doraleh / Damerjog.",
+            f"Maintenir la veille sur le littoral djiboutien, Bab el-Mandeb et les câbles sous-marins {top_refs_tokens}.",
+            "Corréler avec les alertes maritimes, Garde-Côtes et dépêches portuaires de Doraleh / Damerjog.",
         ],
         "terrorisme": [
-            f"Recouper immédiatement les signaux avec les postes frontières et Dossiers SDAT {top_refs_tokens}.",
-            "Évaluer la fiabilité STANAG et préparer un point d'alerte Chef de Service.",
+            f"Évaluer le risque de débordement sur Djibouti et ses postes frontières {top_refs_tokens}.",
+            "Évaluer la fiabilité STANAG et préparer un point d'alerte Chef de Service SDAT.",
         ],
         "frontalier": [
-            f"Surveiller l'axe frontalier concerné ({zone_label}) et les flux de passage {top_refs_tokens}.",
+            f"Surveiller l'axe frontalier concerné ({zone_label}) et les postes Galafi / Guelileh / Loyada / Ras Doumeira {top_refs_tokens}.",
             "Rattacher les dépêches clés au Dossier d'enquête territorial actif.",
         ],
     }
@@ -717,9 +729,9 @@ def _deterministic_briefing(
         headline = f"Briefing Jarvis {slot_lbl} ({briefing_date_eat}) — Veille nominale ({window_hours}h)"
         exec_brief = (
             f"Aucune concordance multi-sources critique ou élevée active sur les dernières {window_hours}h. "
-            "Maintien de la veille déterministe Stage A sur les 7 corridors Djibouti."
+            "Maintien de la veille déterministe sur Djibouti (Cercle 1), les frontières (Cercle 2) et la périphérie (Cercle 3)."
         )
-        watchpoints = ["Poursuivre la surveillance des postes frontières, Bab el-Mandeb et surface .dj."]
+        watchpoints = ["Poursuivre la surveillance du territoire djiboutien, des postes frontières, de Bab el-Mandeb et de la surface .dj."]
     else:
         crit_cnt = sum(1 for c in active if c.get("severity") == "critical")
         headline = (
@@ -822,18 +834,25 @@ def _build_concordance_prompts(
     valid_refs_index: Dict[str, Dict[str, Any]],
     max_prompt_chars: int,
 ) -> Tuple[str, str]:
+    zcfg = DJIBOUTI_THREAT_ZONES.get(str(conc.get("zone_id") or ""), {})
+    ring = int(zcfg.get("ring", 3))
+    ring_label = str(zcfg.get("ring_label", "Périphérie"))
+
     system_prompt = (
         "Tu es Jarvis, copilote d'analyse du renseignement opérationnel de la SDAT (Police Nationale de Djibouti). "
-        "Analyse cette concordance multi-sources de façon strictement factuelle, sobre et exploitable en français. "
+        "DJIBOUTI EST LE PILIER ET LE CENTRE DE TON ANALYSE. "
+        "Analyse cette concordance de façon strictement factuelle, sobre et directement exploitable en français : "
+        "1) Pour un signal Cercle 1 (Djibouti National / Ports & Bases / Cyber .dj), évalue l'enjeu direct pour la sécurité intérieure, les douanes, l'ordre public, les infrastructures vitales ou les domaines .dj. "
+        "2) Pour un signal Cercle 2 (Frontières) ou Cercle 3 (Périphérie régionale), explique explicitement l'impact potentiel ou le risque de débordement sur Djibouti (postes Galafi, Guelileh, Loyada, Ras Doumeira, littoral Obock/Tadjourah, Bab el-Mandeb, câbles sous-marins, flux migratoires ou contrebande) et les mesures préventives SDAT. "
         "RÈGLE CRITIQUE DE TRAÇABILITÉ : cite UNIQUEMENT les identifiants exacts fournis entre crochets [type:ID] "
         "(ex: [article:12], [fb_post:4], [ioc:3], [surface:2]). N'invente jamais de référence."
     )
     lines = [
-        f"Zone : {conc['zone_label']} ({conc['zone_id']})",
-        f"Score déterministe Stage A : {conc['threat_score']}/100 ({conc['severity']}) — Type : {conc['threat_type']}",
+        f"Périmètre : Cercle {ring} ({ring_label}) — {conc['zone_label']} ({conc['zone_id']})",
+        f"Score déterministe : {conc['threat_score']}/100 ({conc['severity']}) — Type : {conc['threat_type']}",
         f"Flux croisés : {', '.join(conc.get('flux_types') or [])}",
         f"Entités détectées : {', '.join(conc.get('entities') or []) or 'aucune'}",
-        f"Synthèse Stage A : {conc.get('summary_deterministic', '')}",
+        f"Synthèse initiale : {conc.get('summary_deterministic', '')}",
         "",
         "Sources vérifiées en base :",
     ]
@@ -1193,7 +1212,11 @@ def _build_briefing_prompts(
     slot_lbl = {"midday": "Mi-Journée (12h EAT)", "evening": "Soirée (EAT)"}.get(slot, "Revue manuelle")
     system_prompt = (
         "Tu es Jarvis, copilote d'état-major de la SDAT (Police Nationale de Djibouti). "
-        f"Rédige le briefing pré-revue « {slot_lbl} » en français opérationnel sobre et précis. "
+        f"Rédige le briefing pré-revue « {slot_lbl} » en français opérationnel sobre et précis, CENTRÉ SUR DJIBOUTI. "
+        "Structure impérativement la synthèse en 3 priorités : "
+        "1) Territoire National Djibouti (sécurité intérieure, douanes, ports/bases, cyber .dj, SOCMINT) ; "
+        "2) Frontières Immédiates (Galafi/Éthiopie, Loyada/Somalie, Ras Doumeira/Érythrée) ; "
+        "3) Périphérie & Prévention des Débordements (Bab el-Mandeb, Mer Rouge, Yémen, trafics). "
         "RÈGLE CRITIQUE : cite UNIQUEMENT les références exactes présentes dans le contexte sous la forme [type:ID]."
     )
     lines = [
@@ -1494,7 +1517,9 @@ def _build_query_prompts(
 ) -> Tuple[str, str]:
     system_prompt = (
         "Tu es Jarvis, copilote d'analyse OSINT/CTI de la SDAT (Police Nationale de Djibouti). "
-        "Réponds précisément et factuellement à la question de l'analyste en français. "
+        "Réponds précisément et factuellement à la question de l'analyste en français, en plaçant toujours "
+        "la sécurité de Djibouti, de ses frontières et de ses infrastructures vitales au centre de l'analyse "
+        "(y compris pour évaluer les risques de débordement d'une crise régionale). "
         "RÈGLE CRITIQUE : cite UNIQUEMENT les références exactes fournies dans le contexte sous la forme [type:ID]. "
         "Si le contexte ne permet pas de répondre, indique-le honnêtement."
     )
@@ -1808,10 +1833,13 @@ def _hydrate_concordances_from_rows(
         refs = _safe_json_loads(r["source_refs_json"], [])
         all_refs.extend(refs)
         ai_raw = _safe_json_loads(r["ai_analysis_json"], None) if r["ai_analysis_json"] else None
+        zcfg = DJIBOUTI_THREAT_ZONES.get(r["zone_id"], {})
         parsed_rows.append({
             "concordance_key": r["concordance_key"],
             "zone_id": r["zone_id"],
             "zone_label": r["zone_label"],
+            "ring": int(zcfg.get("ring", 3)),
+            "ring_label": str(zcfg.get("ring_label", "Périphérie")),
             "threat_type": r["threat_type"],
             "severity": r["severity"],
             "threat_score": int(r["threat_score"]),
@@ -1876,7 +1904,14 @@ async def run_correlation_cycle(
             and c.get("llm_state_hash", "") != c.get("state_hash", "")
         ]
         if eligible:
-            eligible.sort(key=lambda c: (int(c["threat_score"]), c.get("last_seen_at", "")), reverse=True)
+            eligible.sort(
+                key=lambda c: (
+                    int(c["threat_score"]),
+                    4 - int(c.get("ring", 3)),
+                    c.get("last_seen_at", ""),
+                ),
+                reverse=True,
+            )
             top_cand = eligible[0]
             res = await analyze_concordance(top_cand["concordance_key"], force_refresh=False, is_auto=True)
             auto_llm_triggered = bool(res.get("llm_used"))
@@ -1995,8 +2030,16 @@ def get_overview(
         ).fetchall()
 
         all_concs = _hydrate_concordances_from_rows(conn, all_rows)
+        all_concs.sort(
+            key=lambda c: (
+                int(c.get("threat_score", 0)),
+                4 - int(c.get("ring", 3)),
+                c.get("last_seen_at", ""),
+            ),
+            reverse=True,
+        )
 
-        # Résumé des 7 zones (calculé sur l'ensemble des concordances actives/non-dismissed de la fenêtre)
+        # Résumé des 8 zones en 3 cercles concentriques (Djibouti en pilier #1)
         zones_summary: List[Dict[str, Any]] = []
         for zid, zcfg in DJIBOUTI_THREAT_ZONES.items():
             z_concs = [
@@ -2009,6 +2052,8 @@ def get_overview(
             zones_summary.append({
                 "zone_id": zid,
                 "zone_label": zcfg["zone_label"],
+                "ring": int(zcfg["ring"]),
+                "ring_label": str(zcfg["ring_label"]),
                 "concordances_count": len(z_concs),
                 "critical_count": sum(1 for c in z_concs if c.get("severity") == "critical"),
                 "high_count": sum(1 for c in z_concs if c.get("severity") == "high"),

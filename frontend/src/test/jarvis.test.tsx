@@ -268,12 +268,14 @@ describe("JarvisCockpitView V9.5 — Cockpit Épuré Maître-Détail & 3 Onglets
 
     render(wrap(<JarvisCockpitView />));
 
-    // Vue par défaut : Menaces (Maître-Détail) + filtres zones courts + pastille budget
+    // Vue par défaut : Menaces (Maître-Détail) + pilier Djibouti #1 + filtres 3 cercles + pastille budget
     expect(
       (await screen.findAllByText(/Tension armée au poste frontière de Galafi/i)).length
     ).toBeGreaterThanOrEqual(1);
+    expect(screen.getByRole("button", { name: /^Djibouti$/i })).toBeTruthy();
     expect(screen.getByRole("button", { name: /^Érythrée$/i })).toBeTruthy();
     expect(screen.getByRole("button", { name: /^Mer Rouge$/i })).toBeTruthy();
+    expect(screen.getByLabelText(/Filtrer par cercle Djibouti/i)).toBeTruthy();
     expect(screen.getAllByText(/\$0\.08 \/ \$3\.00/).length).toBeGreaterThanOrEqual(1);
 
     // Sélection de la 2e menace dans la liste Maître → mise à jour de l'Inspecteur

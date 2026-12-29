@@ -1,18 +1,24 @@
 """
-OpenVeille V9.5 — Étage A : Moteur Déterministe de Concordance Multi-Sources & Pré-Scoring (« Mode Jarvis »).
+OpenVeille V9.6 — Étage A : Moteur Déterministe « Djibouti-First » (Doctrine des 3 Cercles SDAT).
 
 Caractéristiques strictes :
 - 100 % CPU, 0 appel réseau, 0 token LLM.
-- Couvre les 7 zones & corridors stratégiques de Djibouti (`DJIBOUTI_THREAT_ZONES`) en FR/EN/AR/AM/SO.
-- Collecte unifiée et dédupliquée des 5 flux SQLite (fenêtre <= `retention_raw_hours` = 48h) :
-  1. `articles` (`article`, `socmint_fb` si `engine == 'facebook'`, `page_diff` si `engine == 'monitor'`)
-  2. `facebook_page_posts` (dédupliqués contre `articles.guid_hash` via `sha256(f"fb_post:{post_uid}")`)
-  3. `facebook_page_events` (9 types réels d'Identity Drift / éditions / suppressions)
-  4. Signaux cyber (`cyber_iocs`, `cyber_surface_alerts`, `cyber_advisories`, `cyber_threat_feeds`)
-  5. `page_monitor_events` (dédupliqués contre `articles` `engine == 'monitor'` `Diff • ...` dans ±10 min,
-     tout en conservant les `[PDF]` officiels)
-- Anti-auto-corroboration stricte via `origin_key` / `parent_article_id` : les IOCs et `threat_claim`
-  dérivés d'un même article ne gonflent jamais `distinct_flux_count` ni `distinct_sources_count`.
+- Architecture centrée sur Djibouti (Police Nationale — SDAT) en 3 cercles concentriques (8 zones) :
+  * Cercle 1 · Djibouti (pilier national) :
+      1. `djibouti_interieur` (Territoire National, Sécurité Intérieure, Douanes, Ordre Public, SOCMINT Djibouti)
+      2. `ports_bases_djibouti` (Ports, Infrastructures Vitales & Bases Militaires à Djibouti)
+      3. `cyber_surface_dj` (Surface Cyber .dj, Lookalikes, Parc National & IOCs qualifiés)
+  * Cercle 2 · Frontières Immédiates :
+      4. `corridor_ethiopie` (Galafi, Guelileh, Afar, Addis–Djibouti)
+      5. `frontiere_somalie_somaliland` (Loyada, Zeila, Awdal, Berbera)
+      6. `frontiere_erythree` (Ras Doumeira, Obock nord, Assab)
+  * Cercle 3 · Périphérie & Effets de Débordement :
+      7. `maritime_mer_rouge_yemen` (Bab el-Mandeb, Mer Rouge, Golfe d'Aden, Yémen)
+      8. `terrorisme_trafics_desinfo` (Terrorisme régional, Trafics transfrontaliers & Désinformation)
+- Clustering événementiel de précision (centré sur graine, sans chaînage transitif « boule de neige »,
+  plafonné à 30 signaux/concordance) : chaque menace correspond à un événement cohérent.
+- Anti-auto-corroboration stricte (`parent_article_id`), exclusion des faux IOCs éditoriaux
+  (`telegram_handle`, `email`) et purge automatique des clés obsolètes de la fenêtre active.
 """
 
 from __future__ import annotations
@@ -31,7 +37,7 @@ from app.core.config import get_settings
 from app.database import get_db_connection, utc_now_iso, utc_offset_iso
 from app.entity_engine import get_entity_matcher
 from app.services.clustering import extract_entity_names, extract_semantic_tokens
-from app.services.geo_engine import STRATEGIC_CORRIDORS, STRATEGIC_LOCATIONS, get_geo_matcher
+from app.services.geo_engine import STRATEGIC_LOCATIONS, get_geo_matcher
 
 logger = logging.getLogger("openveille.jarvis_correlator")
 
@@ -46,15 +52,34 @@ VALID_REF_PREFIXES = (
     "diff",
 )
 
+# Types IOC réellement cyber (exclut `email` et `telegram_handle` qui polluent les flux presse/Telegram)
+_TRUE_CYBER_IOC_TYPES: Set[str] = {
+    "ipv4",
+    "ipv6",
+    "ip",
+    "domain",
+    "url",
+    "sha256",
+    "sha1",
+    "md5",
+    "cve",
+    "hash",
+}
+
+_RING_LABELS: Dict[int, str] = {
+    1: "Djibouti",
+    2: "Frontière",
+    3: "Périphérie",
+}
+
 # ---------------------------------------------------------------------------
-# RÉFÉRENTIEL GÉOSTRATÉGIQUE & MENACES DJIBOUTI (`DJIBOUTI_THREAT_ZONES`)
+# RÉFÉRENTIEL GÉOSTRATÉGIQUE « 3 CERCLES DJIBOUTI » (`DJIBOUTI_THREAT_ZONES`)
 # ---------------------------------------------------------------------------
 
 _LOCATION_BY_NAME: Dict[str, Dict[str, Any]] = {
     loc["name"]: loc for loc in STRATEGIC_LOCATIONS
 }
 
-# Lieux/postes frontières additionnels (ex. Guelileh, Chabelley, Camp Lemonnier) ancrés sur Djibouti
 _EXTRA_STRATEGIC_POINTS: Dict[str, Dict[str, Any]] = {
     "Guelileh": {
         "name": "Guelileh",
@@ -80,128 +105,99 @@ _EXTRA_STRATEGIC_POINTS: Dict[str, Dict[str, Any]] = {
         "geo_type": "base_militaire",
         "color": "#1d4ed8",
     },
+    "Balbala": {
+        "name": "Balbala",
+        "lat": 11.5594,
+        "lon": 43.1066,
+        "country": "Djibouti",
+        "geo_type": "ville",
+        "color": "#2563eb",
+    },
+    "Arta": {
+        "name": "Arta",
+        "lat": 11.5236,
+        "lon": 42.8492,
+        "country": "Djibouti",
+        "geo_type": "ville",
+        "color": "#2563eb",
+    },
 }
 
 _ZONE_PATTERNS_RAW: List[Dict[str, Any]] = [
+    # ======================== CERCLE 1 : CŒUR DJIBOUTI ========================
     {
-        "zone_id": "corridor_ethiopie",
-        "zone_label": "Corridor Éthiopie (Addis–Djibouti, Galafi, Guelileh, Afar, Amhara)",
-        "default_threat_type": "frontalier",
-        "is_direct_djibouti": False,
-        "direct_djibouti_terms": [
-            "galafi", "guelileh", "dikhil", "ali sabieh", "ali-sabieh",
-            "corridor addis-djibouti", "djibouti", "غالافي", "ጋላፊ",
-        ],
-        "anchor_geo_names": ["Galafi", "Guelileh", "Semera (Afar)", "Dire Dawa", "Addis-Abeba"],
-        "terms": [
-            "Addis-Abeba", "Addis Ababa", "corridor Addis-Djibouti", "Galafi", "Guelileh",
-            "Dire Dawa", "Dire-Dawa", "Semera", "Afar", "Amhara", "Bahir Dar", "Gondar",
-            "Mekelle", "Mekele", "Tigré", "Tigray", "Oromia", "Oromiya", "Jijiga", "Jigjiga",
-            "Dikhil", "Ali Sabieh", "Ali-Sabieh", "chemin de fer", "Ethio-Djibouti Railway",
-            "EDR", "Abiy Ahmed", "FANO", "TPLF", "OLA", "OLF-Shene",
-            "غالافي", "أديس أبابا", "ጋላፊ", "አዲስ አበባ", "ትግራይ", "አማራ", "አፋር",
-        ],
-        "locations": [
-            "galafi", "guelileh", "addis-abeba", "addis ababa", "dire dawa", "semera",
-            "afar", "amhara", "bahir dar", "gondar", "mekelle", "tigré", "tigray",
-            "oromia", "jijiga", "dikhil", "ali sabieh", "غالافي", "ጋላፊ",
-        ],
-    },
-    {
-        "zone_id": "frontiere_somalie_somaliland",
-        "zone_label": "Frontière Somalie & Somaliland (Loyada, Zeila, Berbera)",
-        "default_threat_type": "frontalier",
-        "is_direct_djibouti": False,
-        "direct_djibouti_terms": ["loyada", "lowya caddo", "zeila", "saylac", "djibouti", "لويادا", "زيلع"],
-        "anchor_geo_names": ["Loyada", "Zeila / Saylac", "Port de Berbera", "Hargeisa (Somaliland)", "Mogadiscio"],
-        "terms": [
-            "Loyada", "Lowya Caddo", "Zeila", "Saylac", "Berbera", "Hargeisa", "Hargeysa",
-            "Somaliland", "Somalie", "Somalia", "Mogadiscio", "Mogadishu", "Muqdisho",
-            "Las Anod", "Laascaanood", "Puntland", "Bosaso", "Bossaso", "Garowe",
-            "Kismayo", "Kismaayo", "Al-Shabaab", "Al-Chabab", "Al-Shabab",
-            "Hassan Sheikh Mohamud", "Hassan Sheikh", "Xasan Sheekh", "AUSSOM", "ATMIS",
-            "لويادا", "زيلع", "بربرة", "هرجيسا", "مقديشو", "الصومال", "حركة الشباب",
-        ],
-        "locations": [
-            "loyada", "lowya caddo", "zeila", "saylac", "berbera", "hargeisa",
-            "las anod", "puntland", "bosaso", "garowe", "kismayo", "mogadiscio",
-            "mogadishu", "لويادا", "زيلع", "بربرة",
-        ],
-    },
-    {
-        "zone_id": "frontiere_erythree",
-        "zone_label": "Frontière Érythrée (Ras Doumeira, Assab)",
-        "default_threat_type": "frontalier",
-        "is_direct_djibouti": True,
-        "direct_djibouti_terms": ["ras doumeira", "doumeira", "dumeira", "obock", "djibouti", "رأس دميرة"],
-        "anchor_geo_names": ["Ras Doumeira", "Port d'Assab", "Obock", "Asmara"],
-        "terms": [
-            "Ras Doumeira", "Doumeira", "Dumeira", "Assab", "Aseb", "Massawa", "Mitsiwa",
-            "Asmara", "Érythrée", "Erythree", "Eritrea", "Obock", "Isaias Afwerki",
-            "رأس دميرة", "عصب", "أسمرة", "አሰብ", "አስመራ",
-        ],
-        "locations": [
-            "ras doumeira", "doumeira", "dumeira", "assab", "aseb", "massawa",
-            "asmara", "obock", "رأس دميرة", "عصب",
-        ],
-    },
-    {
-        "zone_id": "maritime_mer_rouge_yemen",
-        "zone_label": "Mer Rouge, Détroit de Bab el-Mandeb, Golfe d'Aden & Yémen",
-        "default_threat_type": "maritime",
+        "zone_id": "djibouti_interieur",
+        "zone_label": "Djibouti — Territoire National & Sécurité Intérieure",
+        "ring": 1,
+        "default_threat_type": "securite_interieure",
         "is_direct_djibouti": True,
         "direct_djibouti_terms": [
-            "bab el-mandeb", "bab-el-mandeb", "bab al-mandab", "périm", "mayyun",
-            "câble sous-marin", "submarine cable", "subsea cable", "djibouti", "باب المندب",
+            "djibouti", "djibouti-ville", "djibouti city", "balbala", "boulaos", "ras dika",
+            "ambouli", "pk12", "hodan", "arta", "ali sabieh", "ali-sabieh", "dikhil",
+            "tadjourah", "tadjoura", "obock", "police nationale", "sdat", "gendarmerie",
+            "garde-côtes", "fad", "forces armées djiboutiennes", "douanes",
+            "ismail omar guelleh", "ismaïl omar guelleh", "guelleh",
+            "mahamoud ali youssouf", "abdoulkader kamil", "djiboutien", "djiboutiens",
+            "djiboutienne", "jabuuti", "جيبوتي", "جيبتي", "تاجورة", "أوبوك", "دخيل",
+            "علي صبيح", "إسماعيل عمر جيله", "ጂቡቲ",
         ],
-        "anchor_geo_names": ["Détroit de Bab el-Mandeb", "Île de Périm (Mayyun)", "Mer Rouge", "Golfe d'Aden", "Port d'Hodeida"],
+        "anchor_geo_names": ["Djibouti-Ville", "Balbala", "Tadjourah", "Obock", "Dikhil"],
         "terms": [
-            "Bab el-Mandeb", "Bab-el-Mandeb", "Bab al-Mandab", "Bab el Mandeb",
-            "Mer Rouge", "Red Sea", "Golfe d'Aden", "Gulf of Aden", "Périm", "Perim", "Mayyun",
-            "Hodeïda", "Hodeida", "Hodeidah", "Al Hudaydah", "Mokha", "Mocha",
-            "Aden", "Sanaa", "Sana'a", "Yémen", "Yemen",
-            "câble sous-marin", "submarine cable", "subsea cable",
-            "Houthis", "Houthi", "Ansar Allah", "Yahya Saree", "EUNAVFOR Aspides", "Aspides",
-            "AQPA", "AQAP",
-            "باب المندب", "البحر الأحمر", "خليج عدن", "الحديدة", "الحوثيون", "أنصار الله",
+            "Djibouti", "Djibouti-Ville", "Djibouti City", "Balbala", "Boulaos", "Ras Dika",
+            "PK12", "Hodan", "Arta", "Ali Sabieh", "Ali-Sabieh", "Dikhil", "Tadjourah",
+            "Tadjoura", "Obock", "Police Nationale", "SDAT", "Gendarmerie", "Garde-Côtes",
+            "FAD", "Forces Armées Djiboutiennes", "Douanes Djibouti", "contrôles douaniers",
+            "Ismail Omar Guelleh", "Ismaïl Omar Guelleh", "Guelleh",
+            "Mahamoud Ali Youssouf", "Abdoulkader Kamil Mohamed", "CNDHD",
+            "Patriotes Djiboutiens", "Djiboutien", "Djiboutiens", "Djiboutienne",
+            "Jabuuti", "جيبوتي", "تاجورة", "أوبوك", "دخيل", "علي صبيح", "إسماعيل عمر جيله", "ጂቡቲ",
         ],
         "locations": [
-            "bab el-mandeb", "bab-el-mandeb", "bab al-mandab", "mer rouge", "red sea",
-            "golfe d'aden", "gulf of aden", "périm", "mayyun", "hodeïda", "hodeida",
-            "hodeidah", "mokha", "aden", "sanaa", "باب المندب", "البحر الأحمر",
+            "djibouti", "djibouti-ville", "balbala", "boulaos", "arta", "ali sabieh",
+            "dikhil", "tadjourah", "obock", "جيبوتي", "تاجورة", "أوبوك",
         ],
     },
     {
         "zone_id": "ports_bases_djibouti",
-        "zone_label": "Ports, Infrastructures & Bases Militaires (Djibouti)",
+        "zone_label": "Ports, Infrastructures Vitales & Bases (Djibouti)",
+        "ring": 1,
         "default_threat_type": "infrastructure",
         "is_direct_djibouti": True,
-        "direct_djibouti_terms": ["djibouti", "doraleh", "damerjog", "lemonnier", "chabelley", "tadjourah", "obock"],
-        "anchor_geo_names": ["Djibouti-Ville", "Port de Doraleh", "Damerjog", "Camp Lemonnier", "Tadjourah"],
+        "direct_djibouti_terms": [
+            "doraleh", "damerjog", "sgtd", "dmp", "dpfza", "camp lemonnier", "lemonnier",
+            "chabelley", "ba 188", "ffdj", "djibouti telecom", "ambouli", "pôle logistique",
+            "zone de libre-échange", "interconnexion électrique", "djibouti", "دوراليه", "داميرجوج",
+        ],
+        "anchor_geo_names": ["Port de Doraleh", "Damerjog", "Camp Lemonnier", "Chabelley", "Djibouti-Ville"],
         "terms": [
-            "Djibouti", "Djibouti-Ville", "Djibouti City", "Port de Doraleh", "Doraleh",
-            "SGTD", "DMP", "DPFZA", "Damerjog", "Tadjourah", "Tadjoura", "Obock",
-            "Camp Lemonnier", "Lemonnier", "base militaire", "Chabelley",
-            "FAD", "Forces Armées Djiboutiennes", "Garde-Côtes", "Djibouti Telecom",
-            "Ismail Omar Guelleh", "Guelleh", "Mahamoud Ali Youssouf",
-            "جيبوتي", "دوراليه", "داميرجوج", "تاجورة", "أوبوك", "إسماعيل عمر جيله", "Jabuuti", "ጂቡቲ",
+            "Port de Doraleh", "Doraleh", "SGTD", "DMP", "DPFZA", "Damerjog",
+            "Port de Tadjourah", "Port de Goubet", "zone de libre-échange", "zone franche",
+            "pôle logistique", "site logistique", "Camp Lemonnier", "Lemonnier",
+            "Chabelley", "BA 188", "FFDj", "base aérienne", "base militaire", "base navale",
+            "Aéroport Ambouli", "Ambouli", "Djibouti Telecom", "interconnexion électrique",
+            "Ethio-Djibouti Railway", "câble sous-marin", "submarine cable", "subsea cable",
+            "ODDEG", "EDD", "دوراليه", "داميرجوج",
         ],
         "locations": [
-            "djibouti", "djibouti-ville", "doraleh", "port de doraleh", "damerjog",
-            "tadjourah", "obock", "camp lemonnier", "lemonnier", "chabelley",
-            "جيبوتي", "دوراليه",
+            "doraleh", "port de doraleh", "damerjog", "camp lemonnier", "lemonnier",
+            "chabelley", "ambouli", "ba 188", "دوراليه", "داميرجوج",
         ],
     },
     {
         "zone_id": "cyber_surface_dj",
-        "zone_label": "Cybermenaces Surface .dj, Infrastructures Critiques & IOCs",
+        "zone_label": "Cybermenaces Surface .dj & Infrastructures Critiques",
+        "ring": 1,
         "default_threat_type": "cyber",
         "is_direct_djibouti": True,
-        "direct_djibouti_terms": [".dj", "djiboutitelecom", "presidence", "doraleh", "evisa", "lanation", "djibouti"],
+        "direct_djibouti_terms": [
+            ".dj", "djiboutitelecom", "presidence.dj", "police.dj", "evisa.gouv.dj",
+            "lanation.dj", "gouv.dj", "intnet.dj", "cndhd.dj", "bcimr", "salaamabank",
+            "doraleh", "djibouti",
+        ],
         "anchor_geo_names": ["Djibouti-Ville", "Port de Doraleh"],
         "terms": [
             "djiboutitelecom", "presidence.dj", "police.dj", "evisa.gouv.dj", "lanation.dj",
-            "intnet.dj", "dpfza", "bcimr", "salaamabank",
+            "intnet.dj", "gouv.dj", "cndhd.dj", "dpfza", "bcimr", "salaamabank",
             "ransomware", "rançongiciel", "phishing", "hameçonnage", "ddos", "exfiltration",
             "apt", "sabotage câble", "cable sabotage", "cable cut", "data breach",
             "fuite de données", "typosquatting", "lookalike", "zero-day", "cve-",
@@ -209,23 +205,124 @@ _ZONE_PATTERNS_RAW: List[Dict[str, Any]] = [
         "extra_regex": r"(?:(?<!\w)\.dj(?!\w)|\bCVE-(?:1999|20[0-3]\d)-\d{4,7}\b)",
         "locations": [],
     },
+    # =================== CERCLE 2 : FRONTIÈRES IMMÉDIATES ===================
+    {
+        "zone_id": "corridor_ethiopie",
+        "zone_label": "Corridor Éthiopie (Galafi, Guelileh, Afar, Addis–Djibouti)",
+        "ring": 2,
+        "default_threat_type": "frontalier",
+        "is_direct_djibouti": False,
+        "direct_djibouti_terms": [
+            "galafi", "guelileh", "dikhil", "ali sabieh", "ali-sabieh",
+            "corridor addis-djibouti", "addis-djibouti", "ethio-djibouti", "djibouti",
+            "غالافي", "ጋላፊ",
+        ],
+        "anchor_geo_names": ["Galafi", "Guelileh", "Semera (Afar)", "Dire Dawa", "Addis-Abeba"],
+        "terms": [
+            "Addis-Abeba", "Addis Ababa", "corridor Addis-Djibouti", "Addis-Djibouti",
+            "Galafi", "Guelileh", "Dire Dawa", "Dire-Dawa", "Semera", "Afar", "Amhara",
+            "Bahir Dar", "Gondar", "Mekelle", "Mekele", "Tigré", "Tigray", "Oromia",
+            "Oromiya", "Jijiga", "Jigjiga", "Galabat", "Éthiopie", "Ethiopie", "Ethiopia",
+            "Ethio-Djibouti Railway", "EDR", "Abiy Ahmed", "FANO", "TPLF", "OLA", "OLF-Shene",
+            "غالافي", "أديس أبابا", "ጋላፊ", "አዲስ አበባ", "ትግራይ", "አማራ", "አፋር",
+        ],
+        "locations": [
+            "galafi", "guelileh", "addis-abeba", "addis ababa", "dire dawa", "semera",
+            "afar", "amhara", "bahir dar", "gondar", "mekelle", "tigré", "tigray",
+            "oromia", "jijiga", "galabat", "غالافي", "ጋላፊ",
+        ],
+    },
+    {
+        "zone_id": "frontiere_somalie_somaliland",
+        "zone_label": "Frontière Somalie & Somaliland (Loyada, Zeila, Awdal, Berbera)",
+        "ring": 2,
+        "default_threat_type": "frontalier",
+        "is_direct_djibouti": False,
+        "direct_djibouti_terms": [
+            "loyada", "lowya caddo", "zeila", "saylac", "awdal", "djibouti", "لويادا", "زيلع",
+        ],
+        "anchor_geo_names": ["Loyada", "Zeila / Saylac", "Port de Berbera", "Hargeisa (Somaliland)", "Mogadiscio"],
+        "terms": [
+            "Loyada", "Lowya Caddo", "Zeila", "Saylac", "Awdal", "Berbera", "Hargeisa",
+            "Hargeysa", "Somaliland", "Somalie", "Somalia", "Mogadiscio", "Mogadishu",
+            "Muqdisho", "Las Anod", "Laascaanood", "Puntland", "Bosaso", "Bossaso",
+            "Garowe", "Kismayo", "Kismaayo", "Galmudug", "Marka", "Jubaland",
+            "Al-Shabaab", "Al-Chabab", "Al-Shabab", "Hassan Sheikh Mohamud",
+            "Hassan Sheikh", "Xasan Sheekh", "AUSSOM", "ATMIS", "NISA",
+            "لويادا", "زيلع", "بربرة", "هرجيسا", "مقديشو", "الصومال", "حركة الشباب",
+        ],
+        "locations": [
+            "loyada", "lowya caddo", "zeila", "saylac", "awdal", "berbera", "hargeisa",
+            "las anod", "puntland", "bosaso", "garowe", "kismayo", "mogadiscio",
+            "mogadishu", "marka", "galmudug", "لويادا", "زيلع", "بربرة",
+        ],
+    },
+    {
+        "zone_id": "frontiere_erythree",
+        "zone_label": "Frontière Érythrée (Ras Doumeira, Obock, Assab)",
+        "ring": 2,
+        "default_threat_type": "frontalier",
+        "is_direct_djibouti": False,
+        "direct_djibouti_terms": [
+            "ras doumeira", "doumeira", "dumeira", "moulhoule", "obock", "djibouti", "رأس دميرة",
+        ],
+        "anchor_geo_names": ["Ras Doumeira", "Port d'Assab", "Obock", "Asmara"],
+        "terms": [
+            "Ras Doumeira", "Doumeira", "Dumeira", "Moulhoule", "Assab", "Aseb",
+            "Massawa", "Mitsiwa", "Asmara", "Érythrée", "Erythree", "Eritrea",
+            "Isaias Afwerki", "رأس دميرة", "عصب", "أسمرة", "አሰብ", "አስመራ",
+        ],
+        "locations": [
+            "ras doumeira", "doumeira", "dumeira", "moulhoule", "assab", "aseb",
+            "massawa", "asmara", "رأس دميرة", "عصب",
+        ],
+    },
+    # =============== CERCLE 3 : PÉRIPHÉRIE & DÉBORDEMENT ===============
+    {
+        "zone_id": "maritime_mer_rouge_yemen",
+        "zone_label": "Mer Rouge, Détroit de Bab el-Mandeb & Yémen",
+        "ring": 3,
+        "default_threat_type": "maritime",
+        "is_direct_djibouti": False,
+        "direct_djibouti_terms": [
+            "au large de djibouti", "près de djibouti", "côtes de djibouti", "off djibouti",
+            "bab el-mandeb", "bab-el-mandeb", "bab al-mandab", "périm", "mayyun",
+            "câble sous-marin", "submarine cable", "subsea cable", "باب المندب",
+        ],
+        "anchor_geo_names": ["Détroit de Bab el-Mandeb", "Île de Périm (Mayyun)", "Mer Rouge", "Golfe d'Aden", "Port d'Hodeida"],
+        "terms": [
+            "Bab el-Mandeb", "Bab-el-Mandeb", "Bab al-Mandab", "Bab el Mandeb",
+            "Mer Rouge", "Red Sea", "Golfe d'Aden", "Gulf of Aden", "Périm", "Perim", "Mayyun",
+            "Hodeïda", "Hodeida", "Hodeidah", "Al Hudaydah", "Mokha", "Mocha", "Taiz",
+            "Lahj", "Aden", "Sanaa", "Sana'a", "Yémen", "Yemen", "Marib", "Hadramaut",
+            "câble sous-marin", "submarine cable", "subsea cable",
+            "Houthis", "Houthi", "Ansar Allah", "Yahya Saree", "EUNAVFOR Aspides", "Aspides",
+            "AQPA", "AQAP",
+            "باب المندب", "البحر الأحمر", "خليج عدن", "الحديدة", "الحوثيون", "أنصار الله", "اليمن", "تعز", "لحج",
+        ],
+        "locations": [
+            "bab el-mandeb", "bab-el-mandeb", "bab al-mandab", "mer rouge", "red sea",
+            "golfe d'aden", "gulf of aden", "périm", "mayyun", "hodeïda", "hodeida",
+            "hodeidah", "mokha", "taiz", "lahj", "aden", "sanaa", "باب المندب", "البحر الأحمر",
+        ],
+    },
     {
         "zone_id": "terrorisme_trafics_desinfo",
-        "zone_label": "Menaces Terroristes, Trafics Transfrontaliers & Désinformation",
+        "zone_label": "Terrorisme, Trafics Transfrontaliers & Désinformation",
+        "ring": 3,
         "default_threat_type": "terrorisme",
         "is_direct_djibouti": False,
-        "direct_djibouti_terms": ["djibouti", "galafi", "guelileh", "loyada", "doraleh", "obock", "ras doumeira"],
+        "direct_djibouti_terms": [
+            "djibouti", "galafi", "guelileh", "loyada", "doraleh", "obock", "ras doumeira",
+        ],
         "anchor_geo_names": ["Djibouti-Ville", "Loyada", "Galafi"],
         "terms": [
-            # Terrorisme
-            "al-shabaab", "al-chabab", "al-shabab", "aqpa", "aqap", "houthis",
+            "al-shabaab", "al-chabab", "al-shabab", "aqpa", "aqap",
             "attentat", "ied", "suicide bombing", "missile", "drone", "frappe",
             "embuscade", "ambush", "otage", "hostage", "cellule terroriste", "terrorist cell",
-            # Trafics
             "trafic d'armes", "arms smuggling", "contrebande", "smuggling",
             "trafic de migrants", "passeurs", "human trafficking",
             "stupéfiants", "khat", "saisie douanière", "seizure", "blanchiment", "money laundering",
-            # Désinformation
             "campagne coordonnée", "rumeur", "rumor", "deepfake", "propagande", "propaganda",
             "manipulation", "désinformation", "disinformation", "fake news", "infox",
         ],
@@ -247,9 +344,12 @@ def _compile_zone_regex(terms: List[str], extra_regex: Optional[str] = None) -> 
 
 DJIBOUTI_THREAT_ZONES: Dict[str, Dict[str, Any]] = {}
 for _z in _ZONE_PATTERNS_RAW:
+    ring_num = int(_z["ring"])
     DJIBOUTI_THREAT_ZONES[_z["zone_id"]] = {
         "zone_id": _z["zone_id"],
         "zone_label": _z["zone_label"],
+        "ring": ring_num,
+        "ring_label": _RING_LABELS.get(ring_num, "Périphérie"),
         "default_threat_type": _z["default_threat_type"],
         "is_direct_djibouti": _z["is_direct_djibouti"],
         "anchor_geo_names": list(_z["anchor_geo_names"]),
@@ -258,50 +358,148 @@ for _z in _ZONE_PATTERNS_RAW:
         "location_terms": set(_z["locations"]),
     }
 
-# Expressions de signaux de menace (threat_cue)
+# Détecteurs spécialisés pour le routage Djibouti-First
+_DJIBOUTI_CORE_RE = _compile_zone_regex([
+    "djibouti", "djibouti-ville", "djibouti city", "balbala", "boulaos", "ras dika",
+    "ambouli", "pk12", "arta", "ali sabieh", "ali-sabieh", "dikhil", "tadjourah",
+    "tadjoura", "obock", "doraleh", "damerjog", "douanes djibouti", "contrôles douaniers",
+    "police nationale", "sdat", "djiboutien", "djiboutiens", "djiboutienne",
+    "patriotes djiboutiens", "jabuuti", "جيبوتي", "تاجورة", "أوبوك", "دخيل", "علي صبيح", "ጂቡቲ",
+])
+
+_DJIBOUTI_INFRA_RE = _compile_zone_regex([
+    "doraleh", "port de doraleh", "damerjog", "sgtd", "dmp", "dpfza",
+    "zone de libre-échange", "zone franche", "pôle logistique", "site logistique",
+    "camp lemonnier", "lemonnier", "chabelley", "ba 188", "ffdj",
+    "base aérienne", "base militaire", "base navale",
+    "djibouti telecom", "interconnexion électrique", "ethio-djibouti railway",
+    "chemin de fer", "câble sous-marin", "submarine cable", "subsea cable",
+    "aéroport ambouli", "oddeg", "دوراليه", "داميرجوج",
+])
+
+_DJIBOUTI_OFFSHORE_RE = _compile_zone_regex([
+    "au large de djibouti", "près de djibouti", "côtes de djibouti",
+    "off djibouti", "near djibouti", "djibouti coast",
+])
+
+_DIRECT_BORDER_ETH_RE = _compile_zone_regex([
+    "galafi", "guelileh", "corridor addis-djibouti", "addis-djibouti",
+    "ethio-djibouti", "غالافي", "ጋላፊ",
+])
+_DIRECT_BORDER_SOM_RE = _compile_zone_regex([
+    "loyada", "lowya caddo", "zeila", "saylac", "لويادا", "زيلع",
+])
+_DIRECT_BORDER_ERI_RE = _compile_zone_regex([
+    "ras doumeira", "doumeira", "dumeira", "moulhoule", "رأس دميرة",
+])
+
+_DJIBOUTI_CYBER_RE = _compile_zone_regex(
+    [
+        "djiboutitelecom", "presidence.dj", "police.dj", "evisa.gouv.dj",
+        "lanation.dj", "gouv.dj", "intnet.dj", "cndhd.dj", "bcimr", "salaamabank",
+    ],
+    extra_regex=r"(?<!\w)\.dj(?!\w)",
+)
+
+_HORN_CYBER_RE = _compile_zone_regex(
+    [
+        "djibouti", "djiboutitelecom", "presidence", "doraleh", "lanation",
+        "ethiopia", "ethiopie", "éthiopie", "somalia", "somalie", "somaliland",
+        "eritrea", "érythrée", "erythree", "yemen", "yémen", "kenya", "sudan", "soudan",
+        "(dj)", "(et)", "(so)", "(er)", "(ye)", "(ke)", "(sd)",
+    ],
+    extra_regex=r"(?<!\w)\.dj(?!\w)",
+)
+
+# Exclusions bruit non-sécuritaire (sport, divertissement, faits divers bénins, hors-théâtre)
+_NOISE_ARTICLE_RE = _compile_zone_regex([
+    "championnat national", "football", "sofascore", "scores en direct", "h2h",
+    "garde-cotes fc", "garde-côtes fc", "as tadjourah", "as port", "guelleh batal",
+    "star academy", "koh-lanta", "12 coups de midi", "pâtissière",
+    "dialogue parents-école", "réussite scolaire", "parc dédié à la biodiversité",
+    "travaux de bitumage", "british council", "concours pour les emplois",
+    "concours de la fonction publique", "inspection du travail", "gestion et au management",
+    "droit de la famille", "interdit définitivement aux hommes",
+    "catégories de femmes", "top 2 des tribus", "virage requin-baleine",
+    "rencontre l'ambassadeur", "meets djibouti ambassador", "coopération médiatique",
+    "directeur général de qna", "directeur général de l'anq", "agence de presse du qatar",
+    "médicaments et du matériel médical", "salon du livre",
+])
+
+_OUT_OF_THEATER_TITLE_RE = _compile_zone_regex([
+    "cuba", "la havane", "havana", "cracovie", "pologne", "poland", "ukraine",
+    "russie", "russia", "canada", "rgpd", "e-evidence", "antisémitisme",
+    "europe", "kacper rekawek", "groenland",
+])
+
+# Signaux de menace / sécurité (`threat_cue`)
 _CUE_TERRORISME_RE = _compile_zone_regex([
     "al-shabaab", "al-chabab", "al-shabab", "aqpa", "aqap", "houthis", "ansar allah",
     "attentat", "ied", "suicide bombing", "missile", "drone", "frappe", "airstrike",
     "embuscade", "ambush", "otage", "hostage", "cellule terroriste", "terrorist cell",
     "terrorisme", "terrorism", "attaque", "attack", "explosion", "kamikaze",
+    "avions de guerre", "combattants", "milice", "milices", "khawarij",
 ])
-_CUE_CYBER_RE = _compile_zone_regex([
-    "ransomware", "rançongiciel", "phishing", "hameçonnage", "ddos", "exfiltration",
-    "apt", "sabotage câble", "cable sabotage", "cable cut", "data breach",
-    "fuite de données", "typosquatting", "lookalike", "zero-day", "cyberattaque", "cyberattack",
-], extra_regex=r"(?:(?<!\w)\.dj(?!\w)|\bCVE-(?:1999|20[0-3]\d)-\d{4,7}\b)")
+_CUE_CYBER_RE = _compile_zone_regex(
+    [
+        "ransomware", "rançongiciel", "phishing", "hameçonnage", "ddos", "exfiltration",
+        "apt", "sabotage câble", "cable sabotage", "cable cut", "data breach",
+        "fuite de données", "typosquatting", "lookalike", "zero-day", "cyberattaque", "cyberattack",
+    ],
+    extra_regex=r"(?:(?<!\w)\.dj(?!\w)|\bCVE-(?:1999|20[0-3]\d)-\d{4,7}\b)",
+)
 _CUE_MARITIME_RE = _compile_zone_regex([
     "bab el-mandeb", "bab-el-mandeb", "bab al-mandab", "mer rouge", "red sea",
     "golfe d'aden", "gulf of aden", "câble sous-marin", "submarine cable", "subsea cable",
-    "navire", "tanker", "cargo", "vessel", "maritime", "aspides", "piraterie", "piracy",
-    "détournement", "hijack",
+    "navire", "tanker", "cargo", "vessel", "maritime", "marin", "marins", "aspides",
+    "piraterie", "piracy", "détournement", "hijack",
 ])
 _CUE_FRONTALIER_RE = _compile_zone_regex([
     "galafi", "guelileh", "loyada", "lowya caddo", "ras doumeira", "doumeira", "dumeira",
-    "zeila", "saylac", "assab", "frontière", "border", "incursion", "accrochage",
-    "tirs", "clashes", "déploiement", "renforts", "fermeture frontière", "border closure",
-    "dikhil", "ali sabieh",
+    "zeila", "saylac", "assab", "galabat", "frontière", "border", "transfrontalières",
+    "incursion", "accrochage", "tirs", "clashes", "déploiement", "renforts",
+    "fermeture frontière", "border closure", "ferme le poste frontière", "fermeture du passage",
+    "rappelle l'ambassadeur", "état agresseur",
 ])
 _CUE_TRAFICS_RE = _compile_zone_regex([
     "trafic d'armes", "arms smuggling", "contrebande", "smuggling",
+    "chaîne d'approvisionnement", "chaîne d’approvisionnement", "réseau secret",
+    "composants d'armes", "composants d’armes", "contrôles douaniers", "contourne les contrôles",
     "trafic de migrants", "passeurs", "human trafficking",
     "stupéfiants", "khat", "saisie douanière", "seizure", "blanchiment", "money laundering",
+    "interdire les transferts", "transferts de fonds",
 ])
 _CUE_DESINFO_RE = _compile_zone_regex([
     "campagne coordonnée", "rumeur", "rumor", "deepfake", "propagande", "propaganda",
     "manipulation", "désinformation", "disinformation", "fake news", "infox",
+    "commerce politique", "ingérence", "neutralité",
+])
+_CUE_SECURITE_INTERIEURE_RE = _compile_zone_regex([
+    "pression migratoire", "pressions migratoires", "réfugiés", "afflux",
+    "police nationale", "sdat", "gendarmerie", "garde-côtes", "chef d'état-major",
+    "chef d’état-major", "ministre de la défense", "armée", "sécurité nationale",
+    "manifestation", "émeute", "arrestation", "interpellation", "crise", "tension",
+    "tensions", "alerte sécurité", "porté disparu", "portés disparus", "blessés",
+    "neutralité de djibouti", "contrôles douaniers", "mouvement awdal", "patriotes djiboutiens",
+])
+_CUE_INFRA_VITALE_RE = _compile_zone_regex([
+    "doraleh", "damerjog", "sgtd", "dpfza", "pôle logistique", "site logistique",
+    "zone de libre-échange", "interconnexion électrique", "base aérienne", "ba 188",
+    "camp lemonnier", "base militaire", "câble sous-marin", "port sur la mer rouge",
 ])
 
 _THREAT_CUE_WEIGHTS: Dict[str, int] = {
     "terrorisme": 20,
     "cyber": 18,
-    "maritime": 16,
+    "trafics": 17,
+    "securite_interieure": 16,
+    "maritime": 15,
     "frontalier": 15,
-    "trafics": 14,
+    "infrastructure_vitale": 13,
     "desinformation": 12,
 }
 
-_EXTRA_LOC_RE = _compile_zone_regex(["Guelileh", "Camp Lemonnier", "Chabelley", "Lemonnier"])
+_EXTRA_LOC_RE = _compile_zone_regex(["Guelileh", "Camp Lemonnier", "Chabelley", "Lemonnier", "Balbala", "Arta"])
 _IOC_TOKEN_RE = re.compile(
     r"(?:\bCVE-(?:1999|20[0-3]\d)-\d{4,7}\b"
     r"|\b[a-zA-Z0-9][a-zA-Z0-9-]{1,61}\.dj\b"
@@ -322,9 +520,11 @@ _FB_DRIFT_EVENT_TYPES = {
     "post_restored",
 }
 
-_GENERIC_ANCHORS: Set[str] = {
+# Entités/lieux trop larges qui créaient des fusions « boule de neige » entre événements sans lien
+_BROAD_ANCHORS: Set[str] = {
     "djibouti",
     "djibouti-ville",
+    "djibouti city",
     "éthiopie",
     "ethiopie",
     "ethiopia",
@@ -338,12 +538,78 @@ _GENERIC_ANCHORS: Set[str] = {
     "yemen",
     "mer rouge",
     "red sea",
+    "golfe d'aden",
+    "gulf of aden",
+    "mer rouge / bab-el-mandeb",
+    "corne de l'afrique",
+    "afrique de l'est",
+    "soudan",
+    "sudan",
+    "arabie saoudite",
+    "saudi arabia",
+    "états-unis",
+    "united states",
+    "chine",
+    "china",
+    "france",
+    "qatar",
+    "turquie",
+    "houthis",
+    "houthi",
+    "houthis / ansar allah",
+    "ansar allah",
+    "al-shabaab",
+    "al-chabab",
+    "al-shabab",
+    "aussom / atmis",
+    "igad",
+    "onu",
+    "union africaine",
+    "ismail omar guelleh",
+    "ismaïl omar guelleh",
+    "abiy ahmed",
+    "hassan sheikh mohamud",
+    "isaias afwerki",
+    "milice fano",
+    "ola / olf-shene",
+    "sanaa",
+    "mogadiscio",
+    "mogadishu",
+    "addis-abeba",
+    "addis ababa",
+}
+
+# Mots trop génériques dans les titres (pour éviter qu'un seul mot commun fusionne 200 dépêches)
+_BROAD_TITLE_TOKENS: Set[str] = {
+    "djibouti", "djiboutien", "djiboutiens", "djiboutienne",
+    "somalie", "somalia", "somaliland", "somali", "somalienne",
+    "ethiopie", "éthiopie", "ethiopia", "ethiopien", "éthiopien",
+    "yemen", "yémen", "yemenite", "yéménite", "yemenites", "yéménites",
+    "erythree", "érythrée", "eritrea", "soudan", "sudan", "soudanais",
+    "houthis", "houthi", "ansar", "allah", "shabaab", "chabab", "shabab",
+    "afrique", "corne", "region", "région", "regional", "régional",
+    "armee", "armée", "forces", "militaire", "militaires", "securite", "sécurité",
+    "gouvernement", "ministre", "ministere", "ministère", "president", "président",
+    "etat", "état", "pays", "national", "nationale", "local", "locales",
+    "actualites", "actualités", "guerre", "attaque", "attaques", "frappe", "frappes",
+    "contre", "alors", "face", "lors", "dans", "pour", "avec", "entre", "apres", "après",
+    "selon", "plus", "vers", "sous", "cette", "sont", "tout", "tous", "leur", "leurs",
+    "comme", "nouveau", "nouvelle", "nouveaux", "journal", "dawan", "africa",
+    "nation", "online", "times", "standard", "voice", "media", "news",
+    "saoudite", "arabie", "riyad", "etats", "états", "unis", "chine",
+    "milice", "milices", "combats", "tensions", "crise", "alerte", "urgence",
+    "urgent", "mise", "jour", "suite", "fait", "faire", "appel", "appelle",
 }
 
 _CORRIDOR_GEO_POINTS_FALLBACK: Dict[str, Dict[str, Any]] = {
     name: loc for name, loc in _LOCATION_BY_NAME.items()
 }
 _CORRIDOR_GEO_POINTS_FALLBACK.update(_EXTRA_STRATEGIC_POINTS)
+
+_DJIBOUTI_SOURCE_RE = re.compile(
+    r"(?:djibouti|la nation|rtd|agence djiboutienne|\badi\b|\.dj\b|douanes djibouti|patriotes djiboutiens)",
+    re.IGNORECASE,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -368,12 +634,18 @@ class SignalRecord:
     locations: Set[str] = field(default_factory=set)
     iocs: Set[str] = field(default_factory=set)
     tokens: Set[str] = field(default_factory=set)
+    title_tokens: Set[str] = field(default_factory=set)
+    specific_anchors: Set[str] = field(default_factory=set)
     zones: Set[str] = field(default_factory=set)
+    primary_zone: Optional[str] = None
     cues: Set[str] = field(default_factory=set)
     geo_points: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     is_direct_djibouti: bool = False
+    is_direct_in_title: bool = False
+    is_djibouti_source: bool = False
     is_independent_critical_cyber: bool = False
     force_desinfo_cue: bool = False
+    fb_page_key: Optional[str] = None
     meta: Dict[str, Any] = field(default_factory=dict)
 
 
@@ -422,7 +694,6 @@ def _extract_geo_and_locations(
                             "color": str(p.get("color") or "#3b82f6"),
                         }
 
-    # Détection déterministe hors-ligne sur texte via geo_engine
     detected = get_geo_matcher().detect(text_blob)
     for loc in detected:
         cname = loc["name"]
@@ -439,13 +710,16 @@ def _extract_geo_and_locations(
             },
         )
 
-    # Lieux additionnels (Guelileh, Camp Lemonnier, Chabelley)
     for m in _EXTRA_LOC_RE.finditer(text_blob or ""):
         raw = m.group(0).casefold()
         if "guelileh" in raw:
             cname = "Guelileh"
         elif "chabelley" in raw:
             cname = "Chabelley"
+        elif "balbala" in raw:
+            cname = "Balbala"
+        elif "arta" in raw:
+            cname = "Arta"
         else:
             cname = "Camp Lemonnier"
         loc_names.add(cname.casefold())
@@ -459,7 +733,7 @@ def _extract_iocs_tokens(text_blob: str, extra_values: Iterable[str] = ()) -> Se
     out: Set[str] = set()
     for val in extra_values:
         v = str(val or "").strip().replace("[.]", ".").casefold()
-        if len(v) >= 3:
+        if len(v) >= 3 and "@" not in v and not v.startswith("t.me/"):
             out.add(v)
     for m in _IOC_TOKEN_RE.finditer(text_blob or ""):
         v = m.group(0).strip().replace("[.]", ".").casefold()
@@ -468,14 +742,142 @@ def _extract_iocs_tokens(text_blob: str, extra_values: Iterable[str] = ()) -> Se
     return out
 
 
+def _determine_primary_zone(sig: SignalRecord) -> Optional[str]:
+    """
+    Détermine la zone primaire unique d'un signal selon la doctrine des 3 cercles SDAT :
+    1. Cyber `.dj` / parc national (Cercle 1)
+    2. Postes frontières directs Djibouti : Galafi/Guelileh, Loyada/Zeila, Ras Doumeira (Cercle 2 prioritaire)
+    3. Ports, infrastructures vitales & bases à Djibouti (Cercle 1)
+    4. Mer Rouge / attaque maritime au large de Djibouti (Cercle 3 à impact direct Djibouti)
+    5. Djibouti Territoire National & Sécurité Intérieure (Cercle 1 — Pilier #1)
+    6. Corridors & périphérie régionale (scoring titre prioritaire sur le corps pour éviter les dérives)
+    """
+    title_l = sig.title or ""
+    lead_blob = f"{title_l}\n{sig.text_blob[:650]}"
+
+    # 1. Cyber .dj & parc critique
+    if sig.flux_type == "cyber":
+        is_dj_cyber = bool(
+            _DJIBOUTI_CYBER_RE.search(lead_blob)
+            or _DJIBOUTI_CORE_RE.search(lead_blob)
+            or sig.source_type in ("surface", "advisory")
+        )
+        sig.is_direct_djibouti = sig.is_direct_djibouti or is_dj_cyber
+        sig.is_direct_in_title = sig.is_direct_in_title or is_dj_cyber
+        return "cyber_surface_dj"
+    if "cyber" in sig.cues and (_DJIBOUTI_CYBER_RE.search(lead_blob) or _DJIBOUTI_CORE_RE.search(lead_blob)):
+        sig.is_direct_djibouti = True
+        sig.is_direct_in_title = True
+        return "cyber_surface_dj"
+
+    # 2. Postes frontières directs (Galafi / Loyada / Ras Doumeira)
+    if _DIRECT_BORDER_ETH_RE.search(title_l) or (
+        _DIRECT_BORDER_ETH_RE.search(lead_blob) and "frontalier" in sig.cues
+    ):
+        sig.is_direct_djibouti = True
+        sig.is_direct_in_title = bool(_DIRECT_BORDER_ETH_RE.search(title_l)) or sig.flux_type != "article"
+        return "corridor_ethiopie"
+    if _DIRECT_BORDER_SOM_RE.search(title_l) or (
+        _DIRECT_BORDER_SOM_RE.search(lead_blob) and bool(sig.cues & {"frontalier", "terrorisme"})
+    ):
+        sig.is_direct_djibouti = True
+        sig.is_direct_in_title = bool(_DIRECT_BORDER_SOM_RE.search(title_l)) or sig.flux_type != "article"
+        return "frontiere_somalie_somaliland"
+    if _DIRECT_BORDER_ERI_RE.search(lead_blob):
+        sig.is_direct_djibouti = True
+        sig.is_direct_in_title = bool(_DIRECT_BORDER_ERI_RE.search(title_l)) or sig.flux_type != "article"
+        return "frontiere_erythree"
+
+    # 3. Ports, bases militaires & infrastructures vitales à Djibouti (Cercle 1)
+    has_dj_in_lead = bool(_DJIBOUTI_CORE_RE.search(lead_blob)) or sig.is_djibouti_source
+    if _DJIBOUTI_INFRA_RE.search(title_l) and has_dj_in_lead:
+        sig.is_direct_djibouti = True
+        sig.is_direct_in_title = True
+        return "ports_bases_djibouti"
+    if _DJIBOUTI_INFRA_RE.search(lead_blob) and bool(_DJIBOUTI_CORE_RE.search(title_l)):
+        # Si le titre porte explicitement sur la contrebande / douanes / réfugiés / SOCMINT, priorité Sécurité Intérieure
+        if not bool(sig.cues & {"trafics", "desinformation"}) and "réfugié" not in title_l.casefold():
+            sig.is_direct_djibouti = True
+            sig.is_direct_in_title = True
+            return "ports_bases_djibouti"
+
+    # 4. Attaque maritime explicitement au large de Djibouti / Bab el-Mandeb
+    if _DJIBOUTI_OFFSHORE_RE.search(title_l) or (
+        "maritime" in sig.cues
+        and bool(DJIBOUTI_THREAT_ZONES["maritime_mer_rouge_yemen"]["direct_pattern"].search(title_l))
+        and not bool(sig.cues & {"trafics"})
+    ):
+        sig.is_direct_djibouti = True
+        sig.is_direct_in_title = True
+        return "maritime_mer_rouge_yemen"
+
+    # 5. CŒUR NATIONAL : DJIBOUTI (Territoire National, Sécurité Intérieure, Douanes, SOCMINT)
+    if _DJIBOUTI_CORE_RE.search(title_l) or (
+        sig.flux_type in ("socmint_fb", "page_diff") and has_dj_in_lead
+    ):
+        sig.is_direct_djibouti = True
+        sig.is_direct_in_title = True
+        return "djibouti_interieur"
+    if sig.is_djibouti_source and has_dj_in_lead and not _OUT_OF_THEATER_TITLE_RE.search(title_l):
+        other_title_zones = [
+            zid
+            for zid in ("corridor_ethiopie", "frontiere_somalie_somaliland", "frontiere_erythree", "maritime_mer_rouge_yemen")
+            if DJIBOUTI_THREAT_ZONES[zid]["pattern"].search(title_l)
+        ]
+        if not other_title_zones:
+            sig.is_direct_djibouti = True
+            sig.is_direct_in_title = True
+            return "djibouti_interieur"
+
+    # 6. Routage régional précis : titre d'abord (évite qu'un footer ou une mention incidente déplace le pays)
+    regional_order = (
+        "corridor_ethiopie",
+        "frontiere_somalie_somaliland",
+        "frontiere_erythree",
+        "maritime_mer_rouge_yemen",
+        "terrorisme_trafics_desinfo",
+    )
+    title_scores: Dict[str, int] = {}
+    for zid in regional_order:
+        matches = DJIBOUTI_THREAT_ZONES[zid]["pattern"].findall(title_l)
+        if matches:
+            title_scores[zid] = len(matches)
+    if title_scores:
+        # Préférer les zones géographiques aux catch-all `terrorisme_trafics_desinfo`
+        best = max(
+            title_scores.keys(),
+            key=lambda z: (1 if z != "terrorisme_trafics_desinfo" else 0, title_scores[z]),
+        )
+        return best
+
+    lead_scores: Dict[str, int] = {}
+    for zid in regional_order:
+        matches = DJIBOUTI_THREAT_ZONES[zid]["pattern"].findall(lead_blob)
+        if matches:
+            lead_scores[zid] = len(matches)
+    if lead_scores:
+        best = max(
+            lead_scores.keys(),
+            key=lambda z: (1 if z != "terrorisme_trafics_desinfo" else 0, lead_scores[z]),
+        )
+        return best
+
+    if "djibouti_interieur" in sig.zones:
+        sig.is_direct_djibouti = True
+        return "djibouti_interieur"
+
+    return next(iter(sorted(sig.zones)), None)
+
+
 def _classify_zones_and_cues(sig: SignalRecord) -> None:
-    blob = sig.text_blob
+    lead_blob = f"{sig.title}\n{sig.text_blob[:750]}"
+    sig.is_djibouti_source = bool(_DJIBOUTI_SOURCE_RE.search(sig.source_name or ""))
+
     for zid, zcfg in DJIBOUTI_THREAT_ZONES.items():
         matched = False
-        if zcfg["pattern"].search(blob):
+        if zcfg["pattern"].search(lead_blob):
             matched = True
         elif zid == "cyber_surface_dj" and sig.flux_type == "cyber":
-            # Tout signal cyber régional / matché / .dj relève de la zone cyber_surface_dj
             if sig.source_type in ("surface", "advisory", "threat_feed") or sig.iocs:
                 matched = True
         elif zid == "terrorisme_trafics_desinfo" and sig.force_desinfo_cue:
@@ -483,21 +885,46 @@ def _classify_zones_and_cues(sig: SignalRecord) -> None:
 
         if matched:
             sig.zones.add(zid)
-            if zcfg["is_direct_djibouti"] or zcfg["direct_pattern"].search(blob):
+            if zcfg["direct_pattern"].search(lead_blob):
                 sig.is_direct_djibouti = True
 
-    if _CUE_TERRORISME_RE.search(blob):
+    if _CUE_TERRORISME_RE.search(lead_blob):
         sig.cues.add("terrorisme")
-    if _CUE_CYBER_RE.search(blob) or sig.flux_type == "cyber":
+    if _CUE_CYBER_RE.search(lead_blob) or sig.flux_type == "cyber":
         sig.cues.add("cyber")
-    if _CUE_MARITIME_RE.search(blob):
+    if _CUE_MARITIME_RE.search(lead_blob):
         sig.cues.add("maritime")
-    if _CUE_FRONTALIER_RE.search(blob):
+    if _CUE_FRONTALIER_RE.search(lead_blob):
         sig.cues.add("frontalier")
-    if _CUE_TRAFICS_RE.search(blob):
+    if _CUE_TRAFICS_RE.search(lead_blob):
         sig.cues.add("trafics")
-    if sig.force_desinfo_cue or _CUE_DESINFO_RE.search(blob):
+    if sig.force_desinfo_cue or _CUE_DESINFO_RE.search(lead_blob):
         sig.cues.add("desinformation")
+    if _CUE_SECURITE_INTERIEURE_RE.search(lead_blob):
+        sig.cues.add("securite_interieure")
+    if _CUE_INFRA_VITALE_RE.search(lead_blob):
+        sig.cues.add("infrastructure_vitale")
+
+    sig.primary_zone = _determine_primary_zone(sig)
+    if sig.primary_zone:
+        sig.zones.add(sig.primary_zone)
+        if DJIBOUTI_THREAT_ZONES[sig.primary_zone]["ring"] == 1:
+            sig.is_direct_djibouti = True
+
+
+def _stem_title_tokens(tokens: Set[str]) -> Set[str]:
+    """Normalisation légère de pluriels/variantes FR/EN pour fusionner les doublons d'un même sujet."""
+    out: Set[str] = set()
+    for t in tokens:
+        if len(t) >= 6 and t.endswith(("ations", "ition", "tions")):
+            out.add(t[:6])
+        elif len(t) >= 5 and t.endswith(("es", "ts", "rs", "ns", "is")):
+            out.add(t[:-1])
+        elif len(t) >= 5 and t.endswith("s"):
+            out.add(t[:-1])
+        else:
+            out.add(t)
+    return out
 
 
 def _enrich_signal(
@@ -507,21 +934,39 @@ def _enrich_signal(
     existing_geo_json: Optional[str] = None,
     extra_iocs: Iterable[str] = (),
 ) -> SignalRecord:
+    lead_blob = f"{sig.title}\n{sig.text_blob[:750]}"
+
     ents = extract_entity_names(existing_entities_json or "")
     if not ents:
-        for e in get_entity_matcher().detect_entities(sig.text_blob):
+        for e in get_entity_matcher().detect_entities(lead_blob):
             if e.get("name"):
                 ents.add(str(e["name"]).casefold())
     sig.entities = ents
 
-    locs, points = _extract_geo_and_locations(sig.text_blob, existing_geo_json=existing_geo_json)
+    locs, points = _extract_geo_and_locations(lead_blob, existing_geo_json=existing_geo_json)
     sig.locations = locs
     sig.geo_points = points
-    sig.iocs = _extract_iocs_tokens(sig.text_blob, extra_iocs)
-    sig.tokens = extract_semantic_tokens(f"{sig.title} {sig.text_blob[:600]}")
+    sig.iocs = _extract_iocs_tokens(lead_blob, extra_iocs)
+    sig.tokens = extract_semantic_tokens(f"{sig.title} {sig.text_blob[:500]}")
+    sig.title_tokens = _stem_title_tokens(extract_semantic_tokens(sig.title) - _BROAD_TITLE_TOKENS)
+    sig.specific_anchors = ((sig.entities | sig.locations) - _BROAD_ANCHORS) | sig.iocs
 
     _classify_zones_and_cues(sig)
     return sig
+
+
+def _is_non_security_noise(title: str, flux_type: str) -> bool:
+    """Filtre les articles manifestement non-sécuritaires (sport, TV, école, hors-théâtre)."""
+    if flux_type != "article":
+        return False
+    t = (title or "").strip()
+    if not t:
+        return True
+    if _NOISE_ARTICLE_RE.search(t):
+        return True
+    if _OUT_OF_THEATER_TITLE_RE.search(t):
+        return True
+    return False
 
 
 # ---------------------------------------------------------------------------
@@ -552,7 +997,7 @@ def collect_multi_flux_signals(conn: sqlite3.Connection, hours: int = 24) -> Lis
         FROM articles a
         WHERE a.published_at >= ?
         ORDER BY a.published_at DESC
-        LIMIT 800
+        LIMIT 2500
         """,
         (retention_cutoff,),
     ).fetchall()
@@ -568,9 +1013,17 @@ def collect_multi_flux_signals(conn: sqlite3.Connection, hours: int = 24) -> Lis
             flux_type = "article"
 
         display_title = (r["title_fr"] or r["title"] or "").strip()
+        if _is_non_security_noise(display_title, flux_type):
+            continue
+
         body = (r["content_fr"] or r["content_clean"] or r["summary"] or "").strip()
         src_name = (r["source_name"] or "Presse").strip()
         recycled = bool(int(r["image_recycled_flag"] or 0) == 1)
+
+        fb_pk: Optional[str] = None
+        if flux_type == "socmint_fb":
+            clean_fb = re.sub(r"^(?:facebook\s*[•·\-]\s*|fb\s*[•·\-]\s*)", "", src_name, flags=re.IGNORECASE).strip()
+            fb_pk = f"fb_page:{clean_fb.casefold()}"
 
         sig = SignalRecord(
             ref_id=f"article:{aid}",
@@ -578,13 +1031,14 @@ def collect_multi_flux_signals(conn: sqlite3.Connection, hours: int = 24) -> Lis
             source_id=aid,
             flux_type=flux_type,
             source_name=src_name,
-            source_key=src_name.casefold(),
+            source_key=fb_pk or src_name.casefold(),
             title=display_title or f"Dépêche #{aid}",
-            text_blob=f"{display_title}\n{r['title'] or ''}\n{body[:1800]}\n{r['keyword_term'] or ''}",
+            text_blob=f"{display_title}\n{r['title'] or ''}\n{body[:1200]}",
             published_at=r["published_at"] or retention_cutoff,
             url=r["url"] or "",
             ai_cluster_id=r["ai_cluster_id"] or None,
             force_desinfo_cue=recycled,
+            fb_page_key=fb_pk,
             meta={"engine": eng, "image_recycled_flag": recycled, "guid_hash": r["guid_hash"] or ""},
         )
         _enrich_signal(
@@ -599,7 +1053,7 @@ def collect_multi_flux_signals(conn: sqlite3.Connection, hours: int = 24) -> Lis
         if eng == "monitor" and "#diff-" in (r["url"] or "") and src_name.startswith("Diff • "):
             monitor_diff_articles.append((src_name, _parse_iso_dt(r["published_at"])))
 
-    # 2. Posts SOCMINT Facebook (déduplication contre `articles.guid_hash` via sha256(f"fb_post:{post_uid}"))
+    # 2. Posts SOCMINT Facebook (déduplication contre `articles.guid_hash`)
     fb_post_rows = conn.execute(
         """
         SELECT p.id, p.page_id, p.post_uid, p.post_url, p.author_name, p.text_content,
@@ -633,11 +1087,12 @@ def collect_multi_flux_signals(conn: sqlite3.Connection, hours: int = 24) -> Lis
             for item in (fb_iocs_raw if isinstance(fb_iocs_raw, list) else [])
         ]
 
+        page_label = (r["page_display_name"] or r["page_handle"] or r["author_name"] or "Page Facebook").strip()
+        page_handle_key = f"fb_page:{(r['page_handle'] or page_label).strip().casefold()}"
         synced_article = article_by_guid.get(fb_guid)
-        page_handle_key = f"fb:{(r['page_handle'] or r['page_display_name'] or 'fb').strip().casefold()}"
         if synced_article is not None:
-            # Fusionner les métadonnées SOCMINT sur le signal article déjà collecté sans double-compter
             synced_article.source_key = page_handle_key
+            synced_article.fb_page_key = page_handle_key
             synced_article.meta["is_deleted"] = is_deleted
             synced_article.meta["is_edited"] = is_edited
             synced_article.meta["iocs_json"] = fb_iocs_raw
@@ -645,15 +1100,13 @@ def collect_multi_flux_signals(conn: sqlite3.Connection, hours: int = 24) -> Lis
             if is_deleted or is_edited:
                 synced_article.force_desinfo_cue = True
                 synced_article.cues.add("desinformation")
-                synced_article.zones.add("terrorisme_trafics_desinfo")
             for val in fb_iocs_vals:
                 v = str(val or "").strip().replace("[.]", ".").casefold()
-                if len(v) >= 3:
+                if len(v) >= 3 and "@" not in v:
                     synced_article.iocs.add(v)
             continue
 
         pid = int(r["id"])
-        page_label = (r["page_display_name"] or r["page_handle"] or r["author_name"] or "Page Facebook").strip()
         src_name = f"FB · {page_label}"
         text = (r["text_content"] or "").strip()
         first_line = next((ln.strip() for ln in text.splitlines() if len(ln.strip()) >= 6), text[:120])
@@ -669,12 +1122,13 @@ def collect_multi_flux_signals(conn: sqlite3.Connection, hours: int = 24) -> Lis
             source_id=pid,
             flux_type="socmint_fb",
             source_name=src_name,
-            source_key=f"fb:{(r['page_handle'] or page_label).casefold()}",
+            source_key=page_handle_key,
             title=title,
-            text_blob=f"{page_label} {r['page_handle']} {text[:1800]}",
+            text_blob=f"{page_label} {r['page_handle']} {text[:1200]}",
             published_at=eff_ts,
             url=r["post_url"] or r["page_url"] or "",
             force_desinfo_cue=(is_deleted or is_edited),
+            fb_page_key=page_handle_key,
             meta={
                 "page_handle": r["page_handle"],
                 "is_deleted": is_deleted,
@@ -706,6 +1160,7 @@ def collect_multi_flux_signals(conn: sqlite3.Connection, hours: int = 24) -> Lis
         ev_id = int(r["id"])
         ev_type = (r["event_type"] or "").strip()
         page_label = (r["page_display_name"] or r["page_handle"] or "Page Facebook").strip()
+        page_handle_key = f"fb_page:{(r['page_handle'] or page_label).strip().casefold()}"
         src_name = f"FB Drift · {page_label}"
         blob = (
             f"{page_label} {r['page_handle']} {ev_type} {r['title'] or ''} "
@@ -717,18 +1172,19 @@ def collect_multi_flux_signals(conn: sqlite3.Connection, hours: int = 24) -> Lis
             source_id=ev_id,
             flux_type="socmint_fb",
             source_name=src_name,
-            source_key=f"fb:{(r['page_handle'] or page_label).casefold()}",
+            source_key=page_handle_key,
             title=(r["title"] or f"Événement Facebook ({ev_type}) · {page_label}")[:200],
-            text_blob=blob[:2000],
+            text_blob=blob[:1500],
             published_at=r["detected_at"] or retention_cutoff,
             url=r["page_url"] or "",
             force_desinfo_cue=(ev_type in _FB_DRIFT_EVENT_TYPES),
+            fb_page_key=page_handle_key,
             meta={"event_type": ev_type, "severity": r["severity"], "post_id": r["post_id"]},
         )
         _enrich_signal(sig)
         signals.append(sig)
 
-    # 4a. Cyber IOCs (portent `parent_article_id = article_id` pour anti-auto-corroboration)
+    # 4a. Cyber IOCs qualifiés (exclut `email` et `telegram_handle` non-cyber !)
     ioc_rows = conn.execute(
         """
         SELECT id, article_id, ioc_type, value_raw, value_defanged, context_snippet,
@@ -742,6 +1198,9 @@ def collect_multi_flux_signals(conn: sqlite3.Connection, hours: int = 24) -> Lis
     ).fetchall()
 
     for r in ioc_rows:
+        itype = (r["ioc_type"] or "").strip().lower()
+        if itype not in _TRUE_CYBER_IOC_TYPES:
+            continue
         iid = int(r["id"])
         val_raw = (r["value_raw"] or "").strip()
         val_def = (r["value_defanged"] or val_raw).strip()
@@ -763,7 +1222,7 @@ def collect_multi_flux_signals(conn: sqlite3.Connection, hours: int = 24) -> Lis
         _enrich_signal(sig, extra_iocs=[val_raw])
         signals.append(sig)
 
-    # 4b. Cyber Surface Alerts (`crt_lookalike` & `threat_claim`, strictement bornées à `detected_at >= retention_cutoff`)
+    # 4b. Cyber Surface Alerts (`crt_lookalike` .dj + `threat_claim` pertinents Djibouti/Corne uniquement)
     surf_rows = conn.execute(
         """
         SELECT id, alert_type, brand_name, indicator, indicator_defanged,
@@ -782,18 +1241,20 @@ def collect_multi_flux_signals(conn: sqlite3.Connection, hours: int = 24) -> Lis
         indicator = (r["indicator"] or "").strip()
         brand = (r["brand_name"] or "").strip()
         sev = (r["severity"] or "high").strip().lower()
+        blob = f"{atype} {brand} {indicator} {r['issuer_or_group'] or ''} {r['detail'] or ''}"
 
         parent_aid: Optional[int] = None
         if atype == "threat_claim":
             m_art = _THREAT_CLAIM_ARTICLE_RE.match(indicator)
             if m_art:
                 parent_aid = int(m_art.group(1))
+            elif not _HORN_CYBER_RE.search(blob):
+                # Exclut les revendications ransomware hors Djibouti/Corne (ex: AE, US, EU)
+                continue
 
-        # Lookalike critique sur institution .dj = signal cyber critique indépendant
-        indep_crit = (atype == "crt_lookalike" and sev == "critical")
+        indep_crit = atype == "crt_lookalike" and sev == "critical"
         src_label = (r["issuer_or_group"] or f"Surface {atype}").strip()
         title = f"[{atype}] {brand or 'Surface .dj'} — {r['indicator_defanged'] or indicator}"[:200]
-        blob = f"{atype} {brand} {indicator} {r['issuer_or_group'] or ''} {r['detail'] or ''}"
 
         sig = SignalRecord(
             ref_id=f"surface:{sid}",
@@ -803,7 +1264,7 @@ def collect_multi_flux_signals(conn: sqlite3.Connection, hours: int = 24) -> Lis
             source_name=src_label,
             source_key=f"surface:{atype}:{brand.casefold() or sid}",
             title=title,
-            text_blob=blob[:1800],
+            text_blob=blob[:1500],
             published_at=r["detected_at"] or retention_cutoff,
             parent_article_id=parent_aid,
             is_independent_critical_cyber=indep_crit,
@@ -843,7 +1304,7 @@ def collect_multi_flux_signals(conn: sqlite3.Connection, hours: int = 24) -> Lis
             source_name=src_name,
             source_key=f"advisory:{r['source']}",
             title=(r["title"] or r["advisory_id"])[:200],
-            text_blob=blob[:1800],
+            text_blob=blob[:1500],
             published_at=r["published_at"] or retention_cutoff,
             url=r["url"] or "",
             is_independent_critical_cyber=is_kev,
@@ -852,7 +1313,7 @@ def collect_multi_flux_signals(conn: sqlite3.Connection, hours: int = 24) -> Lis
         _enrich_signal(sig, extra_iocs=[str(c) for c in cves])
         signals.append(sig)
 
-    # 4d. Cyber Threat Feeds régionaux
+    # 4d. Cyber Threat Feeds régionaux (filtrés Djibouti / Corne)
     tf_rows = conn.execute(
         """
         SELECT id, feed_source, entry_key, title, actor_or_family, country, sector,
@@ -867,13 +1328,15 @@ def collect_multi_flux_signals(conn: sqlite3.Connection, hours: int = 24) -> Lis
     ).fetchall()
 
     for r in tf_rows:
-        tf_id = int(r["id"])
-        sev = (r["severity"] or "high").strip().lower()
-        src_name = f"Feed {r['feed_source']}"
         blob = (
             f"{r['title'] or ''} {r['actor_or_family'] or ''} {r['country'] or ''} "
             f"{r['sector'] or ''} {r['indicator'] or ''} {r['detail'] or ''}"
         )
+        if not _HORN_CYBER_RE.search(blob):
+            continue
+        tf_id = int(r["id"])
+        sev = (r["severity"] or "high").strip().lower()
+        src_name = f"Feed {r['feed_source']}"
         sig = SignalRecord(
             ref_id=f"threat_feed:{tf_id}",
             source_type="threat_feed",
@@ -882,7 +1345,7 @@ def collect_multi_flux_signals(conn: sqlite3.Connection, hours: int = 24) -> Lis
             source_name=src_name,
             source_key=f"threat_feed:{r['feed_source']}",
             title=(r["title"] or r["entry_key"])[:200],
-            text_blob=blob[:1800],
+            text_blob=blob[:1500],
             published_at=r["published_at"] or retention_cutoff,
             url=r["url"] or "",
             is_independent_critical_cyber=(sev == "critical"),
@@ -891,7 +1354,7 @@ def collect_multi_flux_signals(conn: sqlite3.Connection, hours: int = 24) -> Lis
         _enrich_signal(sig, extra_iocs=[r["indicator"]] if r["indicator"] else ())
         signals.append(sig)
 
-    # 5. Page Monitor Events (déduplication ±10 min contre articles `engine='monitor'` `Diff • <name>`)
+    # 5. Page Monitor Events (déduplication ±10 min contre articles `engine='monitor'`)
     diff_rows = conn.execute(
         """
         SELECT e.id, e.monitor_id, e.diff_text, e.detected_pdfs_json, e.created_at,
@@ -934,7 +1397,7 @@ def collect_multi_flux_signals(conn: sqlite3.Connection, hours: int = 24) -> Lis
             source_name=expected_art_src,
             source_key=f"monitor:{mon_name.casefold()}",
             title=title,
-            text_blob=f"{mon_name} {r['category'] or ''} {diff_txt[:1500]}",
+            text_blob=f"{mon_name} {r['category'] or ''} {diff_txt[:1200]}",
             published_at=r["created_at"] or retention_cutoff,
             url=r["monitor_url"] or "",
             meta={"monitor_id": r["monitor_id"]},
@@ -946,65 +1409,115 @@ def collect_multi_flux_signals(conn: sqlite3.Connection, hours: int = 24) -> Lis
 
 
 # ---------------------------------------------------------------------------
-# REGROUPEMENT EN CONCORDANCES, ANTI-AUTO-CORROBORATION & SCORING [0..100]
+# CLUSTERING ÉVÉNEMENTIEL DE PRÉCISION (SANS CHAÎNAGE TRANSITIF « BOULE DE NEIGE »)
 # ---------------------------------------------------------------------------
 
-def _signals_share_link(a: SignalRecord, b: SignalRecord) -> bool:
-    """Détermine si deux signaux doivent être reliés dans une même concordance."""
-    # Un signal dérivé reste toujours attaché à son article parent
-    if a.parent_article_id is not None and b.source_type == "article" and b.source_id == a.parent_article_id:
-        return True
-    if b.parent_article_id is not None and a.source_type == "article" and a.source_id == b.parent_article_id:
-        return True
-
-    if not a.zones or not b.zones:
-        return False
-
-    zone_overlap = bool(a.zones & b.zones)
-    cyber_cross_link = (
-        ("cyber_surface_dj" in a.zones or "cyber_surface_dj" in b.zones)
-        and bool(((a.entities & b.entities) - _GENERIC_ANCHORS) or ((a.locations & b.locations) - _GENERIC_ANCHORS) or (a.iocs & b.iocs))
-    )
-    if not (zone_overlap or cyber_cross_link):
-        return False
-
-    if (a.entities & b.entities) - _GENERIC_ANCHORS:
-        return True
-    if (a.locations & b.locations) - _GENERIC_ANCHORS:
-        return True
-    if a.iocs & b.iocs:
-        return True
-    if a.ai_cluster_id and a.ai_cluster_id == b.ai_cluster_id:
-        return True
-
-    common_toks = a.tokens & b.tokens
-    if len(common_toks) >= 2:
-        return True
-    union_len = len(a.tokens | b.tokens)
-    if union_len > 0 and (len(common_toks) / union_len) >= 0.22:
-        return True
-
-    return False
-
-
 _ZONE_SPECIFICITY_ORDER: Dict[str, int] = {
-    "cyber_surface_dj": 7,
-    "corridor_ethiopie": 6,
-    "frontiere_somalie_somaliland": 5,
-    "frontiere_erythree": 4,
-    "maritime_mer_rouge_yemen": 3,
-    "ports_bases_djibouti": 2,
+    "cyber_surface_dj": 8,
+    "djibouti_interieur": 7,
+    "ports_bases_djibouti": 6,
+    "corridor_ethiopie": 5,
+    "frontiere_somalie_somaliland": 4,
+    "frontiere_erythree": 3,
+    "maritime_mer_rouge_yemen": 2,
     "terrorisme_trafics_desinfo": 1,
 }
+
+_MAX_CLUSTER_SIGNALS = 30
+
+
+@dataclass
+class _EventCluster:
+    seed: SignalRecord
+    primary_zone: str
+    members: List[SignalRecord]
+    seed_dt: Optional[datetime]
+    core_title_tokens: Set[str]
+    core_specific_anchors: Set[str]
+    core_iocs: Set[str]
+    fb_page_keys: Set[str]
+
+
+def _cluster_match_score(sig: SignalRecord, cluster: _EventCluster) -> float:
+    """
+    Évalue l'affinité directe entre un signal `sig` et la graine d'un cluster (ZÉRO transitivité).
+    Retourne 0.0 si incompatible, > 0.0 si le signal appartient au même événement.
+    """
+    if len(cluster.members) >= _MAX_CLUSTER_SIGNALS:
+        return 0.0
+
+    # Contrainte temporelle : alignée sur la rétention stricte 48h
+    sig_dt = _parse_iso_dt(sig.published_at)
+    if sig_dt is not None and cluster.seed_dt is not None:
+        if abs((sig_dt - cluster.seed_dt).total_seconds()) > 48 * 3600:
+            return 0.0
+
+    # 1. Même cluster sémantique déjà calculé par clustering.py
+    if sig.ai_cluster_id and sig.ai_cluster_id == cluster.seed.ai_cluster_id:
+        return 1.0
+
+    # 2. Même IOC cyber exact (CVE, domaine .dj, IP, hash)
+    shared_iocs = sig.iocs & cluster.core_iocs
+    if shared_iocs:
+        return 0.95
+
+    # 3. Même page Facebook surveillée (ex: post + event page_restored / post_edited)
+    if sig.fb_page_key and sig.fb_page_key in cluster.fb_page_keys:
+        return 0.90
+
+    # 4. Compatibilité de zone stricte (même zone primaire ou deux flux Cercle 1 sur une cible exacte)
+    same_zone = sig.primary_zone == cluster.primary_zone
+    both_ring1 = (
+        sig.primary_zone is not None
+        and DJIBOUTI_THREAT_ZONES[sig.primary_zone]["ring"] == 1
+        and DJIBOUTI_THREAT_ZONES[cluster.primary_zone]["ring"] == 1
+    )
+    if not same_zone and not (both_ring1 and sig.flux_type != cluster.seed.flux_type):
+        return 0.0
+
+    # 5. Similarité forte sur les tokens spécifiques du titre (contre la graine uniquement)
+    common_title = sig.title_tokens & cluster.core_title_tokens
+    union_title = sig.title_tokens | cluster.core_title_tokens
+    title_jaccard = (len(common_title) / len(union_title)) if union_title else 0.0
+
+    if len(common_title) >= 3:
+        return 0.70 + min(0.25, title_jaccard)
+    if len(common_title) >= 2 and title_jaccard >= 0.18:
+        return 0.55 + title_jaccard
+
+    # 5b. Nexus Djibouti Cercle 1 (regroupe proprement un dossier national multi-angles ex:
+    # contrebande/douanes Houthis à Djibouti, réfugiés yéménites à Djibouti, pôle logistique saoudien)
+    if same_zone and DJIBOUTI_THREAT_ZONES[cluster.primary_zone]["ring"] == 1:
+        sig_t = sig.title.casefold()
+        seed_t = cluster.seed.title.casefold()
+        if "houthi" in sig_t and "houthi" in seed_t and bool(sig.cues & {"trafics", "terrorisme", "securite_interieure"}):
+            return 0.68
+        if ("réfugié" in sig_t or "migratoir" in sig_t) and ("réfugié" in seed_t or "migratoir" in seed_t):
+            return 0.72
+        if "12 hectares" in sig_t and "12 hectares" in seed_t:
+            return 0.85
+
+    # 6. Corroboration multi-flux (ex: FB post / Page Diff / Surface .dj corroborant un article presse)
+    if sig.flux_type != cluster.seed.flux_type:
+        shared_anchors = sig.specific_anchors & cluster.core_specific_anchors
+        common_body = (sig.tokens & cluster.seed.tokens) - _BROAD_TITLE_TOKENS
+        if shared_anchors and len(common_body) >= 1:
+            return 0.65 + min(0.2, 0.05 * len(common_body))
+        if len(common_body) >= 3:
+            return 0.60
+
+    return 0.0
 
 
 def _select_primary_zone(group: List[SignalRecord]) -> str:
     counts: Counter = Counter()
     for s in group:
+        if s.primary_zone:
+            counts[s.primary_zone] += 2
         for z in s.zones:
             counts[z] += 1
     if not counts:
-        return "ports_bases_djibouti"
+        return "djibouti_interieur"
 
     has_cyber_flux = any(s.flux_type == "cyber" for s in group)
     has_only_terror_cues = all(z == "terrorisme_trafics_desinfo" for z in counts)
@@ -1022,17 +1535,11 @@ def _select_primary_zone(group: List[SignalRecord]) -> str:
 def _compute_independent_counts(group: List[SignalRecord]) -> Tuple[int, int, List[str]]:
     """
     Calcule `distinct_flux_count` et `distinct_sources_count` en excluant toute
-    auto-corroboration par signaux cyber (`cyber_iocs` / `threat_claim`) dérivés
-    d'un même `parent_article_id`.
+    auto-corroboration par signaux cyber dérivés d'un même `parent_article_id`.
     """
-    present_article_ids = {s.source_id for s in group if s.source_type == "article"}
-
-    # Regrouper par origin_key canonique
     origin_buckets: Dict[str, List[SignalRecord]] = defaultdict(list)
     for s in group:
         if s.parent_article_id is not None:
-            # Si l'article parent est présent (ou même entre plusieurs dérivés du même article),
-            # ils partagent tous le même `origin_key`.
             okey = f"article:{s.parent_article_id}"
         else:
             okey = s.ref_id
@@ -1041,13 +1548,10 @@ def _compute_independent_counts(group: List[SignalRecord]) -> Tuple[int, int, Li
     distinct_fluxes: Set[str] = set()
     distinct_sources: Set[str] = set()
 
-    for okey, items in origin_buckets.items():
-        # Choisir le représentant principal (l'article parent s'il est dans le groupe, sinon le 1er)
+    for items in origin_buckets.values():
         rep = next((it for it in items if it.source_type == "article"), items[0])
-        # Si seul le signal dérivé est présent sans son article parent, on compte 1 source/1 flux pour cet origin_key
         distinct_fluxes.add(rep.flux_type)
         distinct_sources.add(rep.source_key)
-        _ = present_article_ids  # documente le rattachement explicite
 
     return len(distinct_fluxes), len(distinct_sources), sorted(distinct_fluxes)
 
@@ -1059,12 +1563,29 @@ def _score_group(
     distinct_sources_count: int,
     now_dt: datetime,
 ) -> Tuple[int, str, str]:
-    """Calcule `(threat_score [0..100], severity, threat_type)` de façon 100 % déterministe."""
+    """
+    Calcule `(threat_score [0..100], severity, threat_type)` selon la doctrine Djibouti-First :
+    - Cercle 1 (Djibouti National, Ports/Bases, Cyber .dj) : base 30
+    - Cercle 2 (Frontières directes Galafi/Loyada/Ras Doumeira) : base 24 si direct, sinon 14
+    - Cercle 3 (Périphérie Mer Rouge/Yémen/Régional) : base 24 si impact direct Djibouti/Bab el-Mandeb,
+      sinon base 10 et plafond 72 afin de ne jamais noyer les menaces directes sur Djibouti.
+    """
     zcfg = DJIBOUTI_THREAT_ZONES[zone_id]
-    is_direct = zcfg["is_direct_djibouti"] or any(s.is_direct_djibouti for s in group)
-    base_zone = 20 if is_direct else 12
+    ring = int(zcfg["ring"])
+    direct_title_hits = sum(1 for s in group if s.is_direct_in_title)
+    is_direct = bool(
+        ring == 1
+        or (direct_title_hits >= 1 and (len(group) <= 2 or direct_title_hits * 2 >= len(group)))
+    )
 
-    corroboration_flux = min(40, 15 * max(0, distinct_flux_count - 1)) + min(
+    if ring == 1:
+        base_zone = 32
+    elif ring == 2:
+        base_zone = 24 if is_direct else 14
+    else:
+        base_zone = 24 if is_direct else 10
+
+    corroboration_flux = min(36, 15 * max(0, distinct_flux_count - 1)) + min(
         16, 4 * min(max(0, distinct_sources_count - 1), 4)
     )
 
@@ -1073,9 +1594,8 @@ def _score_group(
         all_cues.update(s.cues)
 
     cue_sum = sum(_THREAT_CUE_WEIGHTS.get(c, 0) for c in all_cues)
-    threat_cue = min(35, cue_sum)
+    threat_cue = min(32, cue_sum)
 
-    # Récence du dernier signal
     last_dt: Optional[datetime] = None
     for s in group:
         dt = _parse_iso_dt(s.published_at)
@@ -1090,6 +1610,13 @@ def _score_group(
             recency_boost = 4
 
     raw_score = base_zone + corroboration_flux + threat_cue + recency_boost
+    # Garde-fou anti-noyade : un événement purement périphérique (sans impact direct Djibouti/frontière)
+    # reste en veille élevée/alerte précoce sans jamais éclipser une menace directe sur Djibouti.
+    if ring == 3 and not is_direct:
+        raw_score = min(raw_score, 68)
+    elif ring == 2 and not is_direct:
+        raw_score = min(raw_score, 70)
+
     threat_score = max(0, min(100, int(raw_score)))
 
     if threat_score >= 75:
@@ -1101,8 +1628,16 @@ def _score_group(
     else:
         severity = "low"
 
-    # Déterminer le threat_type dominant
-    for preferred in ("terrorisme", "cyber", "maritime", "frontalier", "trafics", "desinformation"):
+    for preferred in (
+        "terrorisme",
+        "cyber",
+        "trafics",
+        "securite_interieure",
+        "maritime",
+        "frontalier",
+        "infrastructure_vitale",
+        "desinformation",
+    ):
         if preferred in all_cues:
             threat_type = preferred
             break
@@ -1115,6 +1650,7 @@ def _score_group(
 def _build_deterministic_summary(
     group: List[SignalRecord],
     zone_label: str,
+    ring_label: str,
     flux_types: List[str],
     distinct_sources_count: int,
     threat_score: int,
@@ -1125,7 +1661,7 @@ def _build_deterministic_summary(
     ent_str = f" · Entités : {', '.join(entities[:5])}" if entities else ""
     highlights = " | ".join(f"[{s.ref_id}] {s.title[:110]}" for s in sorted_sigs[:3])
     return (
-        f"Concordance {zone_label} (score {threat_score}/100, {len(group)} signal(aux), "
+        f"[{ring_label}] {zone_label} — score {threat_score}/100 ({len(group)} signal(aux), "
         f"{distinct_sources_count} source(s) indépendante(s), flux : {flux_str}{ent_str}). "
         f"Éléments clés : {highlights}"
     )[:1200]
@@ -1138,32 +1674,48 @@ def _build_concordance_dict(
 ) -> Optional[Dict[str, Any]]:
     zone_id = _select_primary_zone(group)
     zcfg = DJIBOUTI_THREAT_ZONES[zone_id]
+    ring = int(zcfg["ring"])
+    ring_label = str(zcfg["ring_label"])
 
     distinct_flux_count, distinct_sources_count, flux_types = _compute_independent_counts(group)
     threat_score, severity, threat_type = _score_group(
         group, zone_id, distinct_flux_count, distinct_sources_count, now_dt
     )
     has_indep_crit_cyber = any(s.is_independent_critical_cyber for s in group)
+    has_socmint_or_diff = any(s.flux_type in ("socmint_fb", "page_diff") for s in group)
+    all_cues: Set[str] = {c for s in group for c in s.cues}
 
-    # Filtrage anti-bruit des signaux mono-source / mono-flux non critiques
-    is_corroborated = distinct_sources_count >= 2 or distinct_flux_count >= 2
-    is_mono_flux_critical = has_indep_crit_cyber or (threat_score >= 45 and bool(group[0].cues))
-    if not (is_corroborated or is_mono_flux_critical):
+    # Filtrage anti-bruit strict : exige un vrai signal sécuritaire/stratégique, cyber ou SOCMINT/Diff
+    if not all_cues and not has_indep_crit_cyber and not has_socmint_or_diff:
         return None
 
-    # Ancres stables pour `concordance_key`
-    entities_all = sorted({e for s in group for e in s.entities})
-    locations_all = sorted({loc for s in group for loc in s.locations})
-    iocs_all = sorted({ioc for s in group for ioc in s.iocs})
-    anchor_pool = entities_all + locations_all + iocs_all
-    if len(anchor_pool) < 4:
-        tok_counts = Counter(t for s in group for t in s.tokens)
-        for tok, _ in tok_counts.most_common(6):
-            if tok not in anchor_pool:
-                anchor_pool.append(tok)
-    anchor_tokens = sorted(set(anchor_pool))[:4]
-    if not anchor_tokens:
-        anchor_tokens = [zone_id]
+    is_corroborated = distinct_sources_count >= 2 or distinct_flux_count >= 2
+    is_direct_border_or_dj = ring == 1 or any(s.is_direct_in_title for s in group)
+    is_mono_flux_priority = (
+        has_indep_crit_cyber
+        or (ring == 1 and has_socmint_or_diff)
+        or (ring == 1 and threat_score >= 46 and bool(all_cues))
+        or (is_direct_border_or_dj and threat_score >= 52 and bool(all_cues & {"terrorisme", "cyber", "trafics", "maritime", "frontalier"}))
+    )
+    if not (is_corroborated or is_mono_flux_priority):
+        return None
+    # En périphérie non directe (Cercle 2/3 hors Djibouti), exiger au moins 3 sources indépendantes pour éviter le bruit
+    if not is_direct_border_or_dj and not has_indep_crit_cyber and distinct_sources_count < 3:
+        return None
+
+    # Ancres stables d'événement pour `concordance_key` (basées sur le titre & ancres spécifiques)
+    tok_counts = Counter(t for s in group for t in s.title_tokens)
+    specific_all = sorted({a for s in group for a in s.specific_anchors})
+    anchor_pool: List[str] = []
+    for tok, _ in tok_counts.most_common(4):
+        if tok not in anchor_pool:
+            anchor_pool.append(tok)
+    for anc in specific_all:
+        if anc not in anchor_pool:
+            anchor_pool.append(anc)
+        if len(anchor_pool) >= 4:
+            break
+    anchor_tokens = sorted(set(anchor_pool))[:4] or [zone_id]
 
     concordance_key = "jrv_" + hashlib.sha1(
         f"{zone_id}|{'_'.join(anchor_tokens)}".encode("utf-8")
@@ -1174,7 +1726,6 @@ def _build_concordance_dict(
         ("|".join(source_refs) + f"|{threat_score}").encode("utf-8")
     ).hexdigest()[:24]
 
-    # Coordonnées géo consolidées (fallback sur point d'ancrage de la zone si absent)
     geo_map: Dict[str, Dict[str, Any]] = {}
     for s in group:
         for k, pt in s.geo_points.items():
@@ -1190,28 +1741,29 @@ def _build_concordance_dict(
     first_seen_at = timestamps[0] if timestamps else utc_now_iso()
     last_seen_at = timestamps[-1] if timestamps else utc_now_iso()
 
-    # Borne stricte `expires_at <= min(now + retention_raw_hours, last_seen_at + retention_raw_hours)`
     last_dt = _parse_iso_dt(last_seen_at) or now_dt
     max_exp_now = now_dt + timedelta(hours=retention_raw_hours)
     max_exp_sig = last_dt + timedelta(hours=retention_raw_hours)
     expires_at = min(max_exp_now, max_exp_sig).replace(microsecond=0).isoformat()
 
-    # Titre représentatif (signal critique prioritaire ou le plus récent)
     sorted_by_prio = sorted(
         group,
         key=lambda s: (
             1 if s.is_independent_critical_cyber else 0,
+            1 if s.source_type == "article" else 0,
             len(s.cues),
             s.published_at,
         ),
         reverse=True,
     )
     lead_title = sorted_by_prio[0].title[:200]
+    entities_all = sorted({e for s in group for e in s.entities})
     entities_display = sorted({e.title() if e.islower() else e for e in entities_all})[:12]
 
     summary_det = _build_deterministic_summary(
         group,
         zcfg["zone_label"],
+        ring_label,
         flux_types,
         distinct_sources_count,
         threat_score,
@@ -1222,6 +1774,8 @@ def _build_concordance_dict(
         "concordance_key": concordance_key,
         "zone_id": zone_id,
         "zone_label": zcfg["zone_label"],
+        "ring": ring,
+        "ring_label": ring_label,
         "threat_type": threat_type,
         "severity": severity,
         "threat_score": threat_score,
@@ -1248,54 +1802,88 @@ def correlate_signals_list(
     now_dt: Optional[datetime] = None,
     retention_raw_hours: int = 48,
 ) -> List[Dict[str, Any]]:
-    """Regroupe une liste de `SignalRecord` en concordances triées par score décroissant."""
+    """
+    Regroupe les signaux par clustering centré sur graine (zéro transitivité « boule de neige »)
+    et trie les concordances en priorisant Djibouti (Cercle 1) à score égal.
+    """
     if not signals:
         return []
 
     ref_now = now_dt or datetime.now(timezone.utc)
-    n = len(signals)
-    parent = list(range(n))
 
-    def _find(x: int) -> int:
-        while parent[x] != x:
-            parent[x] = parent[parent[x]]
-            x = parent[x]
-        return x
+    # 1. Rattacher d'abord les signaux dérivés (`parent_article_id`) à leur article parent
+    derived_by_parent: Dict[int, List[SignalRecord]] = defaultdict(list)
+    root_signals: List[SignalRecord] = []
+    present_article_ids = {s.source_id for s in signals if s.source_type == "article"}
 
-    def _union(x: int, y: int) -> None:
-        rx, ry = _find(x), _find(y)
-        if rx != ry:
-            parent[ry] = rx
+    for s in signals:
+        if s.parent_article_id is not None and s.parent_article_id in present_article_ids:
+            derived_by_parent[s.parent_article_id].append(s)
+        else:
+            root_signals.append(s)
 
-    # Regroupement O(n^2) sur fenêtre <= 48h (rapide pour quelques centaines de signaux CPU)
-    for i in range(n):
-        si = signals[i]
-        if not si.zones and si.parent_article_id is None:
-            continue
-        for j in range(i + 1, n):
-            sj = signals[j]
-            if not sj.zones and sj.parent_article_id is None:
-                continue
-            if _signals_share_link(si, sj):
-                _union(i, j)
+    # 2. Ordonner les graines candidates : Cercle 1 Djibouti & cyber critique & multi-cues d'abord
+    def _seed_sort_key(s: SignalRecord) -> Tuple[int, int, int, int, str]:
+        ring_prio = 4 - DJIBOUTI_THREAT_ZONES[s.primary_zone]["ring"] if s.primary_zone else 0
+        flux_prio = 2 if s.flux_type in ("article", "cyber") else 1
+        return (
+            ring_prio,
+            1 if s.is_independent_critical_cyber else 0,
+            len(s.cues),
+            flux_prio,
+            s.published_at,
+        )
 
-    components: Dict[int, List[SignalRecord]] = defaultdict(list)
-    for idx, s in enumerate(signals):
-        if not s.zones and s.parent_article_id is None:
-            continue
-        components[_find(idx)].append(s)
+    ordered_roots = sorted(
+        [s for s in root_signals if s.primary_zone is not None],
+        key=_seed_sort_key,
+        reverse=True,
+    )
 
+    clusters: List[_EventCluster] = []
+    for sig in ordered_roots:
+        best_cluster: Optional[_EventCluster] = None
+        best_score = 0.0
+        for cl in clusters:
+            sc = _cluster_match_score(sig, cl)
+            if sc > best_score:
+                best_score = sc
+                best_cluster = cl
+
+        if best_cluster is not None:
+            best_cluster.members.append(sig)
+            if sig.fb_page_key:
+                best_cluster.fb_page_keys.add(sig.fb_page_key)
+            if sig.iocs:
+                best_cluster.core_iocs.update(sig.iocs)
+        else:
+            clusters.append(
+                _EventCluster(
+                    seed=sig,
+                    primary_zone=sig.primary_zone or "djibouti_interieur",
+                    members=[sig],
+                    seed_dt=_parse_iso_dt(sig.published_at),
+                    core_title_tokens=set(sig.title_tokens),
+                    core_specific_anchors=set(sig.specific_anchors),
+                    core_iocs=set(sig.iocs),
+                    fb_page_keys={sig.fb_page_key} if sig.fb_page_key else set(),
+                )
+            )
+
+    # 3. Réinjecter les signaux dérivés dans le cluster de leur article parent
     concordances_by_key: Dict[str, Dict[str, Any]] = {}
-    for comp in components.values():
-        # Ignorer une composante qui n'a aucune zone Djibouti identifiée
-        if not any(s.zones for s in comp):
-            continue
-        conc = _build_concordance_dict(comp, ref_now, retention_raw_hours)
+    for cl in clusters:
+        expanded: List[SignalRecord] = []
+        for m in cl.members:
+            expanded.append(m)
+            if m.source_type == "article" and m.source_id in derived_by_parent:
+                expanded.extend(derived_by_parent[m.source_id])
+
+        conc = _build_concordance_dict(expanded, ref_now, retention_raw_hours)
         if conc is None:
             continue
         ckey = conc["concordance_key"]
         if ckey in concordances_by_key:
-            # Fusion déterministe en cas de collision de clé
             existing = concordances_by_key[ckey]
             merged_refs = sorted(set(existing["source_refs"]) | set(conc["source_refs"]))
             existing["source_refs"] = merged_refs
@@ -1310,8 +1898,16 @@ def correlate_signals_list(
             concordances_by_key[ckey] = conc
 
     out = list(concordances_by_key.values())
-    out.sort(key=lambda c: (-c["threat_score"], -c["distinct_sources_count"], c["last_seen_at"]), reverse=False)
-    out.sort(key=lambda c: (c["threat_score"], c["distinct_sources_count"], c["last_seen_at"]), reverse=True)
+    # Tri final : score décroissant, puis Cercle 1 (Djibouti) prioritaire, puis sources indépendantes, puis récence
+    out.sort(
+        key=lambda c: (
+            c["threat_score"],
+            4 - int(c.get("ring", 3)),
+            c["distinct_sources_count"],
+            c["last_seen_at"],
+        ),
+        reverse=True,
+    )
     return out
 
 
@@ -1321,15 +1917,15 @@ def run_deterministic_correlation(
     conn: Optional[sqlite3.Connection] = None,
 ) -> Dict[str, Any]:
     """
-    Exécute le moteur Stage A complet (0 token LLM, 0 réseau) et persiste optionnellement
-    dans `jarvis_concordances`.
-    Retourne `{ concordances, signals_collected, zones_summary, generated_at }`.
+    Exécute le moteur Stage A complet (0 token LLM, 0 réseau), persiste dans `jarvis_concordances`
+    et purge les concordances actives obsolètes de la fenêtre courante.
     """
     settings = get_settings()
     retention_raw_hours = max(1, int(getattr(settings, "retention_raw_hours", 48) or 48))
     bounded_hours = max(1, min(int(hours), retention_raw_hours))
     now_dt = datetime.now(timezone.utc).replace(microsecond=0)
     now_iso = now_dt.isoformat()
+    window_cutoff = (now_dt - timedelta(hours=bounded_hours)).isoformat()
 
     def _run(c: sqlite3.Connection) -> Dict[str, Any]:
         signals = collect_multi_flux_signals(c, hours=bounded_hours)
@@ -1340,7 +1936,9 @@ def run_deterministic_correlation(
         )
 
         if persist:
+            fresh_keys: List[str] = []
             for conc in concordances:
+                fresh_keys.append(conc["concordance_key"])
                 c.execute(
                     """
                     INSERT INTO jarvis_concordances (
@@ -1389,11 +1987,28 @@ def run_deterministic_correlation(
                         conc["expires_at"],
                     ),
                 )
-            # Nettoyage des concordances expirées à chaque cycle
+
+            # Purge des concordances actives obsolètes / remplacées dans la fenêtre + expirées
+            if fresh_keys:
+                ph = ",".join("?" for _ in fresh_keys)
+                c.execute(
+                    f"""
+                    DELETE FROM jarvis_concordances
+                    WHERE status = 'active'
+                      AND last_seen_at >= ?
+                      AND concordance_key NOT IN ({ph})
+                    """,
+                    [window_cutoff, *fresh_keys],
+                )
+            else:
+                c.execute(
+                    "DELETE FROM jarvis_concordances WHERE status = 'active' AND last_seen_at >= ?",
+                    (window_cutoff,),
+                )
+
             c.execute("DELETE FROM jarvis_concordances WHERE expires_at < ?", (now_iso,))
             c.commit()
 
-        # Enrichir chaque concordance avec ses champs persistés (`status`, `llm_analyzed`, etc.) si présents
         if persist and concordances:
             keys = [conc["concordance_key"] for conc in concordances]
             placeholders = ",".join("?" for _ in keys)
@@ -1412,7 +2027,11 @@ def run_deterministic_correlation(
                     conc["status"] = meta["status"]
                     conc["llm_analyzed"] = bool(meta["llm_analyzed"])
                     conc["llm_state_hash"] = meta["llm_state_hash"] or ""
-                    conc["ai_analysis"] = _safe_json_loads(meta["ai_analysis_json"], None) if meta["ai_analysis_json"] else None
+                    conc["ai_analysis"] = (
+                        _safe_json_loads(meta["ai_analysis_json"], None)
+                        if meta["ai_analysis_json"]
+                        else None
+                    )
                 else:
                     conc["status"] = "active"
                     conc["llm_analyzed"] = False
@@ -1425,13 +2044,16 @@ def run_deterministic_correlation(
                 conc.setdefault("llm_state_hash", "")
                 conc.setdefault("ai_analysis", None)
 
-        # Résumé par zone (toutes les 7 zones toujours présentes)
         zones_summary: List[Dict[str, Any]] = []
         for zid, zcfg in DJIBOUTI_THREAT_ZONES.items():
-            z_concs = [x for x in concordances if x["zone_id"] == zid and x.get("status", "active") != "dismissed"]
+            z_concs = [
+                x for x in concordances if x["zone_id"] == zid and x.get("status", "active") != "dismissed"
+            ]
             zones_summary.append({
                 "zone_id": zid,
                 "zone_label": zcfg["zone_label"],
+                "ring": zcfg["ring"],
+                "ring_label": zcfg["ring_label"],
                 "concordances_count": len(z_concs),
                 "critical_count": sum(1 for x in z_concs if x["severity"] == "critical"),
                 "max_score": max((x["threat_score"] for x in z_concs), default=0),

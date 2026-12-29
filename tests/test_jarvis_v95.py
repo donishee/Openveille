@@ -339,12 +339,58 @@ def test_jarvis_stage_a_multi_flux_djibouti_zero_token_and_dedup(client, isolate
     # L'événement diff_id est déjà représenté par l'article `engine='monitor'` dans la même minute
     assert f"diff:{seeded['diff_id']}" not in top_eth["source_refs"]
 
-    # Vérifier la vue globale GET /api/jarvis/overview (0 appel LLM)
+    # Vérifier la vue globale GET /api/jarvis/overview (0 appel LLM) — 8 zones en 3 cercles, Djibouti #1
     ov = client.get("/api/jarvis/overview?hours=24")
     assert ov.status_code == 200
     ov_data = ov.json()
-    assert len(ov_data["zones"]) == 7
+    assert len(ov_data["zones"]) == 8
+    assert ov_data["zones"][0]["zone_id"] == "djibouti_interieur"
+    assert ov_data["zones"][0]["ring"] == 1
     assert ov_data["budget"]["daily_calls"] == 0
+
+    # Vérifier que Djibouti National capte un signal douanier/sécurité intérieure et exclut les faux IOCs email/telegram + ransomware hors-Corne
+    with get_db_connection() as conn:
+        h1 = utc_offset_iso(hours=1)
+        for idx, (src, title) in enumerate([
+            ("The Maritime Executive", "La chaîne d'approvisionnement des Houthis contourne les contrôles douaniers à Djibouti"),
+            ("Sawt Al-Asima", "Djibouti : une porte d'entrée commerciale pour la contrebande de composants d'armes Houthis"),
+        ], start=1):
+            u = f"https://example.org/dj-customs-{idx}"
+            conn.execute(
+                """
+                INSERT INTO articles (
+                    guid_hash, canonical_url_hash, title, title_fr, summary, content_clean, content_fr,
+                    url, source_name, published_at, created_at, engine, translation_status
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'google', 'completed')
+                """,
+                (compute_url_hash(u), compute_url_hash(u), title, title, title, title, title, u, src, h1, h1),
+            )
+        # Faux IOC éditorial email + claim ransomware AE (hors Corne) -> ne doivent PAS polluer Cyber .dj
+        conn.execute(
+            """
+            INSERT INTO cyber_iocs (article_id, ioc_type, value_raw, value_defanged, context_snippet, source_name, confidence, first_seen_at)
+            VALUES (?, 'email', 'contact@press.org', 'contact[@]press[.]org', 'footer', 'Press', 'low', ?)
+            """,
+            (seeded["art_galafi_id"], h1),
+        )
+        conn.execute(
+            """
+            INSERT INTO cyber_surface_alerts (
+                brand_name, alert_type, indicator, indicator_defanged, severity, detail, status, detected_at
+            ) VALUES ('Ransomware (AE)', 'threat_claim', 'RL:lockbit5:uaecorp.ae', 'RL:lockbit5:uaecorp[.]ae', 'critical', 'UAE conglomerate', 'open', ?)
+            """,
+            (h1,),
+        )
+        conn.commit()
+
+    resp2 = client.post("/api/jarvis/correlate", json={"hours": 24, "allow_auto_llm": False})
+    assert resp2.status_code == 200
+    concs2 = resp2.json()["concordances"]
+    dj_concs = [c for c in concs2 if c["zone_id"] == "djibouti_interieur"]
+    assert dj_concs, "La menace douanière directe à Djibouti doit apparaître dans djibouti_interieur (Cercle 1)"
+    assert dj_concs[0]["ring"] == 1
+    assert dj_concs[0]["threat_score"] >= 75
+    assert all("uaecorp" not in c["title"].lower() for c in concs2)
 
 
 def test_jarvis_gating_threshold_auto_trigger_cache_and_anti_hallucination(client, isolated_env, monkeypatch):

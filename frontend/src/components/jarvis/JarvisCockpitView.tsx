@@ -48,65 +48,93 @@ const CANONICAL_ZONES: Array<{
   short_label: string;
   full_label: string;
   hint: string;
+  ring: 1 | 2 | 3;
 }> = [
   {
-    zone_id: "corridor_ethiopie",
-    short_label: "Éthiopie",
-    full_label: "Corridor Éthiopie",
-    hint: "Addis–Djibouti · Galafi · Guelileh · Afar",
-  },
-  {
-    zone_id: "frontiere_somalie_somaliland",
-    short_label: "Somalie",
-    full_label: "Frontière Somalie & Somaliland",
-    hint: "Loyada · Zeila · Berbera · Al-Shabaab",
-  },
-  {
-    zone_id: "frontiere_erythree",
-    short_label: "Érythrée",
-    full_label: "Frontière Érythrée",
-    hint: "Ras Doumeira · Assab · Obock",
-  },
-  {
-    zone_id: "maritime_mer_rouge_yemen",
-    short_label: "Mer Rouge",
-    full_label: "Mer Rouge & Bab el-Mandeb",
-    hint: "Golfe d'Aden · Houthis · Câbles sous-marins",
+    zone_id: "djibouti_interieur",
+    short_label: "Djibouti",
+    full_label: "Djibouti — Territoire National & Sécurité Intérieure",
+    hint: "Djibouti-Ville · Balbala · Douanes · Obock · Tadjourah · Dikhil · SOCMINT",
+    ring: 1,
   },
   {
     zone_id: "ports_bases_djibouti",
     short_label: "Ports & Bases",
-    full_label: "Ports & Bases Djibouti",
-    hint: "Doraleh · Damerjog · Camp Lemonnier · FAD",
+    full_label: "Ports, Infrastructures Vitales & Bases (Djibouti)",
+    hint: "Doraleh · Damerjog · Camp Lemonnier · BA 188 · Câbles · Énergie",
+    ring: 1,
   },
   {
     zone_id: "cyber_surface_dj",
     short_label: "Cyber .dj",
-    full_label: "Surface Cyber .dj & IOC",
-    hint: "Lookalike .dj · CVE KEV · Threat Feeds",
+    full_label: "Surface Cyber .dj & Infrastructures Critiques",
+    hint: "Lookalike .dj · CVE KEV · IOCs qualifiés",
+    ring: 1,
+  },
+  {
+    zone_id: "corridor_ethiopie",
+    short_label: "Éthiopie",
+    full_label: "Corridor Éthiopie (Galafi · Guelileh)",
+    hint: "Addis–Djibouti · Galafi · Guelileh · Afar",
+    ring: 2,
+  },
+  {
+    zone_id: "frontiere_somalie_somaliland",
+    short_label: "Somalie",
+    full_label: "Frontière Somalie & Somaliland (Loyada · Zeila)",
+    hint: "Loyada · Zeila · Awdal · Berbera · Al-Shabaab",
+    ring: 2,
+  },
+  {
+    zone_id: "frontiere_erythree",
+    short_label: "Érythrée",
+    full_label: "Frontière Érythrée (Ras Doumeira · Assab)",
+    hint: "Ras Doumeira · Assab · Obock nord",
+    ring: 2,
+  },
+  {
+    zone_id: "maritime_mer_rouge_yemen",
+    short_label: "Mer Rouge",
+    full_label: "Mer Rouge, Bab el-Mandeb & Yémen",
+    hint: "Bab el-Mandeb · Golfe d'Aden · Houthis · Câbles sous-marins",
+    ring: 3,
   },
   {
     zone_id: "terrorisme_trafics_desinfo",
     short_label: "Terrorisme",
-    full_label: "Terrorisme, Trafics & Désinfo",
-    hint: "Attentats · Contrebande · Drift FB / Médias",
+    full_label: "Terrorisme, Trafics & Désinformation",
+    hint: "Contrebande · Passeurs · Cellules · Désinformation",
+    ring: 3,
   },
 ];
 
 const ZONE_SHORT_BY_ID = new Map(CANONICAL_ZONES.map((z) => [z.zone_id, z.short_label]));
 const ZONE_FULL_BY_ID = new Map(CANONICAL_ZONES.map((z) => [z.zone_id, z.full_label]));
+const ZONE_RING_BY_ID = new Map(CANONICAL_ZONES.map((z) => [z.zone_id, z.ring]));
+
+const RING_BADGE_META: Record<number, { label: string; className: string }> = {
+  1: { label: "Djibouti", className: "border-[#4c90f0]/50 bg-[#162436] text-[#8abbff]" },
+  2: { label: "Frontière", className: "border-amber-600/45 bg-amber-950/35 text-amber-300" },
+  3: { label: "Périphérie", className: "border-[#383e47] bg-[#1e232a] text-slate-400" },
+};
 
 const QUICK_PROMPTS: Array<{ label: string; question: string; zoneId?: string }> = [
   {
+    label: "Situation Djibouti",
+    question:
+      "Quelles sont les menaces directes, signaux sécurité intérieure, douanes, ports ou SOCMINT concernant Djibouti sur les dernières 24h ?",
+    zoneId: "djibouti_interieur",
+  },
+  {
     label: "Galafi / Éthiopie",
     question:
-      "Quelle est la situation sur le corridor Galafi / Guelileh et les axes Éthiopie sur les dernières 24h ?",
+      "Quelle est la situation sur le corridor Galafi / Guelileh et les risques de débordement depuis l'Éthiopie ?",
     zoneId: "corridor_ethiopie",
   },
   {
-    label: "Mer Rouge & câbles",
+    label: "Mer Rouge & Bab el-Mandeb",
     question:
-      "Quels incidents maritimes, menaces Houthis ou risques câbles sous-marins en Mer Rouge et Bab el-Mandeb ?",
+      "Quels incidents maritimes, menaces Houthis ou risques câbles sous-marins menacent les approches de Djibouti ?",
     zoneId: "maritime_mer_rouge_yemen",
   },
   {
@@ -114,11 +142,6 @@ const QUICK_PROMPTS: Array<{ label: string; question: string; zoneId?: string }>
     question:
       "Quelles alertes critiques visent la surface .dj, les domaines institutionnels ou notre parc ?",
     zoneId: "cyber_surface_dj",
-  },
-  {
-    label: "Loyada / Somalie",
-    question: "Y a-t-il des signaux d'alerte près de Loyada, Zeila ou impliquant Al-Shabaab ?",
-    zoneId: "frontiere_somalie_somaliland",
   },
 ];
 
@@ -413,6 +436,7 @@ export function JarvisCockpitView() {
   const [activeTab, setActiveTab] = useState<JarvisTabId>("threats");
   const [hours, setHours] = useState<JarvisWindowHours>(24);
   const [selectedZone, setSelectedZone] = useState<string>("all");
+  const [ringFilter, setRingFilter] = useState<"all" | "1" | "2" | "3">("all");
   const [statusFilter, setStatusFilter] = useState<
     "active" | "all" | "acknowledged" | "dismissed"
   >("active");
@@ -592,9 +616,9 @@ export function JarvisCockpitView() {
     onError: (e: Error) => pushToast(e.message, "error"),
   });
 
-  // Merge canonical 7 zones with API metrics
+  // Merge canonical 8 zones (3 concentric rings) with API metrics
   const zones = useMemo<
-    Array<JarvisZoneSummary & { short_label: string; full_label: string; hint: string }>
+    Array<JarvisZoneSummary & { short_label: string; full_label: string; hint: string; ring: 1 | 2 | 3 }>
   >(() => {
     const apiMap = new Map<string, JarvisZoneSummary>();
     for (const z of overview?.zones ?? []) {
@@ -608,6 +632,8 @@ export function JarvisCockpitView() {
         short_label: cz.short_label,
         full_label: cz.full_label,
         hint: cz.hint,
+        ring: cz.ring,
+        ring_label: hit?.ring_label ?? RING_BADGE_META[cz.ring].label,
         concordances_count: hit?.concordances_count ?? 0,
         critical_count: hit?.critical_count ?? 0,
         high_count: hit?.high_count ?? 0,
@@ -618,19 +644,27 @@ export function JarvisCockpitView() {
     });
   }, [overview?.zones]);
 
-  // Filtered and sorted concordances
+  // Filtered and sorted concordances (score décroissant, puis Cercle 1 Djibouti prioritaire)
   const concordances = useMemo<JarvisConcordance[]>(() => {
     const raw = overview?.concordances ?? [];
     return raw
       .filter((c) => {
+        const cRing = c.ring ?? ZONE_RING_BY_ID.get(c.zone_id) ?? 3;
+        if (ringFilter !== "all" && String(cRing) !== ringFilter) return false;
         if (selectedZone !== "all" && c.zone_id !== selectedZone) return false;
         if (statusFilter !== "all" && c.status !== statusFilter) return false;
         if (c.threat_score < minScoreFilter) return false;
         return true;
       })
       .slice()
-      .sort((a, b) => b.threat_score - a.threat_score);
-  }, [overview?.concordances, selectedZone, statusFilter, minScoreFilter]);
+      .sort((a, b) => {
+        if (b.threat_score !== a.threat_score) return b.threat_score - a.threat_score;
+        const ra = a.ring ?? ZONE_RING_BY_ID.get(a.zone_id) ?? 3;
+        const rb = b.ring ?? ZONE_RING_BY_ID.get(b.zone_id) ?? 3;
+        if (ra !== rb) return ra - rb;
+        return (b.last_seen_at || "").localeCompare(a.last_seen_at || "");
+      });
+  }, [overview?.concordances, ringFilter, selectedZone, statusFilter, minScoreFilter]);
 
   // Keep a valid item selected for Master–Detail
   useEffect(() => {
@@ -861,10 +895,13 @@ export function JarvisCockpitView() {
             >
               <button
                 type="button"
-                aria-pressed={selectedZone === "all"}
-                onClick={() => setSelectedZone("all")}
+                aria-pressed={selectedZone === "all" && ringFilter === "all"}
+                onClick={() => {
+                  setSelectedZone("all");
+                  setRingFilter("all");
+                }}
                 className={`shrink-0 rounded-[4px] px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
-                  selectedZone === "all"
+                  selectedZone === "all" && ringFilter === "all"
                     ? "bg-[#252a31] text-white"
                     : "text-slate-400 hover:bg-[#1c2127] hover:text-slate-200"
                 }`}
@@ -872,7 +909,9 @@ export function JarvisCockpitView() {
                 Toutes
               </button>
 
-              {zones.map((z) => {
+              {zones.map((z, idx) => {
+                const prevRing = idx > 0 ? zones[idx - 1].ring : z.ring;
+                const showDivider = idx > 0 && prevRing !== z.ring;
                 const active = selectedZone === z.zone_id;
                 const dotClass =
                   z.critical_count > 0
@@ -881,34 +920,61 @@ export function JarvisCockpitView() {
                       ? "bg-[#ec9a3c]"
                       : null;
                 return (
-                  <button
-                    key={z.zone_id}
-                    type="button"
-                    aria-pressed={active}
-                    title={`${z.full_label} — ${z.hint}`}
-                    onClick={() => setSelectedZone(active ? "all" : z.zone_id)}
-                    className={`shrink-0 inline-flex items-center gap-1.5 rounded-[4px] px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
-                      active
-                        ? "bg-[#162436] text-[#8abbff] ring-1 ring-inset ring-[#4c90f0]/50"
-                        : "text-slate-400 hover:bg-[#1c2127] hover:text-slate-200"
-                    }`}
-                  >
-                    {dotClass && (
-                      <span className={`h-1.5 w-1.5 rounded-full ${dotClass}`} aria-hidden="true" />
+                  <Fragment key={z.zone_id}>
+                    {showDivider && (
+                      <span
+                        aria-hidden="true"
+                        className="h-3.5 w-px bg-[#2a3038] mx-0.5 shrink-0"
+                      />
                     )}
-                    <span>{z.short_label}</span>
-                    {z.concordances_count > 0 && (
-                      <span className="ov-mono text-[10px] text-slate-500">
-                        {z.concordances_count}
-                      </span>
-                    )}
-                  </button>
+                    <button
+                      type="button"
+                      aria-pressed={active}
+                      title={`${z.full_label} — ${z.hint}`}
+                      onClick={() => {
+                        setRingFilter("all");
+                        setSelectedZone(active ? "all" : z.zone_id);
+                      }}
+                      className={`shrink-0 inline-flex items-center gap-1.5 rounded-[4px] px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
+                        active
+                          ? "bg-[#162436] text-[#8abbff] ring-1 ring-inset ring-[#4c90f0]/50"
+                          : z.ring === 1
+                            ? "text-slate-200 hover:bg-[#1c2127] hover:text-white"
+                            : "text-slate-400 hover:bg-[#1c2127] hover:text-slate-200"
+                      }`}
+                    >
+                      {dotClass && (
+                        <span className={`h-1.5 w-1.5 rounded-full ${dotClass}`} aria-hidden="true" />
+                      )}
+                      <span>{z.short_label}</span>
+                      {z.concordances_count > 0 && (
+                        <span className="ov-mono text-[10px] text-slate-500">
+                          {z.concordances_count}
+                        </span>
+                      )}
+                    </button>
+                  </Fragment>
                 );
               })}
             </div>
 
-            {/* 2 sélecteurs discrets */}
+            {/* Sélecteurs discrets : Périmètre (3 cercles), Statut, Score */}
             <div className="flex items-center gap-2 shrink-0">
+              <select
+                aria-label="Filtrer par cercle Djibouti"
+                value={ringFilter}
+                onChange={(e) => {
+                  setSelectedZone("all");
+                  setRingFilter(e.target.value as "all" | "1" | "2" | "3");
+                }}
+                className="rounded-[4px] border border-[#2a3038] bg-[#161a20] px-2 py-1 text-xs text-slate-200 cursor-pointer"
+              >
+                <option value="all">3 cercles</option>
+                <option value="1">Djibouti seul</option>
+                <option value="2">Frontières</option>
+                <option value="3">Périphérie</option>
+              </select>
+
               <select
                 aria-label="Filtrer par statut"
                 value={statusFilter}
@@ -975,6 +1041,7 @@ export function JarvisCockpitView() {
                       analysisOverrides[conc.concordance_key]?.analysis ?? conc.ai_analysis
                     );
                     const zoneShort = ZONE_SHORT_BY_ID.get(conc.zone_id) || conc.zone_label;
+                    const cRing = conc.ring ?? ZONE_RING_BY_ID.get(conc.zone_id) ?? 3;
                     const sourcesCount =
                       conc.verified_sources?.length || conc.source_refs?.length || 0;
 
@@ -999,7 +1066,13 @@ export function JarvisCockpitView() {
                             <span className={`ov-mono font-semibold ${sev.scoreText}`}>
                               {conc.threat_score}
                             </span>
-                            <span className="text-slate-400 truncate">{zoneShort}</span>
+                            <span
+                              className={`truncate ${
+                                cRing === 1 ? "text-[#8abbff] font-medium" : "text-slate-400"
+                              }`}
+                            >
+                              {zoneShort}
+                            </span>
                             {hasAi && (
                               <Sparkles
                                 className="h-3 w-3 text-[#4c90f0] shrink-0"
@@ -1045,6 +1118,11 @@ export function JarvisCockpitView() {
                   const zoneFull =
                     ZONE_FULL_BY_ID.get(selectedConcordance.zone_id) ||
                     selectedConcordance.zone_label;
+                  const selectedRing =
+                    selectedConcordance.ring ??
+                    ZONE_RING_BY_ID.get(selectedConcordance.zone_id) ??
+                    3;
+                  const ringBadge = RING_BADGE_META[selectedRing] ?? RING_BADGE_META[3];
 
                   return (
                     <article className="max-w-3xl px-6 py-6 space-y-6">
@@ -1055,6 +1133,11 @@ export function JarvisCockpitView() {
                             className={`rounded-[3px] border px-2 py-0.5 ov-mono text-[11px] font-semibold ${sev.badge}`}
                           >
                             {sev.label} · {selectedConcordance.threat_score}
+                          </span>
+                          <span
+                            className={`rounded-[3px] border px-1.5 py-0.5 text-[11px] font-medium ${ringBadge.className}`}
+                          >
+                            {ringBadge.label}
                           </span>
                           <span className="text-slate-300 font-medium">{zoneFull}</span>
                           <span className="text-slate-500">·</span>

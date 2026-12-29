@@ -2207,6 +2207,8 @@ export interface JarvisSourceRef {
 export interface JarvisZoneSummary {
   zone_id: string;
   zone_label: string;
+  ring?: number;
+  ring_label?: string;
   concordances_count: number;
   critical_count: number;
   high_count?: number;
@@ -2227,6 +2229,8 @@ export interface JarvisConcordance {
   concordance_key: string;
   zone_id: string;
   zone_label: string;
+  ring?: number;
+  ring_label?: string;
   threat_type: string;
   severity: "critical" | "high" | "medium" | "low" | string;
   threat_score: number;

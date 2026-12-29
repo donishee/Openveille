@@ -809,6 +809,8 @@ class JarvisSourceRef(BaseModel):
 class JarvisZoneSummary(BaseModel):
     zone_id: str
     zone_label: str
+    ring: int = 1
+    ring_label: str = "Djibouti"
     concordances_count: int = 0
     critical_count: int = 0
     high_count: int = 0
@@ -821,6 +823,8 @@ class JarvisConcordanceItem(BaseModel):
     concordance_key: str
     zone_id: str
     zone_label: str
+    ring: int = 1
+    ring_label: str = "Djibouti"
     threat_type: str
     severity: str
     threat_score: int
