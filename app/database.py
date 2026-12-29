@@ -22,8 +22,23 @@ from app.core.security import normalize_nato_score, sanitize_hex_color
 
 logger = logging.getLogger("openveille.db")
 
-SCHEMA_VERSION = 17
+SCHEMA_VERSION = 18
 _AUDIT_LOG_LOCK = threading.Lock()
+
+DEFAULT_JARVIS_CONFIG: Dict[str, Any] = {
+    "monthly_budget_usd": 3.00,
+    "daily_soft_cap_usd": 0.12,
+    "daily_max_calls": 20,
+    "min_auto_cooldown_minutes": 30,
+    "auto_analyze_critical": True,
+    "auto_trigger_threshold": 75,
+    "proactive_briefings_enabled": True,
+    "midday_hour_eat": 11,
+    "evening_hour_eat": 18,
+    "price_per_1m_input_usd": 0.30,
+    "price_per_1m_output_usd": 0.90,
+    "max_prompt_chars": 9500,
+}
 
 # Aliases de rétrocompatibilité évalués au chargement (les fonctions lisent get_settings() à chaud)
 _initial_settings = get_settings()
@@ -1031,6 +1046,98 @@ def _create_base_schema(cursor: sqlite3.Cursor) -> None:
         );
     """)
 
+    # V9.5 (Mode Jarvis) : Concordances multi-sources, briefings proactifs, cache requêtes, ledger & rollups budget
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS jarvis_concordances (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            concordance_key TEXT NOT NULL UNIQUE,
+            zone_id TEXT NOT NULL,
+            zone_label TEXT NOT NULL,
+            threat_type TEXT NOT NULL,
+            severity TEXT NOT NULL,
+            threat_score INTEGER NOT NULL,
+            title TEXT NOT NULL,
+            summary_deterministic TEXT NOT NULL,
+            ai_analysis_json TEXT DEFAULT '',
+            source_refs_json TEXT NOT NULL DEFAULT '[]',
+            flux_types_json TEXT NOT NULL DEFAULT '[]',
+            entities_json TEXT NOT NULL DEFAULT '[]',
+            geo_points_json TEXT NOT NULL DEFAULT '[]',
+            state_hash TEXT NOT NULL,
+            llm_analyzed INTEGER DEFAULT 0,
+            llm_state_hash TEXT DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'active',
+            first_seen_at TEXT NOT NULL,
+            last_seen_at TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            expires_at TEXT NOT NULL
+        );
+    """)
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS jarvis_briefings (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            briefing_key TEXT NOT NULL UNIQUE,
+            slot TEXT NOT NULL,
+            briefing_date_eat TEXT NOT NULL,
+            window_hours INTEGER NOT NULL,
+            state_hash TEXT NOT NULL,
+            llm_used INTEGER DEFAULT 0,
+            provider TEXT DEFAULT '',
+            model TEXT DEFAULT '',
+            payload_json TEXT NOT NULL,
+            source_refs_json TEXT NOT NULL DEFAULT '[]',
+            created_at TEXT NOT NULL,
+            expires_at TEXT NOT NULL
+        );
+    """)
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS jarvis_query_cache (
+            query_hash TEXT PRIMARY KEY,
+            question_norm TEXT NOT NULL,
+            zone_filter TEXT DEFAULT '',
+            state_hash TEXT NOT NULL,
+            llm_used INTEGER DEFAULT 0,
+            payload_json TEXT NOT NULL,
+            source_refs_json TEXT NOT NULL DEFAULT '[]',
+            created_at TEXT NOT NULL,
+            expires_at TEXT NOT NULL
+        );
+    """)
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS jarvis_llm_ledger (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            call_type TEXT NOT NULL,
+            cache_key TEXT DEFAULT '',
+            provider TEXT NOT NULL,
+            model TEXT DEFAULT '',
+            input_tokens INTEGER DEFAULT 0,
+            output_tokens INTEGER DEFAULT 0,
+            est_cost_usd REAL DEFAULT 0.0,
+            is_auto INTEGER DEFAULT 0,
+            status TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            expires_at TEXT NOT NULL
+        );
+    """)
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS jarvis_budget_rollups (
+            period_month TEXT NOT NULL,
+            period_date TEXT NOT NULL,
+            purged_calls INTEGER DEFAULT 0,
+            purged_auto_calls INTEGER DEFAULT 0,
+            purged_input_tokens INTEGER DEFAULT 0,
+            purged_output_tokens INTEGER DEFAULT 0,
+            purged_cost_usd REAL DEFAULT 0.0,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (period_month, period_date)
+        );
+    """)
+
 
 def _ensure_columns_for_legacy_dbs(cursor: sqlite3.Cursor) -> None:
     """Ajoute les colonnes introduites au fil des versions V1..V6 si la base est pré-existante."""
@@ -1246,6 +1353,12 @@ def _ensure_indexes(cursor: sqlite3.Cursor) -> None:
         "CREATE INDEX IF NOT EXISTS idx_fb_snaps_page_cap ON facebook_page_snapshots(page_id, captured_at DESC);",
         "CREATE INDEX IF NOT EXISTS idx_ai_module_cache_mod_exp ON ai_module_cache(module_name, expires_at);",
         "CREATE INDEX IF NOT EXISTS idx_ai_module_cache_art ON ai_module_cache(article_id);",
+        "CREATE INDEX IF NOT EXISTS idx_jarvis_concordances_zone_score ON jarvis_concordances(zone_id, threat_score DESC);",
+        "CREATE INDEX IF NOT EXISTS idx_jarvis_concordances_last_seen ON jarvis_concordances(last_seen_at);",
+        "CREATE INDEX IF NOT EXISTS idx_jarvis_concordances_expires ON jarvis_concordances(expires_at);",
+        "CREATE INDEX IF NOT EXISTS idx_jarvis_concordances_status ON jarvis_concordances(status);",
+        "CREATE INDEX IF NOT EXISTS idx_jarvis_briefings_date_slot ON jarvis_briefings(briefing_date_eat, slot);",
+        "CREATE INDEX IF NOT EXISTS idx_jarvis_ledger_created ON jarvis_llm_ledger(created_at);",
     ]
     for ddl in indexes:
         cursor.execute(ddl)
@@ -1507,6 +1620,101 @@ def _run_versioned_migrations(cursor: sqlite3.Cursor) -> None:
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_ai_module_cache_mod_exp ON ai_module_cache(module_name, expires_at);")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_ai_module_cache_art ON ai_module_cache(article_id);")
 
+    # Migration 18 (V9.5 Mode Jarvis) : Création des 5 tables Jarvis + index + seed config
+    if current_version < 18:
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS jarvis_concordances (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                concordance_key TEXT NOT NULL UNIQUE,
+                zone_id TEXT NOT NULL,
+                zone_label TEXT NOT NULL,
+                threat_type TEXT NOT NULL,
+                severity TEXT NOT NULL,
+                threat_score INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                summary_deterministic TEXT NOT NULL,
+                ai_analysis_json TEXT DEFAULT '',
+                source_refs_json TEXT NOT NULL DEFAULT '[]',
+                flux_types_json TEXT NOT NULL DEFAULT '[]',
+                entities_json TEXT NOT NULL DEFAULT '[]',
+                geo_points_json TEXT NOT NULL DEFAULT '[]',
+                state_hash TEXT NOT NULL,
+                llm_analyzed INTEGER DEFAULT 0,
+                llm_state_hash TEXT DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'active',
+                first_seen_at TEXT NOT NULL,
+                last_seen_at TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL
+            );
+        """)
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS jarvis_briefings (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                briefing_key TEXT NOT NULL UNIQUE,
+                slot TEXT NOT NULL,
+                briefing_date_eat TEXT NOT NULL,
+                window_hours INTEGER NOT NULL,
+                state_hash TEXT NOT NULL,
+                llm_used INTEGER DEFAULT 0,
+                provider TEXT DEFAULT '',
+                model TEXT DEFAULT '',
+                payload_json TEXT NOT NULL,
+                source_refs_json TEXT NOT NULL DEFAULT '[]',
+                created_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL
+            );
+        """)
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS jarvis_query_cache (
+                query_hash TEXT PRIMARY KEY,
+                question_norm TEXT NOT NULL,
+                zone_filter TEXT DEFAULT '',
+                state_hash TEXT NOT NULL,
+                llm_used INTEGER DEFAULT 0,
+                payload_json TEXT NOT NULL,
+                source_refs_json TEXT NOT NULL DEFAULT '[]',
+                created_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL
+            );
+        """)
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS jarvis_llm_ledger (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                call_type TEXT NOT NULL,
+                cache_key TEXT DEFAULT '',
+                provider TEXT NOT NULL,
+                model TEXT DEFAULT '',
+                input_tokens INTEGER DEFAULT 0,
+                output_tokens INTEGER DEFAULT 0,
+                est_cost_usd REAL DEFAULT 0.0,
+                is_auto INTEGER DEFAULT 0,
+                status TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL
+            );
+        """)
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS jarvis_budget_rollups (
+                period_month TEXT NOT NULL,
+                period_date TEXT NOT NULL,
+                purged_calls INTEGER DEFAULT 0,
+                purged_auto_calls INTEGER DEFAULT 0,
+                purged_input_tokens INTEGER DEFAULT 0,
+                purged_output_tokens INTEGER DEFAULT 0,
+                purged_cost_usd REAL DEFAULT 0.0,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (period_month, period_date)
+            );
+        """)
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_jarvis_concordances_zone_score ON jarvis_concordances(zone_id, threat_score DESC);")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_jarvis_concordances_last_seen ON jarvis_concordances(last_seen_at);")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_jarvis_concordances_expires ON jarvis_concordances(expires_at);")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_jarvis_concordances_status ON jarvis_concordances(status);")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_jarvis_briefings_date_slot ON jarvis_briefings(briefing_date_eat, slot);")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_jarvis_ledger_created ON jarvis_llm_ledger(created_at);")
+
     cursor.execute(f"PRAGMA user_version = {SCHEMA_VERSION};")
 
 
@@ -1718,6 +1926,15 @@ def _seed_defaults(cursor: sqlite3.Cursor) -> None:
             """,
             (b_name, kw, json.dumps(doms, ensure_ascii=False), cat),
         )
+
+    # V9.5 (Mode Jarvis) : Configuration par défaut si absente (sans écraser l'existant)
+    cursor.execute(
+        """
+        INSERT OR IGNORE INTO app_settings (key, value_json, updated_at)
+        VALUES ('jarvis_config', ?, ?)
+        """,
+        (json.dumps(DEFAULT_JARVIS_CONFIG, ensure_ascii=False), utc_now_iso()),
+    )
 
 
 def _repair_outdated_catalog_sources(cursor: sqlite3.Cursor) -> None:
@@ -1948,9 +2165,10 @@ def purge_old_articles(hours: Optional[int] = None, qualified_days: Optional[int
             cursor.execute("DELETE FROM media_fingerprints WHERE created_at < ?", (utc_offset_iso(days=180),))
 
         # Nettoyage inconditionnel du cache IA 48h et des entrées r3_compare orphelines (même si to_delete est vide)
+        now_iso = utc_now_iso()
         cursor.execute(
             "DELETE FROM ai_module_cache WHERE expires_at < ? OR created_at < ?",
-            (utc_now_iso(), raw_cutoff),
+            (now_iso, raw_cutoff),
         )
         cursor.execute(
             """
@@ -1959,6 +2177,58 @@ def purge_old_articles(hours: Optional[int] = None, qualified_days: Optional[int
               AND cluster_key IS NOT NULL
               AND cluster_key NOT IN (SELECT cluster_key FROM event_clusters)
             """
+        )
+
+        # Nettoyage inconditionnel Jarvis 48h + consolidation numérique budget dans jarvis_budget_rollups
+        cursor.execute(
+            """
+            INSERT INTO jarvis_budget_rollups (
+                period_month, period_date, purged_calls, purged_auto_calls,
+                purged_input_tokens, purged_output_tokens, purged_cost_usd, updated_at
+            )
+            SELECT
+                substr(created_at, 1, 7) AS period_month,
+                substr(created_at, 1, 10) AS period_date,
+                COUNT(*) AS purged_calls,
+                COALESCE(SUM(CASE WHEN is_auto = 1 THEN 1 ELSE 0 END), 0) AS purged_auto_calls,
+                COALESCE(SUM(COALESCE(input_tokens, 0)), 0) AS purged_input_tokens,
+                COALESCE(SUM(COALESCE(output_tokens, 0)), 0) AS purged_output_tokens,
+                COALESCE(SUM(COALESCE(est_cost_usd, 0.0)), 0.0) AS purged_cost_usd,
+                ?
+            FROM jarvis_llm_ledger
+            WHERE (expires_at < ? OR created_at < ?)
+              AND length(created_at) >= 10
+            GROUP BY substr(created_at, 1, 7), substr(created_at, 1, 10)
+            ON CONFLICT(period_month, period_date) DO UPDATE SET
+                purged_calls = jarvis_budget_rollups.purged_calls + excluded.purged_calls,
+                purged_auto_calls = jarvis_budget_rollups.purged_auto_calls + excluded.purged_auto_calls,
+                purged_input_tokens = jarvis_budget_rollups.purged_input_tokens + excluded.purged_input_tokens,
+                purged_output_tokens = jarvis_budget_rollups.purged_output_tokens + excluded.purged_output_tokens,
+                purged_cost_usd = jarvis_budget_rollups.purged_cost_usd + excluded.purged_cost_usd,
+                updated_at = excluded.updated_at
+            """,
+            (now_iso, now_iso, raw_cutoff),
+        )
+        cursor.execute(
+            "DELETE FROM jarvis_llm_ledger WHERE expires_at < ? OR created_at < ?",
+            (now_iso, raw_cutoff),
+        )
+        cursor.execute(
+            "DELETE FROM jarvis_concordances WHERE expires_at < ? OR last_seen_at < ?",
+            (now_iso, raw_cutoff),
+        )
+        cursor.execute(
+            "DELETE FROM jarvis_briefings WHERE expires_at < ? OR created_at < ?",
+            (now_iso, raw_cutoff),
+        )
+        cursor.execute(
+            "DELETE FROM jarvis_query_cache WHERE expires_at < ? OR created_at < ?",
+            (now_iso, raw_cutoff),
+        )
+        rollup_cutoff_date = utc_offset_iso(days=90)[:10]
+        cursor.execute(
+            "DELETE FROM jarvis_budget_rollups WHERE period_date < ?",
+            (rollup_cutoff_date,),
         )
         conn.commit()
 

@@ -44,6 +44,7 @@ from app.routers import (
     bulletin,
     cyber,
     intelligence,
+    jarvis,
     keywords_theaters,
     media_verify,
     osint_v8,
@@ -61,6 +62,7 @@ from app.services.facebook_monitor import poll_all_facebook_pages
 from app.services.geo_engine import backfill_geolocations
 from app.services.sanctions_osint import ensure_baseline_sanctions_sync
 from app.services.image_forensics import fingerprint_recent_media_batch
+from app.services.jarvis_scheduler import run_jarvis_background_cycle
 from app.services.notifier import broadcast_bulletin_digest
 from app.services.page_monitor import run_all_page_monitors
 from app.services.sitrep_scheduler import scheduled_morning_sitrep_check
@@ -259,6 +261,9 @@ async def lifespan(app: FastAPI):
             replace_existing=True,
             **job_defaults,
         )
+        async def _job_jarvis_cycle() -> None:
+            await run_jarvis_background_cycle()
+
         scheduler.add_job(
             poll_all_facebook_pages,
             "interval",
@@ -267,8 +272,16 @@ async def lifespan(app: FastAPI):
             replace_existing=True,
             **job_defaults,
         )
+        scheduler.add_job(
+            _job_jarvis_cycle,
+            "interval",
+            minutes=25,
+            id="jarvis_cycle_job",
+            replace_existing=True,
+            **job_defaults,
+        )
         scheduler.start()
-        logger.info("Ordonnanceur APScheduler OpenVeille V9.5 démarré (14 tâches async vérifiées).")
+        logger.info("Ordonnanceur APScheduler OpenVeille V9.5 démarré (15 tâches async vérifiées).")
         _track_task(asyncio.to_thread(backfill_geolocations, 1500))
 
         # Amorçage initial uniquement si la base est vide
@@ -326,6 +339,7 @@ def create_app() -> FastAPI:
     application.include_router(osint_v8.router)
     application.include_router(media_verify.router)
     application.include_router(socmint.router)
+    application.include_router(jarvis.router)
 
     # 4. Montage médias locaux sanctuarisés
     os.makedirs(settings.media_dir, exist_ok=True)

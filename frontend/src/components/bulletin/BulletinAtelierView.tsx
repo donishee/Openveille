@@ -159,18 +159,15 @@ export function BulletinAtelierView() {
   // Lecture passive du cache R4 Top 10 (0 appel IA automatique)
   useEffect(() => {
     if (tab !== "atelier") return;
-    const seq = ++top10ReqSeqRef.current;
     const cacheKey = `r4_top10:${top10Hours}h:${normalizeEditionKey(edition)}`;
-    setTop10Error(null);
     let cancelled = false;
     api
       .getAiModuleCache<BulletinTop10Response>("r4_top10", cacheKey)
       .then((res) => {
-        if (cancelled || top10ReqSeqRef.current !== seq) return;
+        if (cancelled) return;
         if (res.cached && res.data) {
           setTop10Data(res.data);
-        } else {
-          setTop10Data(null);
+          setTop10Error(null);
         }
       })
       .catch(() => {

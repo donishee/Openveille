@@ -1,4 +1,3 @@
-import { useState } from "react";
 import {
   Check,
   Download,
@@ -13,6 +12,7 @@ import {
 } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../../api/client";
+import { useState } from "react";
 import { useDeskStore } from "../../stores/useDeskStore";
 import type { SourceItem } from "../../types/api";
 import { SOURCE_GRADE_OPTIONS } from "../../utils/safe";
@@ -22,7 +22,8 @@ import { SourcesHealthPanel } from "./SourcesHealthPanel";
 import { PageMonitorsPanel, YouTubePanel } from "./YouTubeAndMonitorsPanels";
 
 export function SourcesManagerView() {
-  const [tab, setTab] = useState<"health" | "list" | "discover" | "webfeed" | "youtube" | "audio" | "monitors" | "catalog" | "opml">("health");
+  const tab = useDeskStore((s) => s.activeSourcesTab);
+  const setTab = useDeskStore((s) => s.setActiveSourcesTab);
 
   // Auto-discovery RSS
   const [discUrl, setDiscUrl] = useState("");

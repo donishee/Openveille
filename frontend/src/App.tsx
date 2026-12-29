@@ -8,6 +8,7 @@ import { FeedStream } from "./components/desk/FeedStream";
 import { ReaderPane } from "./components/desk/ReaderPane";
 import { EntitiesView } from "./components/entities/EntitiesView";
 import { EntityDossierModal } from "./components/entities/EntityDossierModal";
+import { JarvisCockpitView } from "./components/jarvis/JarvisCockpitView";
 import { AppRail } from "./components/layout/AppRail";
 import { Sidebar } from "./components/layout/Sidebar";
 import { StatusFooter } from "./components/layout/StatusFooter";
@@ -92,7 +93,7 @@ function OpenVeilleShell() {
     const rawSection = params.get("section");
     if (
       rawSection &&
-      ["desk", "map", "cases", "cyber", "sitrep", "entities", "bulletin", "sources", "rules", "ai"].includes(rawSection)
+      ["desk", "jarvis", "map", "cases", "cyber", "sitrep", "entities", "bulletin", "sources", "rules", "ai"].includes(rawSection)
     ) {
       setActiveSection(rawSection as typeof activeSection);
     }
@@ -133,6 +134,7 @@ function OpenVeilleShell() {
           </div>
         ) : (
           <div className="flex-1 flex min-h-0 overflow-hidden">
+            {activeSection === "jarvis" && <JarvisCockpitView />}
             {activeSection === "map" && <GeoMapView />}
             {activeSection === "cases" && <CasesView />}
             {activeSection === "cyber" && <CyberCtiView />}

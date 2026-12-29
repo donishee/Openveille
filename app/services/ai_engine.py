@@ -15,8 +15,9 @@ Fournit 3 tâches analytiques structurées SDAT :
 import asyncio
 import json
 import logging
+import math
 import re
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional, Tuple
 
 import httpx
 from pydantic import BaseModel, Field, ValidationError
@@ -144,13 +145,19 @@ def update_ai_config(patch: Dict[str, Any]) -> Dict[str, Any]:
     return get_effective_ai_config(mask_secrets=True)
 
 
-async def _call_ollama_json(
+def _estimate_tokens(chars: int) -> int:
+    if chars <= 0:
+        return 0
+    return int(math.ceil(chars / 3.8))
+
+
+async def _call_ollama_json_with_usage(
     cfg: Dict[str, Any],
     system_prompt: str,
     user_prompt: str,
     schema_cls: type[BaseModel],
     timeout_seconds: Optional[float] = None,
-) -> BaseModel:
+) -> Tuple[BaseModel, Dict[str, Any]]:
     base_url = (cfg["ollama_base_url"] or "http://127.0.0.1:11434").rstrip("/")
     model = cfg["ollama_model"] or "mistral:7b-instruct"
     payload = {
@@ -169,15 +176,39 @@ async def _call_ollama_json(
         resp.raise_for_status()
         data = resp.json()
         raw_text = data.get("message", {}).get("content", "").strip()
-        return _validate_structured_json(raw_text, schema_cls)
+        parsed = _validate_structured_json(raw_text, schema_cls)
+
+        in_tok = data.get("prompt_eval_count")
+        out_tok = data.get("eval_count")
+        input_tokens = int(in_tok) if isinstance(in_tok, (int, float)) and in_tok > 0 else _estimate_tokens(len(system_prompt) + len(user_prompt))
+        output_tokens = int(out_tok) if isinstance(out_tok, (int, float)) and out_tok > 0 else _estimate_tokens(len(raw_text))
+        usage_meta = {
+            "provider": "ollama",
+            "model": model,
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+            "repair_attempts": 0,
+        }
+        return parsed, usage_meta
 
 
-def _call_gemini_json_sync(
+async def _call_ollama_json(
     cfg: Dict[str, Any],
     system_prompt: str,
     user_prompt: str,
     schema_cls: type[BaseModel],
+    timeout_seconds: Optional[float] = None,
 ) -> BaseModel:
+    parsed, _ = await _call_ollama_json_with_usage(cfg, system_prompt, user_prompt, schema_cls, timeout_seconds=timeout_seconds)
+    return parsed
+
+
+def _call_gemini_json_sync_with_usage(
+    cfg: Dict[str, Any],
+    system_prompt: str,
+    user_prompt: str,
+    schema_cls: type[BaseModel],
+) -> Tuple[BaseModel, Dict[str, Any]]:
     from google import genai
 
     api_key = cfg.get("gemini_api_key")
@@ -199,7 +230,38 @@ def _call_gemini_json_sync(
     )
     if not interaction.output_text:
         raise ValueError("Réponse vide renvoyée par Gemini API.")
-    return schema_cls.model_validate_json(interaction.output_text)
+    parsed = schema_cls.model_validate_json(interaction.output_text)
+
+    usage_obj = getattr(interaction, "usage", None) or getattr(interaction, "usage_metadata", None)
+    in_tok = None
+    out_tok = None
+    if isinstance(usage_obj, dict):
+        in_tok = usage_obj.get("total_input_tokens") or usage_obj.get("input_tokens") or usage_obj.get("prompt_token_count")
+        out_tok = usage_obj.get("total_output_tokens") or usage_obj.get("output_tokens") or usage_obj.get("candidates_token_count")
+    elif usage_obj is not None:
+        in_tok = getattr(usage_obj, "total_input_tokens", None) or getattr(usage_obj, "input_tokens", None) or getattr(usage_obj, "prompt_token_count", None)
+        out_tok = getattr(usage_obj, "total_output_tokens", None) or getattr(usage_obj, "output_tokens", None) or getattr(usage_obj, "candidates_token_count", None)
+
+    input_tokens = int(in_tok) if isinstance(in_tok, (int, float)) and in_tok > 0 else _estimate_tokens(len(system_prompt) + len(user_prompt))
+    output_tokens = int(out_tok) if isinstance(out_tok, (int, float)) and out_tok > 0 else _estimate_tokens(len(interaction.output_text))
+    usage_meta = {
+        "provider": "gemini",
+        "model": model,
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "repair_attempts": 0,
+    }
+    return parsed, usage_meta
+
+
+def _call_gemini_json_sync(
+    cfg: Dict[str, Any],
+    system_prompt: str,
+    user_prompt: str,
+    schema_cls: type[BaseModel],
+) -> BaseModel:
+    parsed, _ = _call_gemini_json_sync_with_usage(cfg, system_prompt, user_prompt, schema_cls)
+    return parsed
 
 
 def _normalize_openai_base_url(raw_url: str) -> str:
@@ -341,13 +403,13 @@ def _validate_structured_json(raw_text: str, schema_cls: type[BaseModel]) -> Bas
     return schema_cls.model_validate(parsed)
 
 
-async def _call_openai_compat_json(
+async def _call_openai_compat_json_with_usage(
     cfg: Dict[str, Any],
     system_prompt: str,
     user_prompt: str,
     schema_cls: type[BaseModel],
     timeout_seconds: Optional[float] = None,
-) -> BaseModel:
+) -> Tuple[BaseModel, Dict[str, Any]]:
     base_url = _normalize_openai_base_url(cfg.get("openai_compat_base_url") or "")
     model = (cfg.get("openai_compat_model") or "").strip()
     api_key = (cfg.get("openai_compat_api_key") or "").strip()
@@ -380,7 +442,7 @@ async def _call_openai_compat_json(
     if (settings.outbound_http_proxy or "").strip():
         client_kwargs["proxy"] = settings.outbound_http_proxy.strip()
 
-    async def _post_chat(client: httpx.AsyncClient, msgs: List[Dict[str, str]]) -> str:
+    async def _post_chat(client: httpx.AsyncClient, msgs: List[Dict[str, str]]) -> Tuple[str, int, int]:
         payload: Dict[str, Any] = {
             "model": model,
             "temperature": 0.2,
@@ -417,12 +479,32 @@ async def _call_openai_compat_json(
             content = "".join(
                 part.get("text", "") if isinstance(part, dict) else str(part) for part in content
             )
-        return str(content)
+        content_str = str(content)
+
+        usage = data.get("usage") if isinstance(data, dict) else None
+        prompt_chars = sum(len(str(m.get("content", ""))) for m in msgs)
+        raw_pt = usage.get("prompt_tokens") if isinstance(usage, dict) else None
+        raw_ct = usage.get("completion_tokens") if isinstance(usage, dict) else None
+        if raw_pt is None and isinstance(usage, dict):
+            raw_pt = usage.get("input_tokens")
+        if raw_ct is None and isinstance(usage, dict):
+            raw_ct = usage.get("output_tokens")
+
+        pt = int(raw_pt) if isinstance(raw_pt, (int, float)) and raw_pt > 0 else _estimate_tokens(prompt_chars)
+        ct = int(raw_ct) if isinstance(raw_ct, (int, float)) and raw_ct > 0 else _estimate_tokens(len(content_str))
+        return content_str, pt, ct
 
     async with httpx.AsyncClient(**client_kwargs) as client:
-        raw_content = await _post_chat(client, messages)
+        raw_content, pt1, ct1 = await _post_chat(client, messages)
         try:
-            return _validate_structured_json(raw_content, schema_cls)
+            parsed = _validate_structured_json(raw_content, schema_cls)
+            return parsed, {
+                "provider": "openai_compat",
+                "model": model,
+                "input_tokens": pt1,
+                "output_tokens": ct1,
+                "repair_attempts": 0,
+            }
         except (ValidationError, json.JSONDecodeError, ValueError) as first_err:
             # 1 tentative d'auto-réparation ciblée si le modèle a renvoyé un schéma ou un JSON mal formé
             logger.warning(f"Auto-réparation JSON OpenAI-compat ({model}) après 1re tentative invalide: {first_err}")
@@ -437,8 +519,54 @@ async def _call_openai_compat_json(
                     ),
                 },
             ]
-            repaired_content = await _post_chat(client, repair_messages)
-            return _validate_structured_json(repaired_content, schema_cls)
+            repaired_content, pt2, ct2 = await _post_chat(client, repair_messages)
+            parsed = _validate_structured_json(repaired_content, schema_cls)
+            return parsed, {
+                "provider": "openai_compat",
+                "model": model,
+                "input_tokens": pt1 + pt2,
+                "output_tokens": ct1 + ct2,
+                "repair_attempts": 1,
+            }
+
+
+async def _call_openai_compat_json(
+    cfg: Dict[str, Any],
+    system_prompt: str,
+    user_prompt: str,
+    schema_cls: type[BaseModel],
+    timeout_seconds: Optional[float] = None,
+) -> BaseModel:
+    parsed, _ = await _call_openai_compat_json_with_usage(
+        cfg, system_prompt, user_prompt, schema_cls, timeout_seconds=timeout_seconds
+    )
+    return parsed
+
+
+async def run_structured_ai_with_usage(
+    system_prompt: str,
+    user_prompt: str,
+    schema_cls: type[BaseModel],
+    timeout_seconds: Optional[float] = None,
+) -> Tuple[BaseModel, Dict[str, Any]]:
+    """Point d'entrée structuré retournant (modèle_validé, usage_meta) pour comptabilité tokens."""
+    cfg = get_effective_ai_config(mask_secrets=False)
+    provider = cfg["provider"]
+
+    if provider == "disabled":
+        if cfg.get("blocked_by_sovereign_mode"):
+            raise RuntimeError(
+                "API IA externe bloquée par le Mode Souverain Strict (Cyber → OPSEC). Utilisez Ollama local ou désactivez ce verrou."
+            )
+        raise RuntimeError("Le moteur IA est actuellement désactivé. Activez Ollama (local) ou une API dans Moteur IA.")
+    if provider == "ollama":
+        return await _call_ollama_json_with_usage(cfg, system_prompt, user_prompt, schema_cls, timeout_seconds=timeout_seconds)
+    if provider == "gemini":
+        return await asyncio.to_thread(_call_gemini_json_sync_with_usage, cfg, system_prompt, user_prompt, schema_cls)
+    if provider == "openai_compat":
+        return await _call_openai_compat_json_with_usage(cfg, system_prompt, user_prompt, schema_cls, timeout_seconds=timeout_seconds)
+
+    raise ValueError(f"Fournisseur IA inconnu : {provider}")
 
 
 async def run_structured_ai(

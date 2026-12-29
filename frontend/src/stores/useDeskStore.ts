@@ -1,7 +1,8 @@
 import { create } from "zustand";
 
-export type AppSection = "desk" | "map" | "cases" | "cyber" | "sitrep" | "entities" | "bulletin" | "sources" | "rules" | "ai";
+export type AppSection = "desk" | "jarvis" | "map" | "cases" | "cyber" | "sitrep" | "entities" | "bulletin" | "sources" | "rules" | "ai";
 export type CyberTab = "verify" | "socmint" | "videos" | "pivot" | "sanctions" | "radar" | "iocs" | "surface" | "evidence" | "opsec";
+export type SourcesTab = "health" | "list" | "discover" | "webfeed" | "youtube" | "audio" | "monitors" | "catalog" | "opml";
 export type LayoutMode = "cards" | "magazine" | "list";
 export type DensityMode = "comfortable" | "compact";
 export type AnalystRole = "analyst" | "chief";
@@ -97,6 +98,7 @@ const DEFAULT_FILTERS: DeskFilters = {
 interface DeskState {
   activeSection: AppSection;
   activeCyberTab: CyberTab;
+  activeSourcesTab: SourcesTab;
   filters: DeskFilters;
   layout: LayoutMode;
   density: DensityMode;
@@ -122,6 +124,7 @@ interface DeskState {
 
   setActiveSection: (section: AppSection) => void;
   setActiveCyberTab: (tab: CyberTab) => void;
+  setActiveSourcesTab: (tab: SourcesTab) => void;
   setFilter: <K extends keyof DeskFilters>(key: K, value: DeskFilters[K]) => void;
   patchFilters: (patch: Partial<DeskFilters>) => void;
   resetAllFilters: (keepPeriod?: boolean) => void;
@@ -147,6 +150,7 @@ interface DeskState {
 export const useDeskStore = create<DeskState>((set) => ({
   activeSection: "desk",
   activeCyberTab: "verify",
+  activeSourcesTab: "health",
   filters: { ...DEFAULT_FILTERS },
   layout: "cards",
   density: INITIAL_DENSITY,
@@ -197,6 +201,7 @@ export const useDeskStore = create<DeskState>((set) => ({
 
   setActiveSection: (activeSection) => set({ activeSection }),
   setActiveCyberTab: (activeCyberTab) => set({ activeCyberTab }),
+  setActiveSourcesTab: (activeSourcesTab) => set({ activeSourcesTab }),
 
   setFilter: (key, value) =>
     set((state) => ({

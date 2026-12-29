@@ -728,3 +728,287 @@ class AiSemanticGraphResponse(SemanticGraphSchema):
     extra_nodes: List[Dict[str, Any]] = Field(default_factory=list)
     cached: bool
     cached_at: str
+
+
+# -------------------------------------------------------------
+# SCHÉMAS V9.5 — COPILOTE OPÉRATIONNEL PROACTIF « MODE JARVIS »
+# -------------------------------------------------------------
+
+# --- Schémas LLM plats (compatibles DeepSeek / Mammouth.ai) ---
+
+class JarvisConcordanceAiSchema(BaseModel):
+    threat_assessment: str = Field(
+        description="Évaluation factuelle et concise de la menace en français citant les sources [type:ID]."
+    )
+    zone_impact: str = Field(
+        description="Impact opérationnel sur la zone Djibouti / corridor frontalier / mer Rouge avec citations [type:ID]."
+    )
+    cross_flux_synthesis: str = Field(
+        description="Synthèse du recoupement multi-flux (Presse/RSS, SOCMINT FB, Cyber/IOC, Diff Page) citant [type:ID]."
+    )
+    recommended_actions: List[str] = Field(
+        default_factory=list,
+        description="2 à 5 actions opérationnelles SDAT concrètes et sourcées.",
+    )
+    cited_refs: List[str] = Field(
+        default_factory=list,
+        description="Liste des références canoniques exactes utilisées (ex: article:12, fb_post:4, ioc:8, surface:3).",
+    )
+
+
+class JarvisBriefingAiSchema(BaseModel):
+    headline: str = Field(
+        description="Titre exécutif synthétique du briefing SDAT en français."
+    )
+    executive_brief: str = Field(
+        description="Synthèse opérationnelle structurée des menaces et corridors prioritaires citant [type:ID]."
+    )
+    priority_zones: List[str] = Field(
+        default_factory=list,
+        description="Zones ou corridors Djibouti prioritaires sur la fenêtre.",
+    )
+    watchpoints_next_12h: List[str] = Field(
+        default_factory=list,
+        description="Points de vigilance pour les prochaines 12 heures citant [type:ID].",
+    )
+    cited_refs: List[str] = Field(
+        default_factory=list,
+        description="Références canoniques exactes citées (ex: article:12, surface:3).",
+    )
+
+
+class JarvisQueryAiSchema(BaseModel):
+    answer: str = Field(
+        description="Réponse directe, factuelle et structurée en français à la question de l'analyste citant [type:ID]."
+    )
+    key_findings: List[str] = Field(
+        default_factory=list,
+        description="3 à 6 constatations factuelles clés appuyées sur [type:ID].",
+    )
+    confidence_note: str = Field(
+        description="Note courte de confiance et de couverture des flux disponibles."
+    )
+    cited_refs: List[str] = Field(
+        default_factory=list,
+        description="Références canoniques exactes citées (ex: article:12, fb_event:2, ioc:5).",
+    )
+
+
+# --- Modèles API / Contrats FastAPI Jarvis ---
+
+class JarvisSourceRef(BaseModel):
+    ref_id: str
+    source_type: str
+    source_id: int
+    title: str
+    source_name: str
+    published_at: str = ""
+    url: Optional[str] = ""
+
+
+class JarvisZoneSummary(BaseModel):
+    zone_id: str
+    zone_label: str
+    concordances_count: int = 0
+    critical_count: int = 0
+    high_count: int = 0
+    max_score: int = 0
+    active_fluxes: List[str] = Field(default_factory=list)
+    latest_seen_at: Optional[str] = None
+
+
+class JarvisConcordanceItem(BaseModel):
+    concordance_key: str
+    zone_id: str
+    zone_label: str
+    threat_type: str
+    severity: str
+    threat_score: int
+    title: str
+    summary_deterministic: str
+    ai_analysis: Optional[JarvisConcordanceAiSchema] = None
+    source_refs: List[str] = Field(default_factory=list)
+    verified_sources: List[JarvisSourceRef] = Field(default_factory=list)
+    flux_types: List[str] = Field(default_factory=list)
+    entities: List[str] = Field(default_factory=list)
+    geo_points: List[Any] = Field(default_factory=list)
+    state_hash: str
+    llm_analyzed: bool = False
+    llm_state_hash: str = ""
+    status: str = "active"
+    first_seen_at: str
+    last_seen_at: str
+    created_at: Optional[str] = None
+    updated_at: Optional[str] = None
+    expires_at: Optional[str] = None
+
+
+class JarvisBudgetStatusResponse(BaseModel):
+    monthly_budget_usd: float
+    monthly_spent_usd: float
+    monthly_remaining_usd: float
+    monthly_pct: float
+    daily_soft_cap_usd: float
+    daily_spent_usd: float
+    daily_calls: int
+    daily_max_calls: int
+    total_input_tokens: int
+    total_output_tokens: int
+    auto_calls_today: int
+    circuit_breaker_open: bool
+    circuit_reason: Optional[str] = None
+    provider: str
+    model: str
+    sovereign_strict_mode: bool
+    last_auto_trigger_at: Optional[str] = None
+
+
+class JarvisSettingsSchema(BaseModel):
+    monthly_budget_usd: float = 3.00
+    daily_soft_cap_usd: float = 0.12
+    daily_max_calls: int = 20
+    min_auto_cooldown_minutes: int = 30
+    auto_analyze_critical: bool = True
+    auto_trigger_threshold: int = 75
+    proactive_briefings_enabled: bool = True
+    midday_hour_eat: int = 11
+    evening_hour_eat: int = 18
+    price_per_1m_input_usd: float = 0.30
+    price_per_1m_output_usd: float = 0.90
+    max_prompt_chars: int = 9500
+
+
+class JarvisSettingsUpdate(BaseModel):
+    monthly_budget_usd: Optional[float] = Field(default=None, ge=0.05, le=1000.0)
+    daily_soft_cap_usd: Optional[float] = Field(default=None, ge=0.01, le=100.0)
+    daily_max_calls: Optional[int] = Field(default=None, ge=1, le=500)
+    min_auto_cooldown_minutes: Optional[int] = Field(default=None, ge=1, le=1440)
+    auto_analyze_critical: Optional[bool] = None
+    auto_trigger_threshold: Optional[int] = Field(default=None, ge=30, le=100)
+    proactive_briefings_enabled: Optional[bool] = None
+    midday_hour_eat: Optional[int] = Field(default=None, ge=0, le=23)
+    evening_hour_eat: Optional[int] = Field(default=None, ge=0, le=23)
+    price_per_1m_input_usd: Optional[float] = Field(default=None, ge=0.0, le=100.0)
+    price_per_1m_output_usd: Optional[float] = Field(default=None, ge=0.0, le=100.0)
+    max_prompt_chars: Optional[int] = Field(default=None, ge=1500, le=32000)
+
+
+class JarvisBriefingResponse(BaseModel):
+    briefing_key: str
+    slot: str
+    briefing_date_eat: str
+    window_hours: int
+    llm_used: bool
+    cached: bool
+    fallback_reason: Optional[str] = None
+    provider: str
+    model: str
+    stripped_citations_count: int = 0
+    headline: str
+    executive_brief: str
+    priority_zones: List[str] = Field(default_factory=list)
+    watchpoints_next_12h: List[str] = Field(default_factory=list)
+    cited_refs: List[str] = Field(default_factory=list)
+    verified_sources: List[JarvisSourceRef] = Field(default_factory=list)
+    created_at: str
+    expires_at: str
+
+
+class JarvisQueryResponse(BaseModel):
+    query_hash: str
+    question: str
+    zone_filter: str
+    window_hours: int
+    llm_used: bool
+    cached: bool
+    fallback_reason: Optional[str] = None
+    provider: str
+    model: str
+    stripped_citations_count: int = 0
+    answer: str
+    key_findings: List[str] = Field(default_factory=list)
+    confidence_note: str
+    cited_refs: List[str] = Field(default_factory=list)
+    verified_sources: List[JarvisSourceRef] = Field(default_factory=list)
+    created_at: str
+    expires_at: str
+
+
+class JarvisLatestBriefingsMap(BaseModel):
+    midday: Optional[JarvisBriefingResponse] = None
+    evening: Optional[JarvisBriefingResponse] = None
+    manual: Optional[JarvisBriefingResponse] = None
+
+
+class JarvisOverviewResponse(BaseModel):
+    generated_at: str
+    window_hours: int
+    zones: List[JarvisZoneSummary]
+    concordances: List[JarvisConcordanceItem]
+    latest_briefings: JarvisLatestBriefingsMap
+    budget: JarvisBudgetStatusResponse
+    settings: JarvisSettingsSchema
+
+
+class JarvisCorrelateRequest(BaseModel):
+    hours: Literal[6, 12, 24, 48] = 24
+    allow_auto_llm: bool = True
+
+
+class JarvisCorrelateResponse(BaseModel):
+    status: str
+    window_hours: int
+    concordances_count: int
+    critical_count: int
+    auto_llm_triggered: bool
+    llm_analyzed_key: Optional[str] = None
+    fallback_reason: Optional[str] = None
+    concordances: List[JarvisConcordanceItem]
+    budget: JarvisBudgetStatusResponse
+
+
+class JarvisAnalyzeRequest(BaseModel):
+    force_refresh: bool = False
+
+
+class JarvisAnalyzeResponse(BaseModel):
+    concordance_key: str
+    llm_used: bool
+    cached: bool
+    fallback_reason: Optional[str] = None
+    provider: str
+    model: str
+    stripped_citations_count: int = 0
+    analysis: JarvisConcordanceAiSchema
+    verified_sources: List[JarvisSourceRef] = Field(default_factory=list)
+
+
+class JarvisStatusUpdateRequest(BaseModel):
+    status: Literal["active", "acknowledged", "dismissed"]
+
+
+class JarvisStatusPatchResponse(BaseModel):
+    status: str
+    concordance_key: str
+    new_status: str
+
+
+class JarvisBriefingRequest(BaseModel):
+    slot: Literal["midday", "evening", "manual"] = "manual"
+    hours: Literal[6, 12, 24] = 12
+    force_refresh: bool = False
+
+
+class JarvisQueryRequest(BaseModel):
+    question: str = Field(..., min_length=2, max_length=800)
+    zone_id: Optional[str] = Field(default=None, max_length=80)
+    hours: Literal[6, 12, 24, 48] = 24
+    force_refresh: bool = False
+
+    @field_validator("question")
+    @classmethod
+    def check_question_non_empty(cls, v: str) -> str:
+        clean = re.sub(r"\s+", " ", (v or "")).strip()
+        if len(clean) < 2:
+            raise ValueError("La question ne peut pas être vide.")
+        return clean

@@ -2187,3 +2187,184 @@ export interface SemanticGraphResponse {
   cached: boolean;
   cached_at: string;
 }
+
+// === V9.5 COPILOTE OPÉRATIONNEL PROACTIF « MODE JARVIS » (SDAT DJIBOUTI) ===
+
+export type JarvisWindowHours = 6 | 12 | 24 | 48;
+export type JarvisBriefingSlot = "midday" | "evening" | "manual";
+export type JarvisConcordanceStatus = "active" | "acknowledged" | "dismissed";
+
+export interface JarvisSourceRef {
+  ref_id: string;
+  source_type: "article" | "fb_post" | "fb_event" | "ioc" | "surface" | "advisory" | "threat_feed" | "diff" | string;
+  source_id: number;
+  title: string;
+  source_name: string;
+  published_at: string;
+  url?: string | null;
+}
+
+export interface JarvisZoneSummary {
+  zone_id: string;
+  zone_label: string;
+  concordances_count: number;
+  critical_count: number;
+  high_count?: number;
+  max_score: number;
+  active_fluxes: string[];
+  latest_seen_at?: string | null;
+}
+
+export interface JarvisConcordanceAiAnalysis {
+  threat_assessment: string;
+  zone_impact: string;
+  cross_flux_synthesis: string;
+  recommended_actions: string[];
+  cited_refs: string[];
+}
+
+export interface JarvisConcordance {
+  concordance_key: string;
+  zone_id: string;
+  zone_label: string;
+  threat_type: string;
+  severity: "critical" | "high" | "medium" | "low" | string;
+  threat_score: number;
+  title: string;
+  summary_deterministic: string;
+  ai_analysis?: JarvisConcordanceAiAnalysis | null;
+  source_refs: string[];
+  verified_sources?: JarvisSourceRef[];
+  flux_types: string[];
+  entities: string[];
+  geo_points?: string[];
+  state_hash: string;
+  llm_analyzed: boolean;
+  llm_state_hash?: string;
+  status: JarvisConcordanceStatus | string;
+  first_seen_at: string;
+  last_seen_at: string;
+  created_at?: string;
+  updated_at?: string;
+  expires_at?: string;
+}
+
+export interface JarvisBriefing {
+  briefing_key: string;
+  slot: JarvisBriefingSlot | string;
+  briefing_date_eat: string;
+  window_hours: number;
+  llm_used: boolean;
+  cached: boolean;
+  fallback_reason?: string | null;
+  provider: string;
+  model: string;
+  stripped_citations_count: number;
+  headline: string;
+  executive_brief: string;
+  priority_zones: string[];
+  watchpoints_next_12h: string[];
+  cited_refs: string[];
+  verified_sources: JarvisSourceRef[];
+  created_at: string;
+  expires_at: string;
+}
+
+export interface JarvisQueryResponse {
+  query_hash: string;
+  question: string;
+  zone_filter: string;
+  window_hours: number;
+  llm_used: boolean;
+  cached: boolean;
+  fallback_reason?: string | null;
+  provider: string;
+  model: string;
+  stripped_citations_count: number;
+  answer: string;
+  key_findings: string[];
+  confidence_note: string;
+  cited_refs: string[];
+  verified_sources: JarvisSourceRef[];
+  created_at: string;
+  expires_at: string;
+}
+
+export interface JarvisBudgetStatus {
+  monthly_budget_usd: number;
+  monthly_spent_usd: number;
+  monthly_remaining_usd: number;
+  monthly_pct: number;
+  daily_soft_cap_usd: number;
+  daily_spent_usd: number;
+  daily_calls: number;
+  daily_max_calls: number;
+  total_input_tokens: number;
+  total_output_tokens: number;
+  auto_calls_today: number;
+  circuit_breaker_open: boolean;
+  circuit_reason?: string | null;
+  provider: string;
+  model: string;
+  sovereign_strict_mode: boolean;
+  last_auto_trigger_at?: string | null;
+}
+
+export interface JarvisSettings {
+  monthly_budget_usd: number;
+  daily_soft_cap_usd: number;
+  daily_max_calls: number;
+  min_auto_cooldown_minutes: number;
+  auto_analyze_critical: boolean;
+  auto_trigger_threshold: number;
+  proactive_briefings_enabled: boolean;
+  midday_hour_eat: number;
+  evening_hour_eat: number;
+  price_per_1m_input_usd?: number;
+  price_per_1m_output_usd?: number;
+  max_prompt_chars?: number;
+}
+
+export interface JarvisOverviewResponse {
+  generated_at: string;
+  window_hours: number;
+  zones: JarvisZoneSummary[];
+  concordances: JarvisConcordance[];
+  latest_briefings: {
+    midday?: JarvisBriefing | null;
+    evening?: JarvisBriefing | null;
+    manual?: JarvisBriefing | null;
+  };
+  budget: JarvisBudgetStatus;
+  settings: JarvisSettings;
+}
+
+export interface JarvisCorrelateResponse {
+  status: string;
+  window_hours: number;
+  concordances_count: number;
+  critical_count: number;
+  auto_llm_triggered: boolean;
+  llm_analyzed_key?: string | null;
+  fallback_reason?: string | null;
+  concordances: JarvisConcordance[];
+  budget: JarvisBudgetStatus;
+}
+
+export interface JarvisAnalyzeResponse {
+  concordance_key: string;
+  llm_used: boolean;
+  cached: boolean;
+  fallback_reason?: string | null;
+  provider: string;
+  model: string;
+  stripped_citations_count: number;
+  analysis: JarvisConcordanceAiAnalysis;
+  verified_sources: JarvisSourceRef[];
+}
+
+export interface JarvisStatusPatchResponse {
+  status: string;
+  concordance_key: string;
+  new_status: JarvisConcordanceStatus | string;
+}

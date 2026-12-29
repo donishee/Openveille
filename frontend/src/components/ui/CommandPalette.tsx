@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Bell,
   BookOpen,
+  Bot,
   Briefcase,
   Bug,
   Compass,
@@ -108,6 +109,7 @@ export function CommandPalette() {
   const allItems = useMemo<PaletteItem[]>(() => {
     const navItems: PaletteItem[] = [
       { id: "nav-desk", group: "Navigation", label: "Desk Principal — Veille Géopolitique", hint: "Flux FTS5 & Triage", keywords: "desk accueil articles depeches flux", icon: Newspaper, run: () => setActiveSection("desk") },
+      { id: "nav-jarvis", group: "Navigation", label: "Copilote Jarvis — Concordance & Menaces Djibouti", hint: "Mode Jarvis V9.5", keywords: "jarvis copilote concordance menaces djibouti briefing budget", icon: Bot, run: () => setActiveSection("jarvis") },
       { id: "nav-map", group: "Navigation", label: "Carte Tactique — Corne & Mer Rouge", hint: "Géolocalisation foyers", keywords: "carte map geo djibouti mer rouge", icon: Globe2, run: () => setActiveSection("map") },
       { id: "nav-cyber", group: "Navigation", label: "Cellule Cyber, SOCMINT & Forensique", hint: "Console V9.5", keywords: "cyber cti osint socmint", icon: ShieldAlert, run: () => setActiveSection("cyber") },
       { id: "nav-cases", group: "Navigation", label: "Dossiers d'Enquête SDAT", hint: "Affaires & scellés", keywords: "dossiers cases enquetes judiciaire", icon: Briefcase, run: () => setActiveSection("cases") },

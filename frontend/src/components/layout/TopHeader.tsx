@@ -23,6 +23,7 @@ const PERIODS = [
 
 const SECTION_LABELS: Record<AppSection, string> = {
   desk: "Desk",
+  jarvis: "Jarvis · Copilote SDAT",
   map: "Carte tactique",
   cases: "Dossiers",
   cyber: "Cyber & SOCMINT",

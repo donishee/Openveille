@@ -2,6 +2,7 @@ import { useState } from "react";
 import {
   Bell,
   BookOpen,
+  Bot,
   Briefcase,
   Cpu,
   Globe2,
@@ -32,6 +33,7 @@ const RAIL_GROUPS: RailGroup[] = [
     label: "Veille",
     items: [
       { id: "desk", label: "Desk", icon: Newspaper },
+      { id: "jarvis", label: "Jarvis", icon: Bot },
       { id: "map", label: "Carte tactique", icon: Globe2 },
       { id: "sitrep", label: "SITREP", icon: Radar },
       { id: "entities", label: "Cibles", icon: Users },
@@ -84,6 +86,22 @@ export function AppRail() {
     queryFn: () => api.getCyberSummary(),
     staleTime: 60_000,
   });
+  const { data: jarvisOverview } = useQuery({
+    queryKey: ["jarvis-overview-rail"],
+    queryFn: async ({ signal }) => {
+      try {
+        const res = await api.getJarvisOverview({ hours: 24, min_score: 75 }, signal);
+        return Array.isArray(res?.concordances) ? res : null;
+      } catch {
+        return null;
+      }
+    },
+    staleTime: 60_000,
+    retry: false,
+  });
+  const jarvisCriticalCount = Array.isArray(jarvisOverview?.concordances)
+    ? jarvisOverview.concordances.filter((c) => c?.status !== "dismissed" && (c?.threat_score ?? 0) >= 75).length
+    : 0;
 
   return (
     <aside
@@ -142,15 +160,18 @@ export function AppRail() {
                 const Icon = item.icon;
                 const active = activeSection === item.id;
                 const badge =
-                  item.id === "bulletin" && stats?.bookmarked_count
-                    ? stats.bookmarked_count
-                    : item.id === "sources" && stats?.sources_active
-                      ? stats.sources_active
-                      : item.id === "cyber" &&
-                          ((cyberSummary?.advisories_matched ?? 0) + (cyberSummary?.surface_alerts_open ?? 0)) > 0
-                        ? (cyberSummary?.advisories_matched ?? 0) + (cyberSummary?.surface_alerts_open ?? 0)
-                        : null;
+                  item.id === "jarvis" && jarvisCriticalCount > 0
+                    ? jarvisCriticalCount
+                    : item.id === "bulletin" && stats?.bookmarked_count
+                      ? stats.bookmarked_count
+                      : item.id === "sources" && stats?.sources_active
+                        ? stats.sources_active
+                        : item.id === "cyber" &&
+                            ((cyberSummary?.advisories_matched ?? 0) + (cyberSummary?.surface_alerts_open ?? 0)) > 0
+                          ? (cyberSummary?.advisories_matched ?? 0) + (cyberSummary?.surface_alerts_open ?? 0)
+                          : null;
                 const hasIssue = item.id === "sources" && (stats?.sources_failing_count ?? 0) > 0;
+                const hasJarvisCritical = item.id === "jarvis" && jarvisCriticalCount > 0;
                 const hasAiActive = item.id === "ai" && Boolean(aiStatus?.available);
 
                 return (
@@ -188,6 +209,12 @@ export function AppRail() {
                             <span
                               className="h-1.5 w-1.5 rounded-full bg-[#cd4246]"
                               title={`${stats?.sources_failing_count} source(s) dégradée(s)`}
+                            />
+                          )}
+                          {hasJarvisCritical && (
+                            <span
+                              className="h-1.5 w-1.5 rounded-full bg-[#ec9a3c]"
+                              title={`${jarvisCriticalCount} concordance(s) critique(s) Jarvis`}
                             />
                           )}
                           {hasAiActive && (

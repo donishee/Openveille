@@ -36,6 +36,17 @@ import type {
   EvidenceVerifyResponse,
   ExifInspectionReport,
   FolderItem,
+  JarvisAnalyzeResponse,
+  JarvisBriefing,
+  JarvisBriefingSlot,
+  JarvisBudgetStatus,
+  JarvisConcordanceStatus,
+  JarvisCorrelateResponse,
+  JarvisOverviewResponse,
+  JarvisQueryResponse,
+  JarvisSettings,
+  JarvisStatusPatchResponse,
+  JarvisWindowHours,
   MediaVerificationDetail,
   MediaVerificationSummary,
   MonthlyReportPreview,
@@ -1085,5 +1096,73 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ hours, force_refresh: forceRefresh }),
       timeoutMs: 150_000,
+    }),
+
+  // === V9.5 COPILOTE OPÉRATIONNEL PROACTIF « MODE JARVIS » (SDAT DJIBOUTI) ===
+  getJarvisOverview: (
+    params: { hours?: number; zone?: string; min_score?: number } = {},
+    signal?: AbortSignal
+  ) => {
+    const queryParams = {
+      hours: params.hours ?? 24,
+      zone: params.zone ?? "all",
+      min_score: params.min_score ?? 0,
+    };
+    return apiFetch<JarvisOverviewResponse>(`/api/jarvis/overview${buildQuery(queryParams)}`, { signal });
+  },
+  correlateJarvis: (hours: JarvisWindowHours = 24, allowAutoLlm = true) =>
+    apiFetch<JarvisCorrelateResponse>("/api/jarvis/correlate", {
+      method: "POST",
+      body: JSON.stringify({ hours, allow_auto_llm: allowAutoLlm }),
+      timeoutMs: 120_000,
+    }),
+  analyzeJarvisConcordance: (concordanceKey: string, forceRefresh = false) =>
+    apiFetch<JarvisAnalyzeResponse>(
+      `/api/jarvis/concordances/${encodeURIComponent(concordanceKey)}/analyze`,
+      {
+        method: "POST",
+        body: JSON.stringify({ force_refresh: forceRefresh }),
+        timeoutMs: 120_000,
+      }
+    ),
+  updateJarvisConcordanceStatus: (concordanceKey: string, status: JarvisConcordanceStatus) =>
+    apiFetch<JarvisStatusPatchResponse>(
+      `/api/jarvis/concordances/${encodeURIComponent(concordanceKey)}/status`,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ status }),
+      }
+    ),
+  generateJarvisBriefing: (
+    slot: JarvisBriefingSlot = "manual",
+    hours: 6 | 12 | 24 = 12,
+    forceRefresh = false
+  ) =>
+    apiFetch<JarvisBriefing>("/api/jarvis/briefings/generate", {
+      method: "POST",
+      body: JSON.stringify({ slot, hours, force_refresh: forceRefresh }),
+      timeoutMs: 120_000,
+    }),
+  queryJarvis: (payload: {
+    question: string;
+    zone_id?: string | null;
+    hours?: JarvisWindowHours;
+    force_refresh?: boolean;
+  }) =>
+    apiFetch<JarvisQueryResponse>("/api/jarvis/query", {
+      method: "POST",
+      body: JSON.stringify({
+        question: payload.question,
+        zone_id: payload.zone_id ?? null,
+        hours: payload.hours ?? 24,
+        force_refresh: Boolean(payload.force_refresh),
+      }),
+      timeoutMs: 120_000,
+    }),
+  getJarvisBudget: () => apiFetch<JarvisBudgetStatus>("/api/jarvis/budget"),
+  updateJarvisSettings: (payload: Partial<JarvisSettings>) =>
+    apiFetch<JarvisSettings>("/api/jarvis/settings", {
+      method: "PUT",
+      body: JSON.stringify(payload),
     }),
 };
